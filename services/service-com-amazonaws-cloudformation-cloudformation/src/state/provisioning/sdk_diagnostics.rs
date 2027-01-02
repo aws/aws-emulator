@@ -994,6 +994,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "Location",
         SdkDiagnostic::Attempts,
     ),
+    // AWS Elemental MediaConnect's SDK names it by that model's own `sdkId` (`MediaConnect`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` the type names of its resources carry, and words its diagnostic with
+    // the refused OPERATION and that service's error code in it — the shape AWS Elemental
+    // MediaConvert's SDK below words, read from the recorded `ResourceStatusReason` of an
+    // `AWS::MediaConnect::FlowMediaStream` whose declared audio media stream states no attributes
+    // (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__mediaconnect.deploy-mediaconnect-audio-media-stream-without-attributes-rejected`,
+    // whose reason reads `Resource handler returned message: "<the service's sentence> (Service:
+    // MediaConnect; Operation: AddFlowMediaStreams; Status Code: 400; Error Code:
+    // BadRequestException; Request ID: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`).
+    // The ten resource types this emulator provisions over this signing name are all that
+    // service's ([`provisioning::mediaconnect_resources`]).
+    ("mediaconnect", "MediaConnect", SdkDiagnostic::Operation),
     // AWS Elemental MediaConvert's SDK names it by that model's own `sdkId`
     // (`MediaConvert`, `smithy_query(query="service_info")` on that service's model), which
     // is also the `cloudFormationName` the type names of its resources carry, and words its

@@ -3018,6 +3018,19 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             | crate::state::provisioning::medialive_resources::MEDIALIVE_CLOUDWATCH_ALARM_TEMPLATE
             | crate::state::provisioning::medialive_resources::MEDIALIVE_EVENTBRIDGE_RULE_TEMPLATE
             | crate::state::provisioning::medialive_resources::MEDIALIVE_SIGNAL_MAP
+            // The three MediaConnect ROUTER types are in that position too: each resource is
+            // identified by the ARN that service minted for it, and
+            // `UpdateRouterNetworkInterface`, `UpdateRouterInput` and `UpdateRouterOutput` each
+            // take that ARN together with a new `name`. Renaming one is a modification of the
+            // resource, not a recreation. (A FLOW, a GATEWAY and the resources attached to a flow
+            // are NOT among them: neither `UpdateFlow` nor `UpdateFlowSource`,
+            // `UpdateFlowOutput` or `UpdateFlowMediaStream` takes a name at all, and that
+            // service publishes no update of a gateway — a gateway's name "can not be modified
+            // after the gateway is created" — so a declaration that renames one of those asks
+            // for a resource this stack can only make by creating it.)
+            | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_NETWORK_INTERFACE
+            | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_INPUT
+            | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_OUTPUT
             // The two AWS Direct Connect types are in that position too: each resource is
             // identified by the id that service minted for it, and `UpdateDirectConnectGateway`
             // takes that `directConnectGatewayId` with a new required

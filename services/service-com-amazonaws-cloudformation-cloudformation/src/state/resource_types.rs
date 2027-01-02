@@ -1440,19 +1440,27 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Macie::CustomDataIdentifier",
     "AWS::Macie::FindingsFilter",
     "AWS::Macie::Session",
-    // AWS Elemental MediaConnect. The flow and the entitlements, outputs, sources and VPC
-    // interfaces of one, and the bridges and gateways of a hybrid deployment: the types the
-    // CloudFormation resource and property type reference lists under
-    // `AWS::MediaConnect::`.
+    // AWS Elemental MediaConnect. The flow and the entitlements, outputs, sources, media
+    // streams and VPC interfaces of one, the bridges and gateways of a hybrid deployment, and
+    // the router network interfaces, inputs, outputs and source endpoints of the router estate:
+    // the types the CloudFormation resource and property type reference lists under
+    // `AWS::MediaConnect::`. Ten of them are created in the owning service
+    // (`super::provisioning::mediaconnect_resources`): the flow and the four resources attached
+    // to one, the gateway, and the whole router estate.
     "AWS::MediaConnect::Bridge",
     "AWS::MediaConnect::BridgeOutput",
     "AWS::MediaConnect::BridgeSource",
-    "AWS::MediaConnect::Flow",
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW,
     "AWS::MediaConnect::FlowEntitlement",
-    "AWS::MediaConnect::FlowOutput",
-    "AWS::MediaConnect::FlowSource",
-    "AWS::MediaConnect::FlowVpcInterface",
-    "AWS::MediaConnect::Gateway",
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_MEDIA_STREAM,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_OUTPUT,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_SOURCE,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_VPC_INTERFACE,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_GATEWAY,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_INPUT,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_NETWORK_INTERFACE,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_OUTPUT,
+    crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_SOURCE_ENDPOINT,
     // AWS Elemental MediaConvert, MediaLive and MediaPackage. The certificate association
     // is the trust between an ACM certificate and the account's MediaConvert service, made
     // in the owning service (`super::provisioner`).

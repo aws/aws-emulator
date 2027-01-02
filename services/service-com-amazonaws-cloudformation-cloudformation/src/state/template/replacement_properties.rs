@@ -573,6 +573,53 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // and a preset's are; every other property of the three is a member of that type's own
         // update.)
         MEDIACONVERT_QUEUE => &["PricingPlan"],
+        // A MediaConnect FLOW keeps what it was made as: the zone it was created in, the SOURCE
+        // it ingests, the media streams it carries and the VPC interfaces it reaches are members
+        // of `CreateFlow` and of no member of `UpdateFlow` — which takes a flow's failover,
+        // maintenance, monitoring, NDI and encoding settings and its size and nothing else
+        // (`smithy_query(query="operation",operation="CreateFlow,UpdateFlow")`) — so a
+        // declaration restating one of them asks for a DIFFERENT flow, which CloudFormation
+        // replaces. (Its NAME is in that position through [`name_is_create_only`].)
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW => {
+            &["AvailabilityZone", "MediaStreams", "Source", "VpcInterfaces"]
+        }
+        // A resource ATTACHED to a flow keeps the FLOW it is attached to: that flow is the
+        // `@httpLabel` of every call on the resource, so a declaration naming another flow
+        // describes a resource of that flow rather than this one. A MEDIA STREAM keeps its
+        // `MediaStreamId` too — "a unique identifier for the media stream", which
+        // `UpdateFlowMediaStream` takes no member for.
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_SOURCE
+        | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_OUTPUT => {
+            &["FlowArn"]
+        }
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_MEDIA_STREAM => {
+            &["FlowArn", "MediaStreamId"]
+        }
+        // A VPC INTERFACE is not changed at all: MediaConnect publishes no update of one, so every
+        // property of a declaration that restates anything asks for an interface this stack can
+        // only make by creating it.
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_VPC_INTERFACE => {
+            &["FlowArn", "NetworkInterfaceType", "RoleArn", "SecurityGroupIds", "SubnetId"]
+        }
+        // So is a GATEWAY: that service publishes no update of a gateway, and its own
+        // documentation says the name "can not be modified after the gateway is created".
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_GATEWAY => {
+            &["EgressCidrBlocks", "Networks"]
+        }
+        // The ROUTER estate keeps the Region it lives in and, for an input and an output, the
+        // Availability Zone it was placed in: each is a member of that type's create and of no
+        // member of its update, which takes the resource's name and settings alone
+        // (`smithy_query(query="operation",operation="CreateRouterInput,UpdateRouterInput,\
+        // CreateRouterOutput,UpdateRouterOutput,CreateRouterNetworkInterface,\
+        // UpdateRouterNetworkInterface,RegisterSourceEndpoint,UpdateSourceEndpoint")`).
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_NETWORK_INTERFACE
+        | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_SOURCE_ENDPOINT => {
+            &["RegionName"]
+        }
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_INPUT
+        | crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_ROUTER_OUTPUT => {
+            &["AvailabilityZone", "RegionName"]
+        }
         // A MediaLive CLUSTER keeps the kind of cluster it is and the role its instances assume:
         // `clusterType` and `instanceRoleArn` are members of `CreateCluster` and of no member of
         // `UpdateCluster` — which takes a cluster's name and network settings and nothing else

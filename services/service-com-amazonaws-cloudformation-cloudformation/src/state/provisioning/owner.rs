@@ -399,6 +399,18 @@ impl Owner {
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // The four MediaConnect ROUTER types are taggable: each publishes a `Tags` property
+            // and its create takes that map, so the resource carries the tags CloudFormation
+            // gives it beside its own — less the reserved namespace. No type of the FLOW family
+            // publishes a tag property at all, so CloudFormation propagates no tag to a flow, to
+            // a gateway or to anything attached to a flow
+            // ([`mediaconnect_resources::create`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::create(
+                    ctx, region, kind, resource, propagated,
+                ))
+                .await
+            }
             // Every MediaLive type here is taggable: each publishes a `Tags` property and its
             // create takes that map, so the resource carries the tags CloudFormation gives it
             // beside its own — less the reserved namespace, which that service refuses on every
@@ -834,6 +846,20 @@ impl Owner {
             // answers, and none of the three shapes publishes a state a brand-new one is still
             // coming up in ([`mediaconvert_resources::ready`]).
             Self::MediaConvert(_) => Ok(mediaconvert_resources::ready()),
+            // A gateway and the three router resources each come up in a state they are not yet
+            // usable in, which that arm waits out; a flow is answered in the `STANDBY` a created
+            // flow rests in, a source endpoint `REGISTERED`, and the four resources attached to a
+            // flow are part of it as the call that attached them returns
+            // ([`mediaconnect_resources::readiness`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::readiness(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A network, a cluster and a channel placement group each come up in a state they
             // are not yet usable in, which that arm waits out; the monitoring templates, their
             // groups, a signal map, an SDI source and an input each exist the moment their own
@@ -1037,6 +1063,19 @@ impl Owner {
             // created them under and the ARN their own create answered with, so there is
             // nothing left to read once one is up.
             Self::MediaConvert(_) => Ok(BTreeMap::new()),
+            // Each MediaConnect create answers the ARN that service minted and the read-only
+            // values it reports beside it; a type whose resource comes up through a transient
+            // state has the LIFECYCLE value it publishes read again once that service reports the
+            // resource settled ([`mediaconnect_resources::ready_attributes`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::ready_attributes(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each MediaLive create answers the id that service minted and the ARN built around
             // it; a type whose resource comes up through a transient state has the LIFECYCLE
             // value it publishes read again once that service reports the resource settled
@@ -1474,6 +1513,21 @@ impl Owner {
             // as they answer, so there is nothing to wait for
             // ([`mediaconvert_resources::removal`]).
             Self::MediaConvert(_) => Ok(mediaconvert_resources::removal()),
+            // A gateway and the three router resources are each deleted ASYNCHRONOUSLY — the
+            // delete answers the resource in the state that service settles the removal out of —
+            // so that arm holds the removal open until MediaConnect reports it terminal or holds
+            // the resource no longer; `DeleteFlow` and the removals of what is attached to a flow
+            // take the resource away as they answer
+            // ([`mediaconnect_resources::removal`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::removal(
+                    ctx,
+                    region,
+                    kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A cluster and a channel placement group are each deleted ASYNCHRONOUSLY, and a
             // cluster still holding a group that has not reached its terminal state refuses its
             // own delete, so that arm holds the removal open until MediaLive no longer reports
@@ -1916,6 +1970,17 @@ impl Owner {
             // ([`mediaconvert_resources::update`]).
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::update(ctx, region, kind, resource, declared).await
+            }
+            // MediaConnect publishes one update per type but two: each addresses the resource by
+            // the ARN it minted and takes the members that CAN change on the resource that
+            // exists, and a GATEWAY or a VPC INTERFACE — neither of which that service publishes
+            // an update of — reports the change as not applied, so CloudFormation replaces it
+            // ([`mediaconnect_resources::update`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::update(
+                    ctx, region, kind, resource, declared,
+                ))
+                .await
             }
             // MediaLive publishes one update per type, each addressing the resource by the id it
             // minted and taking the members that CAN change on the resource that exists
@@ -2360,6 +2425,24 @@ impl Owner {
             // reconciled by no arm here yet ([`Provisioner::retag`]'s own default), so nothing
             // is asked about them.
             Self::MediaConvert(_) => Ok(()),
+            // The tag map a MediaConnect router create takes applies to the resource that call
+            // creates and to no resource that already exists, so a carried-forward resource's tags
+            // are reconciled through that service's own GLOBAL tagging calls — the three router
+            // resources those calls address ([`mediaconnect_resources::retag`]). No type of the
+            // FLOW family publishes a tag property at all, and that service publishes no call that
+            // changes a registered source endpoint's tags.
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::retag(
+                    ctx,
+                    region,
+                    kind,
+                    resource,
+                    declared,
+                    propagated,
+                    applied_before,
+                ))
+                .await
+            }
             // The tag map each MediaLive create takes applies to the resource that call creates
             // and to no resource that already exists, exactly as the MediaConvert arm above
             // records: the set a resource a stack created carries is the declared one, and a
@@ -2732,6 +2815,13 @@ impl Owner {
             Self::MediaConvert(kind) => {
                 mediaconvert_resources::delete(ctx, region, kind, resource).await
             }
+            // MediaConnect takes no snapshot of a flow, a gateway, a router resource or anything
+            // attached to a flow on the way out: there is no such call, so a `Snapshot` deletion
+            // policy on one of them deletes the resource with no snapshot invented for it
+            // ([`mediaconnect_resources::delete`]).
+            Self::MediaConnectResource(kind) => {
+                Box::pin(mediaconnect_resources::delete(ctx, region, kind, resource)).await
+            }
             // MediaLive takes no snapshot of any of the eleven resources on the way out either:
             // there is no such call, so a `Snapshot` deletion policy on one of them deletes the
             // resource with no snapshot invented for it ([`medialive_resources::delete`]).
@@ -3035,6 +3125,10 @@ impl Owner {
             // so comparing a read against the declaration would report drift that is not there.
             // This arm reads nothing back, so no one's configuration is guessed at.
             Self::MediaLive(_) => return Ok(ActualConfiguration::Unchecked),
+            // Nor does any MediaConnect type here: every value these arms publish is read off the
+            // create's own answer, and no configuration read of one is served here yet, so there
+            // is nothing to compare a declaration against.
+            Self::MediaConnectResource(_) => return Ok(ActualConfiguration::Unchecked),
             // Each Studio type's description answers the create's own members under those same
             // names, so the read IS the configuration ([`sagemaker_studio::actual_configuration`]).
             Self::SageMakerStudio(kind) => {
@@ -3210,6 +3304,8 @@ impl Owner {
             Self::MediaConvert(_) => message.to_string(),
             // MediaLive's resource providers report that service's own message as it came.
             Self::MediaLive(_) => message.to_string(),
+            // And so do MediaConnect's.
+            Self::MediaConnectResource(_) => message.to_string(),
             // And so does AWS Systems Manager's patch-baseline provider.
             Self::SsmPatchBaseline => message.to_string(),
             // And so do Amazon EFS's three providers.
@@ -3742,6 +3838,12 @@ pub(in crate::state) enum Owner {
     /// INPUT and the CHANNEL a live-video workflow is made of. Which of them it is travels with
     /// the owner, as it does for the types above.
     MediaLive(medialive_resources::Kind),
+    /// One of the ten `AWS::MediaConnect::*` types [`mediaconnect_resources`] creates in AWS
+    /// Elemental MediaConnect: the FLOW and the source, output, media stream and VPC interface of
+    /// one, the GATEWAY of a hybrid deployment, and the router network interface, input, output
+    /// and source endpoint of the router estate. Which of them it is travels with the owner, as it
+    /// does for the types above.
+    MediaConnectResource(mediaconnect_resources::Kind),
     /// `AWS::SSM::PatchBaseline`, whose arms are [`ssm_patch_baseline`]'s: the patch baseline
     /// Systems Manager mints for the resource, together with the patch groups the declaration
     /// registers it for.
@@ -3968,6 +4070,9 @@ pub(in crate::state) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = medialive_resources::kind_of(resource_type) {
         return Some(Owner::MediaLive(kind));
+    }
+    if let Some(kind) = mediaconnect_resources::kind_of(resource_type) {
+        return Some(Owner::MediaConnectResource(kind));
     }
     if resource_type == ssm_patch_baseline::SSM_PATCH_BASELINE {
         return Some(Owner::SsmPatchBaseline);

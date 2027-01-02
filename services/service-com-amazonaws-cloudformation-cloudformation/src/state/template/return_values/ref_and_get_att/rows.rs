@@ -57,6 +57,10 @@ mod support_authz;
 mod identity_store;
 /// The two Amazon WorkSpaces rows, carried in a file of their own for the same reason.
 mod workspaces;
+/// The four Amazon Connect Cases rows, carried in a file of their own for the same reason.
+mod cases_rows;
+/// The ten AWS Elemental MediaConnect rows, carried in a file of their own for the same reason.
+mod mediaconnect;
 
 // The four Clean Rooms COLLABORATION-CONTENT type names, under a short alias: the rows they
 // take live in a file of their own beside this one ([`super::cleanrooms_tables`]), whose own
@@ -4174,23 +4178,7 @@ pub(crate) fn return_values(
         // re-points at what the create really answered
         // ([`super::provisioner::Provisioner::CasesResource`]).
         other if cases::resource_of(other).is_some() => {
-            let mut parent = |property: &str| {
-                properties
-                    .get(property)
-                    .and_then(|value| text(value, scope, 0, budget))
-                    .unwrap_or_default()
-            };
-            cases::stand_in_return_values(
-                other,
-                region,
-                &generated_uuid(resource_type, name),
-                &parent(cases::DOMAIN_ID_PROPERTY),
-                &parent(cases::CASE_ID_PROPERTY),
-                // The one published value that is neither the ARN nor the identifier it is
-                // built around: the STATUS a domain is in, which is that service's own to
-                // report.
-                &service_assigned_document(name, cases::DOMAIN_STATUS_ATTRIBUTE),
-            )
+            cases_rows::row(other, resource_type, region, name, properties, scope, budget)
         }
         // "Ref returns the name"; Fn::GetAtt: Name, WorkloadIdentityArn. A workload
         // identity is named, not id'd: `CreateWorkloadIdentity` takes a `name`
@@ -4220,6 +4208,14 @@ pub(crate) fn return_values(
         crate::state::provisioning::workspaces_resources::WORKSPACES_CONNECTION_ALIAS
         | crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP => {
             workspaces::row(resource_type, region, name, attributes)
+        }
+        // The ten AWS Elemental MediaConnect types this emulator provisions: each type's `Ref`
+        // returns the ARN that service MINTS for the resource, so the values here are STAND-INS
+        // of the forms its own ARN patterns fix, which `super::provisioning` re-points at what
+        // the create really answered
+        // ([`crate::state::provisioning::mediaconnect_resources`]).
+        other if mediaconnect::kind_of(other).is_some() => {
+            mediaconnect::row(other, region, name, properties, scope, budget, attributes)
         }
         // "Ref returns the association ID"; Fn::GetAtt: AssociationId. Systems Manager ASSIGNS
         // that id — `CreateAssociation` takes no identifier for the association, only the

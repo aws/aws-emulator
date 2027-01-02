@@ -681,6 +681,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // `GetCloudWatchAlarmTemplate$Identifier`). The `Name` a declaration states is only what
         // the resource is CALLED, and no naming rule here could compute the id.
         || crate::state::provisioning::medialive_resources::kind_of(resource_type).is_some()
+        // Every `AWS::MediaConnect::*` type this emulator provisions is one too: no create of
+        // that family takes an identifier for the resource it makes — a flow and a gateway take
+        // the name the resource is CALLED by, a source, an output, a media stream and a VPC
+        // interface are addressed by the flow they are attached to, and the router estate takes
+        // names alone — and each answers the ARN MediaConnect built around the id it assigned,
+        // which is what the type's `Ref` returns and what every later call of that service on the
+        // resource takes (`DescribeFlow$FlowArn`, `DescribeGateway$GatewayArn`,
+        // `GetRouterInput$Arn`). No naming rule here could compute that id
+        // ([`crate::state::provisioning::mediaconnect_resources`]).
+        || crate::state::provisioning::mediaconnect_resources::kind_of(resource_type).is_some()
         // An IAM managed policy is one more: "Ref returns the ARN of the managed policy",
         // the handle every IAM operation on one takes (`GetPolicy$PolicyArn`,
         // `AttachRolePolicy$PolicyArn`), and `CreatePolicy` is what answers it — built from

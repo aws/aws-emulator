@@ -536,6 +536,13 @@ pub(super) mod logs_resources;
 /// jobs run in, the job template they are created from and the preset an output is written
 /// with: created in AWS Elemental MediaConvert itself ([`mediaconvert_resources`]).
 mod mediaconvert_resources;
+/// The ten `AWS::MediaConnect::*` types a live-contribution estate is declared with — the FLOW
+/// and the source, output, media stream and VPC interface of one, the GATEWAY of a hybrid
+/// deployment, and the router network interface, input, output and source endpoint of the router
+/// estate: created in AWS Elemental MediaConnect itself ([`mediaconnect_resources`]). Visible to
+/// the rest of this service's state because the types' own NAMES live here, beside the arms that
+/// provision them, and more than one module answers about them.
+pub(in crate::state) mod mediaconnect_resources;
 /// The eleven `AWS::MediaLive::*` types a live-video estate is declared with — the two monitoring
 /// template families and the signal map over them, the MediaLive Anywhere network, cluster and
 /// channel placement group, the SDI source, and the INPUT and CHANNEL a live-video workflow is

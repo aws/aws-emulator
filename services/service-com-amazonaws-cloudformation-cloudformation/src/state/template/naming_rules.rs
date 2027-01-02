@@ -1723,6 +1723,17 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         crate::state::provisioning::workspaces_resources::WORKSPACES_IP_GROUP => {
             Some(crate::state::provisioning::workspaces_resources::GROUP_NAME_PROPERTY)
         }
+        // A MEDIA STREAM of a MediaConnect flow is named by its `MediaStreamName` — "a name that
+        // helps you distinguish one media stream from another", the name
+        // `RemoveFlowMediaStream` and `UpdateFlowMediaStream` address one WITHIN its flow by — so
+        // `AWS::MediaConnect::FlowMediaStream` publishes that property, where the type's last
+        // segment is `FlowMediaStream`: neither `FlowMediaStreamName` nor `Name` finds it, and a
+        // generated `<stack>-<logical id>-<unique id>` would name no media stream of that flow.
+        // The identity in force is the flow and that name joined, which is what the type's `Ref`
+        // returns ([`crate::state::provisioning::mediaconnect_resources`]).
+        crate::state::provisioning::mediaconnect_resources::MEDIACONNECT_FLOW_MEDIA_STREAM => {
+            Some(crate::state::provisioning::mediaconnect_resources::MEDIA_STREAM_NAME_PROPERTY)
+        }
         // An ACM ACME ENDPOINT is named by the `AcmeEndpointArn` its declaration may state:
         // that ARN is the endpoint's PRIMARY IDENTIFIER — the handle `DescribeAcmeEndpoint`,
         // `UpdateAcmeEndpoint` and `DeleteAcmeEndpoint` each address one by — and no other
