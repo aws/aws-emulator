@@ -556,20 +556,11 @@ impl DatasetType {
             .find(|candidate| candidate.as_str().eq_ignore_ascii_case(value))
     }
 
-    /// The type a dataset ARN names: see [`dataset_type_segment`].
+    /// The type a dataset ARN names, and `None` for a value that names no dataset or whose
+    /// type segment names no published type: see [`dataset_type_segment`].
     pub fn from_arn(dataset_arn: &str) -> Option<Self> {
-        Self::parse(dataset_type_segment(dataset_arn))
+        Self::parse(dataset_type_segment(dataset_arn)?)
     }
-}
-
-/// The segment of a dataset ARN that names its TYPE: a Personalize dataset ARN's
-/// resource is `dataset/<dataset group name>/<DATASET_TYPE>`, so the type is the last
-/// `/`-delimited segment — a dataset's identity inside its group IS its type, which is
-/// why the control plane puts it there instead of a name.
-///
-/// The one place this emulator decides a dataset's type from its ARN.
-pub fn dataset_type_segment(dataset_arn: &str) -> &str {
-    dataset_arn.split('/').next_back().unwrap_or(dataset_arn)
 }
 
 /// The ARN resource type of a dataset group, whose resource field is
@@ -580,6 +571,31 @@ const DATASET_GROUP_RESOURCE_TYPE: &str = "dataset-group";
 /// `dataset/<dataset group name>/<DATASET_TYPE>` — a dataset's identity inside its group
 /// is its type, which is what ties a dataset ARN to its group's.
 const DATASET_RESOURCE_TYPE: &str = "dataset";
+
+/// The segment of a dataset ARN that names its TYPE, and `None` for a value that names no
+/// dataset at all.
+///
+/// A Personalize dataset ARN's resource is `dataset/<dataset group name>/<DATASET_TYPE>`, so
+/// the type is the segment under the group — a dataset's identity inside its group IS its
+/// type, which is why the control plane puts it there instead of a name. Read through this
+/// tree's one ARN parse (`service_common::arn`) against that resource type, the same reading
+/// the other question asked of this shape applies ([`in_dataset_group`]): a value whose
+/// resource names another type, or which names a dataset without a group and a type under
+/// it, is no dataset ARN, so it names no dataset TYPE either — here exactly as it names no
+/// dataset of any group there. Without that the two readings could disagree about one
+/// registered ARN, and a dataset the registry holds would be of a published type to a
+/// metadata put and no dataset at all to an event stream.
+///
+/// The one place this emulator decides a dataset's type from its ARN.
+pub fn dataset_type_segment(dataset_arn: &str) -> Option<&str> {
+    let (group, dataset_type) =
+        ::service_common::arn::resource_id_of_type(dataset_arn, DATASET_RESOURCE_TYPE)?
+            .split_once('/')?;
+    // A dataset group's name carries no separator of its own, so the resource under the
+    // type is exactly the group and the dataset's type, both named.
+    (!group.is_empty() && !dataset_type.is_empty() && !dataset_type.contains('/'))
+        .then_some(dataset_type)
+}
 
 /// Whether `dataset_arn` names a dataset of the dataset group `group_arn`.
 ///
@@ -686,9 +702,12 @@ pub struct Dataset {
     /// against no columns: this service never mints a schema, so a column it was not told
     /// about constrains nothing.
     pub schema: Option<String>,
-    /// The type the ARN names, as [`DatasetType::from_arn`] derived it. `None` when that
-    /// segment is not one of the published values — such a dataset serves no metadata put
-    /// at all (every one of them is refused with `InvalidInputException`).
+    /// The type the ARN names, as [`DatasetType::from_arn`] derived it. `None` when the ARN
+    /// names no dataset resource at all, and when its type segment is not one of the
+    /// published values — such a dataset serves no metadata put at all (every one of them is
+    /// refused with `InvalidInputException`) and stands behind no event stream, which is the
+    /// one answer both readings of the ARN give ([`dataset_type_segment`],
+    /// [`in_dataset_group`]).
     pub dataset_type: Option<DatasetType>,
     pub items: BTreeMap<String, Record>,
     pub users: BTreeMap<String, Record>,
@@ -1224,3 +1243,9 @@ mod action_interactions_capability;
 #[cfg(test)]
 #[path = "state/dataset_columns_read_once.rs"]
 mod dataset_columns_read_once;
+
+/// Which registered ARNs are read as a dataset, asked of the metadata puts and of the event
+/// streams — the two readings of one ARN shape, which cannot disagree about one entry.
+#[cfg(test)]
+#[path = "state/dataset_arn_resource_type.rs"]
+mod dataset_arn_resource_type;
