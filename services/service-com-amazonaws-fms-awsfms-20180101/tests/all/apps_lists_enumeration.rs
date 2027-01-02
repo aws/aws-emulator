@@ -40,7 +40,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_fms_awsfms_20180101::ops::types::App;
 use service_com_amazonaws_fms_awsfms_20180101::state;
 
-use crate::administrator_gated_operations::{associate_admin, seed_apps_list, with_store};
+use crate::administrator_gated_operations::{associate_admin, error_message, seed_apps_list, with_store};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// A second Region, to assert the administrator gate's answer does not depend on
@@ -454,11 +454,7 @@ async fn the_enumeration_is_gated_and_refuses_input_the_model_does_not_allow() {
                 "case {request} in {region}: with no administrator the call must be refused, got \
                  {status} with {body}"
             );
-            let message = body
-                .get("message")
-                .or_else(|| body.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let message = error_message(&body);
             assert!(
                 message.contains(ACCOUNT) && message.contains(region),
                 "case {request} in {region}: the refusal's message is built from the request, so \

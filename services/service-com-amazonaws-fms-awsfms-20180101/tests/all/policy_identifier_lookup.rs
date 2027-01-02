@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 // The wire harness, the store seam and the administrator helper live in one place
 // for this test target, so no two suites can drift in how a request is signed,
 // how the gate is opened or how the store is read.
-use crate::administrator_gated_operations::{associate_admin, with_store};
+use crate::administrator_gated_operations::{associate_admin, error_message, with_store};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, REGION};
 
 /// Regions every row is asserted in: the suite's own plus two others, so an
@@ -71,17 +71,6 @@ fn malformed_policy_ids() -> Vec<(&'static str, String)> {
             format!("{}_", "x".repeat(35)),
         ),
     ]
-}
-
-/// The message member of an awsJson1_1 error envelope, under either casing: the
-/// modelled error shapes of this service spell it `Message`, the synthetic
-/// authorization refusal `message`.
-fn error_message(body: &Value) -> String {
-    body.get("Message")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("<no message>")
-        .to_string()
 }
 
 /// A policy document carrying exactly the members the model requires of `Policy`,

@@ -57,8 +57,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // The wire harness, the administrator association, the violation seeding and the
 // AWS Organizations seam each live in one place for this test target, so this
 // suite signs a request and seeds a store exactly as its siblings do.
-use crate::administrator_gated_operations::associate_admin;
-use crate::compliance_status::{error_message, seed_violations};
+use crate::administrator_gated_operations::{associate_admin, error_message};
+use crate::compliance_status::seed_violations;
 use crate::management_account_only_calls::{record_member_account, with_organization};
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code, ACCOUNT};
 use crate::protection_status::put_scoped_policy;

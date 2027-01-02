@@ -57,7 +57,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The wire harness and the store seam live in one place for this test target, so
 // no two suites can drift in how a request is signed or the store is seeded.
-use crate::administrator_gated_operations::with_store;
+use crate::administrator_gated_operations::{error_message, with_store};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// The largest page the operation serves, which is the maximum the model's
@@ -106,22 +106,6 @@ const VIOLATION_OFFSET_SECS: u64 = 3_600;
 /// `secs` seconds after the Unix epoch.
 fn at(secs: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(secs)
-}
-
-/// The message member of an awsJson1_1 error envelope. Every client error this
-/// service answers — the modelled shapes and the synthetic authorization and
-/// request-shape refusals alike — spells it `Message`, the name this service's
-/// error shapes declare; the lowercase fallback is only for the emulator's own
-/// HTTP 501 scaffold signal, which is not an error the service has.
-///
-/// `pub(crate)` so a sibling suite in this test target reads a refusal's text
-/// through this one reader rather than a second copy of it.
-pub(crate) fn error_message(body: &Value) -> String {
-    body.get("Message")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("<no message>")
-        .to_string()
 }
 
 /// Make `admin` the Firewall Manager default administrator, which is what opens

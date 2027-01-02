@@ -55,8 +55,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // The wire harness, the store seam and the compliance fixtures live in one place
 // for this test target, so no two suites can drift in how a request is signed,
 // the store is seeded or the organisation is set up.
-use crate::administrator_gated_operations::with_store;
-use crate::compliance_status::{associate, error_message, put_policy, seed_violations, ADMIN};
+use crate::administrator_gated_operations::{error_message, with_store};
+use crate::compliance_status::{associate, put_policy, seed_violations, ADMIN};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, REGION};
 
 /// A `PolicyId` (the model's `com.amazonaws.fms#PolicyId`: 36 characters matching

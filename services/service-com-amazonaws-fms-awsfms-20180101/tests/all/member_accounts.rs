@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use crate::administrator_gated_operations::error_message;
 use crate::policy_lifecycle::{call, call_in, emulator, error_code};
 
 /// The largest page the operation serves, which is the maximum the model's
@@ -44,15 +45,6 @@ const MAX_PAGE_SIZE: usize = 100;
 /// `ACCOUNT`, organizational units under `ORG_UNIT`.
 const SCOPE_KEYS: &[&str] =
     service_com_amazonaws_fms_awsfms_20180101::ops::types::CUSTOMER_POLICY_SCOPE_ID_TYPE_VALUES;
-
-/// The `message` member of an awsJson1_1 error envelope.
-fn error_message(body: &Value) -> String {
-    body.get("message")
-        .or_else(|| body.get("Message"))
-        .and_then(Value::as_str)
-        .unwrap_or("<no message>")
-        .to_string()
-}
 
 /// A policy document carrying the given scope map(s). Only the members `PutPolicy`
 /// requires, plus the maps under test, so a row differs from the others ONLY in its

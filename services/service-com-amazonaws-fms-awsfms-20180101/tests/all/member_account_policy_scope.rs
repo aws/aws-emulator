@@ -52,7 +52,8 @@ use smithy_server_runtime::MultiServiceRouter;
 // the attack-log reader live in one place each for this test target, so no two
 // suites can drift in how a request is signed, a store is read or a policy is
 // scoped.
-use crate::compliance_status::{associate, error_message, put_roster, ADMIN, ROSTER};
+use crate::administrator_gated_operations::error_message;
+use crate::compliance_status::{associate, put_roster, ADMIN, ROSTER};
 use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
 use crate::protection_status::{data_entries, logged_attack_ids, put_scoped_policy};
 

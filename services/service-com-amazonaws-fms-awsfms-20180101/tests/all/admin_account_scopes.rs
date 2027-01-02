@@ -1198,12 +1198,7 @@ async fn both_operations_are_refused_without_an_administrator_association() {
                 "case {case:?} in {region}: with no administrator association expected 400 \
                  InvalidOperationException, got {status} / {code:?} with {answered:?}"
             );
-            let message = answered
-                .get("message")
-                .or_else(|| answered.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
+            let message = error_message(&answered);
             assert!(
                 message.contains(ACCOUNT),
                 "case {case:?} in {region}: the refusal's message is built from state, so it must \

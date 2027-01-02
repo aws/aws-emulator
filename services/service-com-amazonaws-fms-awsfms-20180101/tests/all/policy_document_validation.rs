@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::administrator_gated_operations::associate_admin;
+use crate::administrator_gated_operations::{associate_admin, error_message};
 use crate::policy_lifecycle::{call, emulator, emulator_with_administrator, error_code};
 
 /// The `ResourceType` value that says "the scope is the resource types in
@@ -379,11 +379,7 @@ async fn a_resource_type_the_policy_type_does_not_allow_is_refused_and_stores_no
 
             // The refusal names the resource type and the policy type, so the
             // caller can fix the request from the message alone.
-            let message = body
-                .get("message")
-                .or_else(|| body.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let message = error_message(&body);
             assert!(
                 message.contains(*resource_type) && message.contains(row.security_service_type),
                 "case {case}: the refusal must name the resource type and the policy type, \
@@ -553,11 +549,7 @@ async fn resource_set_ids_must_name_resource_sets_that_exist() {
                 "case {case}: a ResourceSetIds entry naming no resource set must be refused, \
                  got {status} with {body}"
             );
-            let message = body
-                .get("message")
-                .or_else(|| body.get("Message"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let message = error_message(&body);
             assert!(
                 message.contains(*unknown),
                 "case {case}: the refusal must name the unknown identifier, got {message:?}"

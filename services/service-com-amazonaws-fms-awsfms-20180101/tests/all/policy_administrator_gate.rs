@@ -33,7 +33,7 @@ use serde_json::{json, Value};
 // place for this test target, so no two suites can drift in how a request is
 // signed, how the gate is opened or how the store is read.
 use crate::admin_account_disassociation::wait_out_the_disassociation;
-use crate::administrator_gated_operations::{associate_admin, with_store};
+use crate::administrator_gated_operations::{associate_admin, error_message, with_store};
 use crate::policy_lifecycle::{call, call_in, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// Regions every row is asserted in: the suite's own plus two others, so an
@@ -47,17 +47,6 @@ const UNKNOWN_POLICY_ID: &str = "4d8f6c21-7b53-4e0a-9c3d-61ab2f5e7049";
 /// A `NextToken` this service never minted, so a served page could only be an
 /// invented one.
 const FOREIGN_NEXT_TOKEN: &str = "not.a.token.this.service.minted";
-
-/// The message member of an awsJson1_1 error envelope, under either casing: the
-/// modelled error shapes of this service spell it `Message`, the synthetic
-/// authorization refusal `message`.
-fn error_message(body: &Value) -> String {
-    body.get("message")
-        .or_else(|| body.get("Message"))
-        .and_then(Value::as_str)
-        .unwrap_or("<no message>")
-        .to_string()
-}
 
 /// A policy document carrying exactly the members the model requires of `Policy`
 /// (`PolicyName`, `SecurityServicePolicyData`, `ResourceType`,

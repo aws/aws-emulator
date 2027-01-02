@@ -60,21 +60,28 @@ const UNKNOWN_RESOURCE_SET_ID: &str = "0123456789AbCdEfGhIjKl";
 /// matching `^[a-z0-9A-Z-]{36}$`) that names no policy.
 const UNKNOWN_POLICY_ID: &str = "109c24c6-0d5e-407e-98b5-8619b6cf4907";
 
-/// The message member of an awsJson1_1 error envelope. Every client error this
-/// service answers — the modelled shapes and the synthetic authorization and
-/// request-shape refusals alike — spells it `Message`, the name this service's
-/// error shapes declare; the lowercase fallback is only for the emulator's own
-/// HTTP 501 scaffold signal, which is not an error the service has.
+/// The message text an error envelope carries, read under the member name this
+/// service's error shapes declare.
 ///
-/// `pub(crate)` so a sibling suite in this test target reads an error's message
-/// through this one helper rather than keeping its own copy. A suite asserting
-/// the member NAME itself uses
-/// [`crate::error_message_members::message_member`], which is deliberately
-/// intolerant of other casings.
+/// That name is NOT this reader's to restate: it comes from
+/// [`crate::error_message_members::message_member`], the one place in this test
+/// target that says which member a client reads an exception message from, so no
+/// suite can probe a casing the serializer does not write. Every error this
+/// service's handlers answer — the modelled shapes and the synthetic
+/// authorization and request-shape refusals alike — carries its text there.
+///
+/// The lowercase fallback belongs to the FRAMEWORK's own envelope, not to any
+/// error this service answers: the pre-dispatch refusals (a body the codec could
+/// not read, a value outside a modelled constraint, an unrouted target) and the
+/// scaffold 501 spell their member `message`. It is a fallback and never the
+/// first probe, because a service error has the text under `Message` and a test
+/// that looked there second would pass on a body that lost it.
+///
+/// `pub(crate)` so every sibling suite in this test target reads an error's
+/// message through this one reader rather than keeping its own copy.
 pub(crate) fn error_message(body: &Value) -> String {
-    body.get("Message")
-        .or_else(|| body.get("message"))
-        .and_then(Value::as_str)
+    crate::error_message_members::message_member(body)
+        .or_else(|| body.get("message").and_then(Value::as_str))
         .unwrap_or("<no message>")
         .to_string()
 }

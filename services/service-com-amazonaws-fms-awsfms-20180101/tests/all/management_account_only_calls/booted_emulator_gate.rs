@@ -37,6 +37,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::{http, MultiServiceRouter};
 
+use crate::administrator_gated_operations::error_message;
 use crate::policy_lifecycle::{call_in, error_code, ACCOUNT, REGION};
 
 /// A second Region, so the refusal is shown not to depend on the Region a request is
@@ -146,14 +147,6 @@ fn management_account_refusal(caller: &str, management_account: &str) -> String 
     )
 }
 
-/// The `Message` an error envelope carries.
-fn message(body: &Value) -> String {
-    body.get("Message")
-        .and_then(Value::as_str)
-        .unwrap_or("<no Message>")
-        .to_string()
-}
-
 /// Every call this service reserves to the organization's management account, with payload
 /// forms that differ in shape: no members at all, a page bound, a scope, and the account
 /// ids `AWSAccountId` (`^[0-9]+$`, length 1..1024) admits, from one digit up.
@@ -224,7 +217,7 @@ async fn a_booted_emulator_refuses_every_management_account_only_call() {
                         "case {case}: expected InvalidOperationException, got {body:?}"
                     );
                     assert_eq!(
-                        message(&body),
+                        error_message(&body),
                         expected,
                         "case {case}: expected the refusal naming the caller and the \
                          organization's management account, got {body:?}"
@@ -275,7 +268,7 @@ async fn a_booted_emulator_answers_a_callers_own_reads_from_its_own_lookup() {
                      this service's own lookup, got {body:?}"
                 );
                 assert_ne!(
-                    message(&body),
+                    error_message(&body),
                     refusal,
                     "case {case}: this read is not refused as a management-account-only \
                      call, got {body:?}"

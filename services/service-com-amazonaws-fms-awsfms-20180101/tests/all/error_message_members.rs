@@ -10,7 +10,12 @@
 //!    member name the model declares for it — `Message` (every error shape in
 //!    `com.amazonaws.fms` declares exactly one member, `Message`, targeting
 //!    `ErrorMessage`). On awsJson1_1 the MEMBER NAME is the JSON key, so a body
-//!    that spells it any other way has, to a client, no message at all.
+//!    that spells it any other way has, to a client, no message at all. The one
+//!    reader every suite in this test target calls looks there first, which
+//!    [`the_shared_reader_reads_every_service_error_under_the_declared_member`]
+//!    asserts over the classes of refusal those suites read — against the
+//!    framework's own pre-dispatch envelope, the one body spelled otherwise
+//!    because no handler of this service answered it.
 //! 2. `ResourceNotFoundException`'s message is a service CONSTANT for a lookup
 //!    that NAMES what it looked for: it is the same string whatever operation
 //!    answered it and whatever was looked up, and it never restates the
@@ -58,6 +63,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::administrator_gated_operations::error_message;
 use crate::policy_lifecycle::{call, call_in, emulator, error_code, ACCOUNT, REGION};
 
 /// The one `Message` Firewall Manager answers every `ResourceNotFoundException`
@@ -105,6 +111,21 @@ const REGIONS: &[&str] = &[REGION, "eu-central-1", "ap-southeast-4"];
 /// under the same member-name rule rather than keeping a second copy of it.
 pub(crate) fn message_member(body: &Value) -> Option<&str> {
     body.get("Message").and_then(Value::as_str)
+}
+
+/// Every member of `body` whose name is "message" in ANY casing, in the order the
+/// body carries them — the evidence for how a body spells the member, as opposed
+/// to what it carries there.
+fn message_member_names(body: &Value) -> Vec<String> {
+    body.as_object()
+        .map(|members| {
+            members
+                .keys()
+                .filter(|name| name.eq_ignore_ascii_case("message"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A `PaginationToken` (the model's `com.amazonaws.fms#PaginationToken`: length
@@ -829,16 +850,7 @@ async fn the_message_member_name_does_not_vary_with_the_kind_of_client_error() {
             (400, *expected_code),
             "case {expected_code}: expected that error, got {status} with {body}"
         );
-        let named: Vec<String> = body
-            .as_object()
-            .map(|members| {
-                members
-                    .keys()
-                    .filter(|name| name.eq_ignore_ascii_case("message"))
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
+        let named: Vec<String> = message_member_names(body);
         assert_eq!(
             named,
             vec!["Message".to_string()],
@@ -855,5 +867,225 @@ async fn the_message_member_name_does_not_vary_with_the_kind_of_client_error() {
         spellings.len(),
         1,
         "every kind of client error must spell the member one way, got {spellings:?}"
+    );
+}
+
+/// A `PolicyId` one character short of the model's fixed length, so the boundary
+/// validator refuses it and no handler of this service ever sees the request.
+const UNDERSIZED_POLICY_ID: &str = "109c24c6-0d5e-407e-98b5-8619b6cf490";
+
+/// One row of the reader table: what the refusal is, the emulator that answers
+/// it, the request, and the wire error code that request earns.
+struct ReaderRow<'a> {
+    case: &'static str,
+    router: &'a MultiServiceRouter,
+    operation: &'static str,
+    body: Value,
+    expected_code: &'static str,
+}
+
+/// Rule 1 reaches the suites through ONE reader, and that reader looks where the
+/// rule says: for every class of client error this service's handlers answer, the
+/// text [`crate::administrator_gated_operations::error_message`] returns is
+/// exactly the text under the declared `Message` member.
+///
+/// This is the only consequence of the member name a sibling suite can get wrong.
+/// That reader is what every suite in this test target calls, so a reader that
+/// probed a casing the serializer does not write would report a message for a
+/// body that carries none, and the suites asserting what a refusal SAYS would
+/// keep passing while a client read nothing.
+///
+/// The rows span the classes of refusal those suites read: the synthetic
+/// authorization refusal (on a list, on a write and on another resource
+/// namespace's list), the modelled not-found (by opaque id and by ARN), the
+/// synthetic request-shape refusal, and three modelled input errors of
+/// `PutPolicy` — across different operations and payload forms. The last
+/// assertion is the contrast the fallback exists for: a value outside a modelled
+/// constraint is refused before any handler runs, and THAT envelope is the
+/// framework's, spelled the framework's way.
+#[tokio::test]
+async fn the_shared_reader_reads_every_service_error_under_the_declared_member() {
+    // The authorization refusal is what a store with no association answers, so
+    // those rows need an emulator of their own.
+    let ungated = emulator();
+    let router = emulator();
+    associate_admin(&router).await;
+
+    // A stored policy, so the update row below has a current version to miss.
+    let (status, created) = call(
+        &router,
+        "PutPolicy",
+        &json!({
+            "Policy": crate::policy_document_validation::policy_document(
+                "the-one-reader-of-an-error-message",
+                "WAFV2",
+                "AWS::ElasticLoadBalancingV2::LoadBalancer",
+                None,
+            )
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the stored policy must be created, got {status} with {created}"
+    );
+    let stored = created["Policy"]["PolicyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("PutPolicy minted no PolicyId: {created}"))
+        .to_string();
+
+    let mut stale = policy_update(&stored);
+    stale["PolicyUpdateToken"] = json!("not-the-current-update-token");
+    let mut unknown_resource_sets = crate::policy_document_validation::policy_document(
+        "names-no-resource-set",
+        "NETWORK_FIREWALL",
+        "AWS::EC2::VPC",
+        None,
+    );
+    unknown_resource_sets["ResourceSetIds"] = json!([UNKNOWN_RESOURCE_SET_ID]);
+
+    let rows = vec![
+        ReaderRow {
+            case: "the authorization refusal on a list",
+            router: &ungated,
+            operation: "ListPolicies",
+            body: json!({}),
+            expected_code: "AccessDeniedException",
+        },
+        ReaderRow {
+            case: "the authorization refusal on a write",
+            router: &ungated,
+            operation: "PutPolicy",
+            body: json!({ "Policy": policy_update(UNKNOWN_POLICY_ID) }),
+            expected_code: "AccessDeniedException",
+        },
+        ReaderRow {
+            case: "the authorization refusal on another namespace's list",
+            router: &ungated,
+            operation: "ListAppsLists",
+            body: json!({ "MaxResults": 1 }),
+            expected_code: "AccessDeniedException",
+        },
+        ReaderRow {
+            case: "the modelled not-found on an opaque id",
+            router: &router,
+            operation: "GetPolicy",
+            body: json!({ "PolicyId": OTHER_UNKNOWN_POLICY_ID }),
+            expected_code: "ResourceNotFoundException",
+        },
+        ReaderRow {
+            case: "the modelled not-found on an ARN",
+            router: &router,
+            operation: "ListTagsForResource",
+            body: json!({
+                "ResourceArn": unknown_arn("applications-list/11111111-2222-3333-4444-555555555555")
+            }),
+            expected_code: "ResourceNotFoundException",
+        },
+        ReaderRow {
+            case: "the synthetic request-shape refusal on an unminted page token",
+            router: &router,
+            operation: "ListAdminAccountsForOrganization",
+            body: json!({ "NextToken": UNMINTED_TOKENS[1] }),
+            expected_code: SYNTHETIC_REFUSAL,
+        },
+        ReaderRow {
+            case: "a modelled input error: an update token that is not the current one",
+            router: &router,
+            operation: "PutPolicy",
+            body: json!({ "Policy": stale }),
+            expected_code: "InvalidOperationException",
+        },
+        ReaderRow {
+            case: "a modelled input error: a resource type the policy type does not list",
+            router: &router,
+            operation: "PutPolicy",
+            body: json!({
+                "Policy": crate::policy_document_validation::policy_document(
+                    "a-resource-type-this-policy-type-does-not-list",
+                    "WAFV2",
+                    "AWS::EC2::VPC",
+                    None,
+                )
+            }),
+            expected_code: "InvalidTypeException",
+        },
+        ReaderRow {
+            case: "a modelled input error: a member naming a resource set that does not exist",
+            router: &router,
+            operation: "PutPolicy",
+            body: json!({ "Policy": unknown_resource_sets }),
+            expected_code: MODELLED_CLIENT_INPUT_ERROR,
+        },
+    ];
+
+    let mut classes: BTreeSet<&'static str> = BTreeSet::new();
+    for row in &rows {
+        let (status, body) = call(row.router, row.operation, &row.body).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, row.expected_code),
+            "case {:?}: expected HTTP 400 {}, got {status} with {body}",
+            row.case,
+            row.expected_code
+        );
+        assert_eq!(
+            message_member_names(&body),
+            vec!["Message".to_string()],
+            "case {:?}: the body must carry exactly one message member, named `Message`, got \
+             {body}",
+            row.case
+        );
+        let declared = message_member(&body).unwrap_or_default();
+        assert!(
+            !declared.is_empty(),
+            "case {:?}: the declared member must carry the text the caller reads, got {body}",
+            row.case
+        );
+        let read = error_message(&body);
+        assert_eq!(
+            read,
+            declared,
+            "case {:?}: the one reader of an error's message must return the text under the \
+             declared member ({declared:?}), got {read:?}",
+            row.case
+        );
+        classes.insert(row.expected_code);
+    }
+    assert!(
+        classes.len() >= 5,
+        "the table must span the classes of client error the suites read, got {classes:?}"
+    );
+
+    // The contrast: a value the model's own constraint refuses never reaches a
+    // handler, so the FRAMEWORK answers it — under its own lowercase member. That
+    // envelope, and not any error of this service, is what the reader's fallback
+    // is for.
+    let (status, body) = call(
+        &router,
+        "GetPolicy",
+        &json!({ "PolicyId": UNDERSIZED_POLICY_ID }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, SYNTHETIC_REFUSAL),
+        "a PolicyId outside the model's constraint must be refused at the boundary, got {status} \
+         with {body}"
+    );
+    assert_eq!(
+        message_member_names(&body),
+        vec!["message".to_string()],
+        "the framework's own envelope spells its member lowercase, got {body}"
+    );
+    assert!(
+        message_member(&body).is_none(),
+        "that envelope is not one of this service's error shapes, so it carries no `Message`, \
+         got {body}"
+    );
+    assert!(
+        !error_message(&body).is_empty() && error_message(&body) != "<no message>",
+        "the reader still reports the framework's text through its fallback, got {}",
+        error_message(&body)
     );
 }
