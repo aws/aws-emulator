@@ -1312,15 +1312,6 @@ impl BenefitApplication {
         revision_text(self.created_revision)
     }
 
-    /// Advance `UpdatedAt` past the previous write.
-    ///
-    /// The timestamp half of recording a write: every change to the stored application
-    /// also moves its revision, so a handler records its write with
-    /// [`BenefitApplication::revise`], which advances both.
-    pub fn touch(&mut self, now_millis: i64) {
-        self.updated_at_millis = bump_millis(self.updated_at_millis, now_millis);
-    }
-
     /// This application's modelled `Stage`: the stage of the processing workflow its
     /// current status puts it at (see [`stage_for_status`]).
     pub fn stage(&self) -> Option<String> {
@@ -1336,9 +1327,10 @@ impl BenefitApplication {
     /// explanation. The workflow `Stage` needs no write at all — it follows the status
     /// itself (see [`BenefitApplication::stage`]).
     ///
-    /// Neither `UpdatedAt` nor the revision is touched here: the caller records the write
-    /// with [`BenefitApplication::touch`] or [`BenefitApplication::revise`], whichever
-    /// that transition is.
+    /// Neither `UpdatedAt` nor the revision is written here: a status transition is a
+    /// change to the stored record like any other, so the caller records it with
+    /// [`BenefitApplication::revise`] — the one write that records a change, and the only
+    /// one there is.
     pub fn set_status(&mut self, status: &str, reason: Option<String>) {
         self.status = status.to_string();
         self.status_reason = reason;
@@ -1393,7 +1385,11 @@ impl BenefitApplication {
     }
 
     /// Record a change to the stored application: bump the revision and advance
-    /// `UpdatedAt`.
+    /// `UpdatedAt` past the previous write.
+    ///
+    /// This is the ONE way a change to an application is recorded, so the two members move
+    /// together and no write can date the record at a later instant while leaving the
+    /// revision a caller is holding acceptable.
     ///
     /// The revision is the application's optimistic-concurrency token — the `Revision` a
     /// write has to carry to be accepted — so EVERY call that changes the stored record
@@ -1407,7 +1403,7 @@ impl BenefitApplication {
     pub fn revise(&mut self, now_millis: i64) {
         self.end_recall_window();
         self.revision = self.revision.saturating_add(1);
-        self.touch(now_millis);
+        self.updated_at_millis = bump_millis(self.updated_at_millis, now_millis);
     }
 
     /// End a recall's idempotency window: the record the recall left has moved on, so

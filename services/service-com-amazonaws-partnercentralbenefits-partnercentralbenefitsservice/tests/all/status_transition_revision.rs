@@ -29,6 +29,15 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
     SEEDED_CATALOGS, STATUS_CANCELED, STATUS_IN_REVIEW, STATUS_PENDING_SUBMISSION,
 };
 
+// The rule one level up — that a status transition is recorded by the SAME one recorder as
+// every other write, so `Revision` and `UpdatedAt` move together whichever operation wrote
+// — is its own suite in the submodule below. `tests/all/status_transition_revision.rs` is
+// itself loaded by `#[path]` from `tests/all.rs`, so a submodule of it is looked up beside
+// it rather than in a directory named after it: the `#[path]` here is what points at
+// `tests/all/status_transition_revision/`.
+#[path = "status_transition_revision/one_write_recorder.rs"]
+mod one_write_recorder;
+
 use crate::amend_benefit_application::message_of;
 use crate::benefit_application_lifecycle::{error_code, instant, text, Harness};
 
