@@ -38,8 +38,10 @@
 //! HOW FAR THROUGH ITS SESSIONS a job is follows the same clock: `evaluationResults` carries
 //! the job's PROGRESS counters ([`BatchEvaluationRecord::evaluation_results_as_of`]) — how many
 //! of the sessions it has to evaluate the lifecycle has carried it through — beside what its
-//! evaluators MADE of the sessions they rated ([`BatchEvaluationRecord::evaluator_summaries`]),
-//! which is folded from the scores the run itself recorded rather than read off the clock.
+//! evaluators MADE of the sessions those counters count as evaluated
+//! ([`BatchEvaluationRecord::evaluator_summaries`]), which is folded from the scores the run
+//! itself recorded. The two halves of one report are about the same sessions, so a job counting
+//! no session as completed reports no per-evaluator statistics either.
 //!
 //! `StopBatchEvaluation` and `DeleteBatchEvaluation` are the two calls that end a job, and
 //! both are decided by the status it is in when they arrive. A stop is accepted only while
@@ -233,6 +235,11 @@ pub fn batch_evaluation_client_token_mismatch_message(client_token: &str) -> Str
 /// (source: smithy_query query="shape" shape="ConflictException"). The name the request asked
 /// for is the sentence's only variable part, so a client reads which name is taken and nothing
 /// of the job holding it is disclosed.
+///
+/// What ALREADY EXISTS means is the other half of the rule
+/// ([`BatchEvaluationRecord::start_answered`]): a job exists under its name from the moment the
+/// start that created it has been answered, so two starts under one name that are each admitted
+/// before either has been answered both mint their own job.
 #[must_use]
 pub fn batch_evaluation_name_taken_message(batch_evaluation_name: &str) -> String {
     format!(
@@ -548,6 +555,17 @@ pub struct BatchEvaluationRecord {
     /// group finds the sessions counted and the results written rather than a finished job with
     /// nothing behind it.
     pub run_finished_at: Option<SystemTime>,
+    /// Whether the `StartBatchEvaluation` call that created this job has been ANSWERED, so the
+    /// job is a resource of the account that EXISTS under its name rather than one still being
+    /// created.
+    ///
+    /// The name a job is started under is held by a read-then-create registry: the name is read
+    /// for a job that already exists, and the row naming this one is written as its creation
+    /// completes. A start admitted while another start under the same name has not been answered
+    /// yet therefore reads no job under it and mints its own, which is why two starts made at
+    /// once under one name each get a job while a start made after one of them has been answered
+    /// is refused ([`batch_evaluation_name_taken_message`]).
+    pub start_answered: bool,
     /// The instant a `StopBatchEvaluation` asked for this job to stop, or `None` while
     /// none has: the stop is what takes the job off the run's own clock
     /// ([`Self::status_as_of`]).
@@ -604,6 +622,7 @@ impl BatchEvaluationRecord {
             data_key_ciphertext: None,
             created_at,
             run_finished_at: None,
+            start_answered: false,
             stop_requested_at: None,
             seq,
             request_fingerprint,
@@ -654,6 +673,12 @@ impl BatchEvaluationRecord {
     /// ([`Self::finished_at`]).
     pub fn record_run_finished(&mut self, now: SystemTime) {
         self.run_finished_at = Some(now);
+    }
+
+    /// Record that the start which created this job has been answered, which is what makes the
+    /// job a resource that EXISTS under its name ([`Self::start_answered`]).
+    pub fn record_start_answered(&mut self) {
+        self.start_answered = true;
     }
 
     /// The instant this job has stopped, read the same way as [`Self::running_at`]: one
@@ -715,13 +740,20 @@ impl BatchEvaluationRecord {
     /// read off the same clock its status is ([`Self::status_as_of`]) — nothing is written by
     /// reporting them.
     ///
-    /// The counters say how far the run the clock drives has got. Beside them the job reports
-    /// what its evaluators MADE of the sessions they rated ([`Self::evaluator_summaries`]), which
-    /// is the run's own record rather than the clock's. A job that has not started running has
-    /// taken up none of its sessions; one that is running has them all in progress; one that has
-    /// run to its end has them all completed; and one a stop ended evaluated none of what was
-    /// left, so those sessions were ignored. No session FAILS: a failure is an evaluation that
-    /// ran and could not be rated, and every session the run reached was rated.
+    /// The counters say how far the run the clock drives has got. A job that has not started
+    /// running has taken up none of its sessions; one that is running has them all in progress;
+    /// one that has run to its end has them all completed; and one a stop ended evaluated none of
+    /// what was left, so those sessions were ignored. No session FAILS: a failure is an
+    /// evaluation that ran and could not be rated, and every session the run reached was rated.
+    ///
+    /// Beside those counters the job reports what its evaluators MADE of the sessions they rated
+    /// ([`Self::evaluator_summaries`]), and the two halves of ONE report are about the SAME
+    /// sessions: the summaries are reported only for a job whose counters count sessions as
+    /// completed, so no report states a score for a session it counts as never evaluated. The
+    /// run of a job is carried out inside the call that accepted it, so its scores are recorded
+    /// long before the clock has carried the job through the statuses that report them — a read
+    /// taken in between would otherwise serve `PENDING` beside per-evaluator statistics over
+    /// every session.
     pub fn evaluation_results_as_of(&self, now: SystemTime) -> EvaluationJobResults {
         let total = self.sessions_of_this_job();
         let (completed, in_progress, ignored) = match self.status_as_of(now) {
@@ -741,7 +773,11 @@ impl BatchEvaluationRecord {
             number_of_sessions_in_progress: Some(in_progress),
             number_of_sessions_failed: Some(0),
             number_of_sessions_ignored: Some(ignored),
-            evaluator_summaries: self.evaluator_summaries(),
+            evaluator_summaries: if completed > 0 {
+                self.evaluator_summaries()
+            } else {
+                None
+            },
         }
     }
 
@@ -898,11 +934,26 @@ impl ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// operation="StartBatchEvaluation"), so two spellings differing in case are two names. A job
     /// a delete has removed holds its name no longer: this store is what holds the jobs of the
     /// account, so the name it was started under is free again.
+    ///
+    /// A job whose own start has not been ANSWERED yet holds its name no more than a deleted one
+    /// does ([`BatchEvaluationRecord::start_answered`]): it is a creation still under way rather
+    /// than a resource that already exists, so a start admitted beside it reads no job under the
+    /// name and mints its own.
     #[must_use]
     pub fn holds_batch_evaluation_named(&self, batch_evaluation_name: &str) -> bool {
         self.batch_evaluations
             .values()
-            .any(|held| held.name == batch_evaluation_name)
+            .any(|held| held.start_answered && held.name == batch_evaluation_name)
+    }
+
+    /// Record that the start which created the job `batch_evaluation_id` has been answered, so
+    /// the job EXISTS under its name from here on
+    /// ([`BatchEvaluationRecord::start_answered`]). A job a delete removed while its start was
+    /// still being served takes no name with it, so there is nothing to record for it.
+    pub fn record_batch_evaluation_start_answered(&mut self, batch_evaluation_id: &str) {
+        if let Some(held) = self.batch_evaluations.get_mut(batch_evaluation_id) {
+            held.record_start_answered();
+        }
     }
 
     /// Store a started batch evaluation job, recording `client_token` as the token that

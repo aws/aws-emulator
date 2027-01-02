@@ -49,8 +49,11 @@
 //! account's own, and it is checked separately from the token: a start under a
 //! `batchEvaluationName` this account already holds a job under asks for a second resource of
 //! one name and is refused `ConflictException`
-//! ([`crate::state::batch_evaluation_name_taken_message`]), so exactly one job stays listed
-//! under a name until a delete frees it.
+//! ([`crate::state::batch_evaluation_name_taken_message`]). What the account HOLDS is what a
+//! read-then-create registry finds: a job is held under its name from the moment the start that
+//! created it was answered, so two starts admitted under one name before either was answered each
+//! mint their own job, and from then on exactly one job stays listed under that name until a
+//! delete frees it.
 //!
 //! ## Shape of an operation
 //!
@@ -635,6 +638,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the token replay above and separately from it: a client that replays its token is
         // answered with the job it already started, and only a request asking for a SECOND job
         // under a taken name is refused.
+        //
+        // What the account ALREADY HOLDS is what a read-then-create registry would find: a job
+        // exists under its name once the start that created it has been ANSWERED, so two starts
+        // admitted under one name before either has been answered each mint their own job, as any
+        // read-then-create of a name does.
         if state
             .lock()
             .holds_batch_evaluation_named(&input.batch_evaluation_name)
@@ -772,6 +780,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::std::sync::Arc::clone(&self.runs),
         )
         .await;
+
+        // The job EXISTS under its name from the instant this start is answered, which is what a
+        // later start under that name is refused against
+        // ([`crate::state::ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState::holds_batch_evaluation_named`]):
+        // the name is held by a read-then-create registry whose row is written as the creation
+        // completes, so a start admitted while this one was still being served read no job under
+        // the name and minted its own.
+        {
+            let mut store = state.lock();
+            store.record_batch_evaluation_start_answered(&started_id);
+        }
 
         Ok(output)
     }
