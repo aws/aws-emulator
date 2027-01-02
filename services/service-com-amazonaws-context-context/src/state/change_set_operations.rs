@@ -10,7 +10,7 @@
 //! the operations that write items and the operations that read them back are not
 //! the same ones.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::*;
 use crate::ops::types::{
@@ -391,38 +391,142 @@ fn operations_cursor(index: usize) -> PageCursor {
     (index as u128, 0)
 }
 
+/// ONE item of a change set as a value two items are COMPARED by: the member of
+/// `ChangeSetOperation` it sets, the entity it names, and the properties it carries,
+/// rendered in key order.
+///
+/// `ChangeSetOperation` carries no equality of its own, and an item's `properties` is a
+/// MAP whose iteration order says nothing about the item that arrived in it — so two
+/// items are told apart by this rendering rather than by their structure, and two items
+/// carrying the same entries render alike however their maps happen to iterate.
+///
+/// The entity is rendered exactly as the item carries it, the node ID a put names
+/// included: an item of an edit is "copied unchanged from ListChangeSetOperations", so
+/// the value that read answered for a node put — "a placeholder of the form
+/// `~operations/<index>`" — is part of what the caller is naming, and a put that names no
+/// entity at all (the form a write carries) is not the same item as one that does.
+pub fn operation_key(operation: &ChangeSetOperation) -> String {
+    let (kind, entity, properties) = match operation {
+        ChangeSetOperation::Put(put) => (
+            "put",
+            put.entity
+                .as_ref()
+                .map(|entity| entity_of(entity, Some(&put.properties)))
+                .unwrap_or_else(|| UNNAMED_ENTITY.to_string()),
+            Some(&put.properties),
+        ),
+        ChangeSetOperation::Update(update) => (
+            "update",
+            entity_of(&update.entity, Some(&update.properties)),
+            Some(&update.properties),
+        ),
+        ChangeSetOperation::Delete(delete) => (
+            "delete",
+            entity_of(&delete.entity, delete.properties.as_ref()),
+            delete.properties.as_ref(),
+        ),
+    };
+    let ordered: BTreeSet<String> = properties
+        .map(|properties| {
+            properties
+                .iter()
+                .map(|(key, value)| format!("{key}={value:?}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    format!("{kind}:{entity}:{ordered:?}")
+}
+
+/// What an item that names no entity renders as, which is the form a node put is WRITTEN
+/// in: "A node needs no `entity`."
+const UNNAMED_ENTITY: &str = "-";
+
+impl StoredChangeSet {
+    /// The node an edge the change set KEEPS would be left naming, if the items standing
+    /// at the positions `named` were dropped — or `None` when every edge that stays keeps
+    /// both of its endpoints.
+    ///
+    /// `PutOperation`: a node put's ID "comes from the ID rules of the node type's
+    /// ontology" ([`built_node_id`]), and "An edge names its endpoints by these built
+    /// IDs". So an edge of this change set whose endpoint is a node only this change set
+    /// writes depends on the put that writes it: dropping that put on its own would leave
+    /// the edge naming an endpoint nothing writes, which is not a change AWS Context can
+    /// apply — so the edit is refused and the caller drops the edge in the same request.
+    pub fn orphaned_endpoint(&self, named: &[usize]) -> Option<String> {
+        let dropped: HashSet<usize> = named.iter().copied().collect();
+        let ids_settled = self.node_ids_are_built();
+        let mut losing: HashSet<String> = HashSet::new();
+        let mut kept_nodes: HashSet<String> = HashSet::new();
+        let mut kept_endpoints: Vec<String> = Vec::new();
+        for (index, operation) in self.operations.iter().enumerate() {
+            let ChangeSetOperation::Put(put) = operation else {
+                continue;
+            };
+            if let Some(Entity::edgeId(edge)) = put.entity.as_ref() {
+                if !dropped.contains(&index) {
+                    kept_endpoints.push(edge.from.clone());
+                    kept_endpoints.push(edge.to.clone());
+                }
+                continue;
+            }
+            // "Omit it to write a node": every other put writes a node, under the ID the
+            // agent context knows it by.
+            let node_id = match put.entity.as_ref() {
+                Some(Entity::nodeId(node_id)) if ids_settled => node_id.clone(),
+                _ => built_node_id(&put.properties),
+            };
+            if dropped.contains(&index) {
+                losing.insert(node_id);
+            } else {
+                kept_nodes.insert(node_id);
+            }
+        }
+        kept_endpoints
+            .into_iter()
+            .find(|endpoint| losing.contains(endpoint) && !kept_nodes.contains(endpoint))
+    }
+
+    /// The positions of the items `requested` names, or `None` when the change set no
+    /// longer holds one of them.
+    ///
+    /// `operationsToRemove` carries "Operations to remove, copied unchanged from
+    /// ListChangeSetOperations", so an item of the request is matched against the items
+    /// of this change set AS THAT READ REPORTS THEM ([`reported_operation`]) rather than
+    /// as they were written: a node put is named by the placeholder the read answered,
+    /// which is its position in the change set's own list. An item named twice names two
+    /// held copies, so a request names exactly what it asked for.
+    ///
+    /// An item the change set does not hold is not a no-op: the caller is naming what it
+    /// read, and the change set no longer holding it — because an earlier edit dropped it,
+    /// or renumbered the placeholders of the items that stayed — means the change set
+    /// moved on after that read, which is the state the modelled 409 refuses.
+    pub fn named_operations(&self, requested: &[ChangeSetOperation]) -> Option<Vec<usize>> {
+        let ids_settled = self.node_ids_are_built();
+        let mut held: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, operation) in self.operations.iter().enumerate() {
+            held.entry(operation_key(&reported_operation(index, operation, ids_settled)))
+                .or_default()
+                .push(index);
+        }
+        let mut named = Vec::with_capacity(requested.len());
+        for operation in requested {
+            named.push(held.get_mut(&operation_key(operation))?.pop()?);
+        }
+        Some(named)
+    }
+}
+
 /// The items of a write as ONE stable text, for the fingerprint a `clientToken`
 /// retry is compared against.
 ///
-/// An item's `properties` is a MAP, whose own iteration order says nothing about the
-/// request that carried it, so each item is rendered with its properties in key
-/// order: two requests that carry the same items render alike however the maps they
-/// arrived in happen to iterate.
+/// Each item is rendered by [`operation_key`] — one rendering of an item, so the
+/// fingerprint a retry is compared against and the key an edit finds an item by can
+/// never disagree — under its position in the write, because a write carries its items
+/// in order.
 pub fn operations_fingerprint(operations: &[ChangeSetOperation]) -> String {
     let mut rendered = String::new();
     for (index, operation) in operations.iter().enumerate() {
-        let properties = match operation {
-            ChangeSetOperation::Put(put) => Some(&put.properties),
-            ChangeSetOperation::Update(update) => Some(&update.properties),
-            ChangeSetOperation::Delete(delete) => delete.properties.as_ref(),
-        };
-        let kind = match operation {
-            ChangeSetOperation::Put(_) => "put",
-            ChangeSetOperation::Update(_) => "update",
-            ChangeSetOperation::Delete(_) => "delete",
-        };
-        let ordered: BTreeSet<String> = properties
-            .map(|properties| {
-                properties
-                    .iter()
-                    .map(|(key, value)| format!("{key}={value:?}"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        rendered.push_str(&format!(
-            "{index}:{kind}:{}:{ordered:?};",
-            operation_entity(index, operation)
-        ));
+        rendered.push_str(&format!("{index}:{};", operation_key(operation)));
     }
     rendered
 }

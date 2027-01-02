@@ -11,10 +11,13 @@
 //! in one operation's file, because the operations that create change sets and the
 //! operations that read them are not the same ones.
 
+use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
 use super::*;
-use crate::ops::types::{AccessControlConfig, ChangeSetOperation, ChangeSetSummary};
+use crate::ops::types::{
+    AccessControlConfig, AccessDeniedException, ChangeSetOperation, ChangeSetSummary,
+};
 
 /// The sequence a change-set page cursor names, so a cursor minted for one
 /// collection cannot be replayed against another.
@@ -215,6 +218,31 @@ impl StoredChangeSet {
         self.status == CHANGE_SET_STATUS_PUBLISHED
     }
 
+    /// Drop the items standing at the positions `named` from the change set, answering
+    /// whether any were dropped.
+    ///
+    /// The version moves with the edit — "`changeSetVersion` increases on each edit and
+    /// each status change" — and only with one: "Versions are immutable, so a version
+    /// number names one exact state of the change set", so an edit that names no item
+    /// leaves the change set, its version and its `updatedAt` exactly as they stood.
+    pub fn drop_operations(&mut self, named: &[usize], now: SystemTime) -> bool {
+        if named.is_empty() {
+            return false;
+        }
+        let dropped: HashSet<usize> = named.iter().copied().collect();
+        self.operations = ::std::mem::take(&mut self.operations)
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| !dropped.contains(index))
+            .map(|(_, operation)| operation)
+            .collect();
+        self.version = self.version.saturating_add(1);
+        // `updatedAt` is "when the change set was last updated, such as when its status
+        // changed or its operations were edited".
+        self.updated_at = write_instant(now, self.updated_at);
+        true
+    }
+
     /// Whether the node IDs this change set's items name are ones AWS CONTEXT BUILT,
     /// rather than ones a caller sent.
     ///
@@ -321,6 +349,91 @@ impl ComAmazonawsContextContextState {
     }
 
     /// The stored change set `change_set_id` names under the agent context
+    /// `identifier` addresses, after the items `operations_to_remove` names have been
+    /// dropped from it, as the edit reports it.
+    ///
+    /// The rules are the ones the operation and the shapes it answers with state. An
+    /// edit "Drops operations from a change set that is held for curator review", and
+    /// `ChangeSetStatus` says "While the change set is PENDING, you can remove
+    /// operations from it with UpdateChangeSet" — so a change set standing in any other
+    /// status refuses the edit and keeps every item it holds. `ACL_RESTRICTED` is "Only
+    /// an allowed end user can read the content (its operations), and the change set
+    /// can't be edited". And the version the request presents has to be the one the
+    /// change set stands at: "The edit applies only if it's still the latest version.
+    /// Otherwise, the request fails with ConflictException."
+    ///
+    /// The checks run before anything is written, so a refused edit leaves the change
+    /// set exactly as it stood.
+    pub fn edited_change_set(
+        &mut self,
+        identifier: &str,
+        change_set_id: &str,
+        change_set_version: i32,
+        operations_to_remove: &[ChangeSetOperation],
+        now: SystemTime,
+    ) -> Result<StoredChangeSet, ChangeSetEditRejection> {
+        // Every transition the clock already owed is materialised first — the settle of
+        // the tasks that write change sets settles the change sets themselves too
+        // ([`ComAmazonawsContextContextState::settle_tasks`]) — so the status the edit is
+        // held against is the one a read of the change set reports.
+        self.settle_tasks(now);
+        let agent_context_id = self
+            .settled_agent_context(identifier, now)
+            .map(|agent_context| agent_context.id.clone());
+        let edited = match self.change_sets.get_mut(change_set_id) {
+            // A change set is held under the agent context it writes to, so one
+            // addressed under any other agent context is a change set this request names
+            // nothing of: "If the change set belongs to another agent context, the
+            // request fails with ResourceNotFoundException."
+            Some(record) if Some(&record.agent_context_id) == agent_context_id.as_ref() => {
+                if record.access_control == ACCESS_CONTROL_ACL_RESTRICTED {
+                    return Err(ChangeSetEditRejection::Restricted(
+                        change_set_content_restricted(),
+                    ));
+                }
+                if record.status != CHANGE_SET_STATUS_PENDING {
+                    return Err(ChangeSetEditRejection::Conflict(change_set_not_editable(
+                        &record.id,
+                        &record.status,
+                    )));
+                }
+                // `changeSetVersion`: "The change set version that you read with
+                // GetChangeSet. The edit applies only if it's still the latest version.
+                // Otherwise, the request fails with ConflictException." A version that is
+                // not the one the change set stands at, and an item the change set no
+                // longer holds, are the same thing: what the caller read is no longer
+                // what the change set is.
+                if record.version != change_set_version {
+                    return Err(ChangeSetEditRejection::Conflict(
+                        change_set_changed_since_read(&record.id),
+                    ));
+                }
+                let Some(named) = record.named_operations(operations_to_remove) else {
+                    return Err(ChangeSetEditRejection::Conflict(
+                        change_set_changed_since_read(&record.id),
+                    ));
+                };
+                // An edge of the change set names its endpoints by the IDs the node puts
+                // of that same change set build, so an edit that drops a put an edge still
+                // names would leave the change set unappliable.
+                if let Some(endpoint) = record.orphaned_endpoint(&named) {
+                    return Err(ChangeSetEditRejection::Conflict(
+                        change_set_edge_needs_endpoint(&record.id, &endpoint),
+                    ));
+                }
+                record.drop_operations(&named, now);
+                record.clone()
+            }
+            _ => {
+                return Err(ChangeSetEditRejection::NotFound(change_set_not_found(
+                    change_set_id,
+                )))
+            }
+        };
+        Ok(edited)
+    }
+
+    /// The stored change set `change_set_id` names under the agent context
     /// `identifier` addresses, settled against `now` — or `None` when this account
     /// holds no such change set, which includes one whose agent context is gone.
     ///
@@ -399,6 +512,100 @@ impl ComAmazonawsContextContextState {
         ))
     }
 }
+
+/// Why an edit of a change set cannot be applied, each variant carrying the modelled
+/// error that states it: the change set the request addressed is not one this account
+/// holds, its content is not readable, or its own state refuses the edit.
+#[derive(Debug)]
+pub enum ChangeSetEditRejection {
+    NotFound(ResourceNotFoundException),
+    Restricted(AccessDeniedException),
+    Conflict(ConflictException),
+}
+
+/// The modelled 409 for an edit the change set's own status refuses: "While the change
+/// set is PENDING, you can remove operations from it with UpdateChangeSet", so every
+/// other status holds no edit open.
+///
+/// `ResourceType` carries no value for a change set, as [`change_set_not_found`] says, so
+/// the member is absent here, and so is `resourceId`, as the modelled conflict of this
+/// operation carries neither. The sentence names the change set the request addressed and
+/// the status it has reached, which is how this service states a refusal that the
+/// addressed resource's own status decided.
+pub fn change_set_not_editable(change_set_id: &str, status: &str) -> ConflictException {
+    ConflictException {
+        message: format!(
+            "ChangeSet {change_set_id} is {status} and can no longer be edited."
+        ),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The modelled 409 for an edit whose view of the change set is not the current one: the
+/// `changeSetVersion` it presents names a state the change set has not reached, or an
+/// item it names is one the change set no longer holds.
+///
+/// `changeSetVersion` is "The change set version that you read with GetChangeSet. The
+/// edit applies only if it's still the latest version. Otherwise, the request fails with
+/// ConflictException", and the sentence is the one the model states for exactly that
+/// case: it says that the change set moved on after the caller read it and names the read
+/// that answers the version the next edit has to present. It takes no version and no item
+/// at all — what the caller presented is the value this service refuses, not part of the
+/// sentence that refuses it, and the current state is what the read it points at answers.
+pub fn change_set_changed_since_read(change_set_id: &str) -> ConflictException {
+    ConflictException {
+        message: format!(
+            "ChangeSet {change_set_id} changed since it was read. Read it again with \
+             GetChangeSet for its current changeSetVersion and review it again."
+        ),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The modelled 409 for an edit that would drop the node put an edge of the same change
+/// set names as an endpoint.
+///
+/// `PutOperation`: "An edge names its endpoints by these built IDs", so an edge left
+/// naming a node no operation of the change set writes is a change AWS Context cannot
+/// apply. The sentence names the change set the request addressed, the endpoint that would
+/// be left naming nothing, and what the caller does about it — which is how this service
+/// states a refusal another resource's dependency decided.
+pub fn change_set_edge_needs_endpoint(change_set_id: &str, node_id: &str) -> ConflictException {
+    ConflictException {
+        message: format!(
+            "Node {node_id} cannot be removed while ChangeSet {change_set_id} holds an edge \
+             that names it. Remove the edge in the same request."
+        ),
+        resource_id: None,
+        resource_type: None,
+    }
+}
+
+/// The modelled 403 for a request that would reach the CONTENT of an `ACL_RESTRICTED`
+/// change set — the items it holds — whether to page them or to drop one.
+///
+/// `AccessControl.ACL_RESTRICTED` is "Only an allowed end user can read the content (its
+/// operations), and the change set can't be edited", and an access control list allows a
+/// reader only by naming its principal or every reader through `*`, so a request
+/// carrying no end-user identity at all is "every other reader", which
+/// `AccessControlConfig` denies.
+///
+/// One copy, so the read that pages a change set's items and the edit that drops them
+/// cannot disagree about what they refuse.
+pub fn change_set_content_restricted() -> AccessDeniedException {
+    AccessDeniedException {
+        message: CONTENT_RESTRICTED.to_string(),
+    }
+}
+
+/// Why a caller carrying no allowed end-user identity cannot reach an `ACL_RESTRICTED`
+/// change set's content, worded as the modelled error itself states the condition: "You
+/// don't have sufficient access to perform this operation. Verify that you have
+/// permission to perform the operation on the resource."
+const CONTENT_RESTRICTED: &str = "You don't have sufficient access to perform this \
+     operation. Verify that you have permission to perform the operation on the resource.";
 
 /// The modelled 404 for a change set this account does not hold under the agent
 /// context the request named.

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateChangeSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateChangeSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateChangeSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -139,11 +130,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-context-context.json");
 // here — hence the `UpdateChangeSetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.context#UpdateChangeSet")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.context#UpdateChangeSet",
+    extra_errors = ["ValidationException", "AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum UpdateChangeSetErrorModeled {
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
+    AccessDeniedException(AccessDeniedException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -190,25 +186,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "UpdateChangeSet";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CHANGE_SET_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_CHANGE_SET_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // Not the modelled `@http` code: that binding is inert under this service's single
+    // RPC protocol ([`crate::state::WIRE_SUCCESS_STATUS`]).
+    const SUCCESS_STATUS: u16 = crate::state::WIRE_SUCCESS_STATUS;
 
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateChangeSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateChangeSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateChangeSet"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(STORE_UNAVAILABLE))?;
+        let now = ::std::time::SystemTime::now();
+
+        // The change set a connected source's sync published is materialised here too,
+        // so this edit reaches every change set the agent context holds rather than
+        // refusing one of them as a change set the store does not hold — the same settle
+        // the reads of a change set perform, over the agent context this request
+        // addresses ([`crate::state::settle_catalog_ingestions`]).
+        crate::state::settle_catalog_ingestions(
+            &*self.engine,
+            &state,
+            &input.agent_context_id,
+            now,
+        );
+
+        let fingerprint = request_fingerprint(&input);
+        let mut store = state.lock();
+
+        // `clientToken`'s doc: "For 8 hours, a retry of the same request with the same
+        // token returns the change set's latest version without writing again, and the
+        // same token used for another change set or a different request returns a
+        // ValidationException." A token this service remembers against OTHER parameters
+        // is one request changed under a single token, which every write of this service
+        // refuses by naming `clientToken`.
+        let remembered = store.replayed(Self::NAME, input.client_token.as_deref(), |s, id| {
+            s.change_sets.contains_key(id)
+        });
+        if let Some(remembered) = remembered {
+            if remembered.fingerprint != fingerprint {
+                return Err(UpdateChangeSetErrorModeled::ValidationException(
+                    crate::state::token_reused_with_other_request(
+                        "make a different edit to a change set",
+                    ),
+                )
+                .into());
+            }
+            if let Some(stored) =
+                store.settled_change_set(&input.agent_context_id, &remembered.resource_id, now)
+            {
+                // The retry answers the change set's LATEST version — the one the first
+                // edit left behind, which this request's own `changeSetVersion` no
+                // longer names — and writes nothing, which is what the token is for.
+                return Ok(output_of(&stored));
+            }
+        }
+
+        // The whole rule of the edit lives beside the record it changes, so this
+        // operation and every read of the change set agree about what each status means
+        // and about which items the change set holds.
+        match store.edited_change_set(
+            &input.agent_context_id,
+            &input.change_set_id,
+            input.change_set_version,
+            &input.operations_to_remove,
+            now,
+        ) {
+            Ok(edited) => {
+                let output = output_of(&edited);
+                store.remember(
+                    Self::NAME,
+                    input.client_token.as_deref(),
+                    &edited.id,
+                    fingerprint,
+                );
+                Ok(output)
+            }
+            Err(crate::state::ChangeSetEditRejection::NotFound(error)) => {
+                Err(UpdateChangeSetErrorModeled::ResourceNotFoundException(error).into())
+            }
+            Err(crate::state::ChangeSetEditRejection::Restricted(error)) => {
+                Err(UpdateChangeSetErrorModeled::AccessDeniedException(error).into())
+            }
+            Err(crate::state::ChangeSetEditRejection::Conflict(error)) => {
+                Err(UpdateChangeSetErrorModeled::ConflictException(error).into())
+            }
+        }
     }
+}
+
+/// What this operation answers when the service is mounted on an engine that holds
+/// no store for it. The operation models no server fault of its own, so the refusal
+/// is the wrapper's `ValidationException` rather than a 501, which would claim the
+/// operation is unwritten.
+const STORE_UNAVAILABLE: &str = "The change set store is unavailable.";
+
+/// The stored change set as this operation reports it — "Returns the updated change
+/// set" — which is the same projection for a fresh edit and for a `clientToken` replay,
+/// so the two can never disagree about the change set they name.
+///
+/// Every member comes from the stored record, which is the record `GetChangeSet`
+/// projects too, so the answer to an edit and the read that follows it cannot disagree
+/// either.
+fn output_of(record: &crate::state::StoredChangeSet) -> UpdateChangeSetOutput {
+    UpdateChangeSetOutput {
+        id: record.id.clone(),
+        agent_context_id: record.agent_context_id.clone(),
+        status: record.status.clone(),
+        created_at: crate::state::timestamp(record.created_at),
+        updated_at: crate::state::timestamp(record.updated_at),
+        // "See AccessControl. The service returns it on every item."
+        access_control: Some(record.access_control.clone()),
+        generated_by: record.generated_by.clone(),
+        // "Absent when AWS Context gave no reason": the activities this service writes
+        // change sets for give none, which is what `GetChangeSet` reports for the same
+        // record.
+        status_reason: None,
+        // "The version the edit created. Pass it to the next UpdateChangeSet."
+        change_set_version: record.version,
+    }
+}
+
+/// The fingerprint a `clientToken` retry is compared against: the change set the edit
+/// addresses, the agent context that holds it, the version it was read at and the items
+/// it drops — so the same token carrying a different request, or naming another change
+/// set, can be told from a true retry, which "must resend the same list with the same
+/// clientToken".
+///
+/// The items are rendered by [`crate::state::operations_fingerprint`] rather than
+/// through their own `Debug`, because each carries a property MAP whose iteration order
+/// says nothing about the request that carried it; the rendering never leaves the store.
+fn request_fingerprint(input: &UpdateChangeSetInput) -> String {
+    let mut fingerprint = String::new();
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "agentContextId",
+        &crate::state::agent_context_id_of(&input.agent_context_id),
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "changeSetId",
+        &input.change_set_id,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "changeSetVersion",
+        &input.change_set_version,
+    ));
+    fingerprint.push_str(&crate::state::fingerprint_part(
+        "operationsToRemove",
+        &crate::state::operations_fingerprint(&input.operations_to_remove),
+    ));
+    fingerprint
 }

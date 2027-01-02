@@ -221,9 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // gets AccessDeniedException whatever token it sends."
         if change_set.access_control == crate::state::ACCESS_CONTROL_ACL_RESTRICTED {
             return Err(ListChangeSetOperationsErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: CONTENT_RESTRICTED.to_string(),
-                },
+                crate::state::change_set_content_restricted(),
             )
             .into());
         }
@@ -254,13 +252,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// so the refusal is the wrapper's `ValidationException` rather than a 501, which
 /// would claim the operation is unwritten.
 const STORE_UNAVAILABLE: &str = "The change set store is unavailable.";
-
-/// Why a caller carrying no allowed end-user identity cannot read an `ACL_RESTRICTED`
-/// change set's content, worded as the modelled error itself states the condition:
-/// "You don't have sufficient access to perform this operation. Verify that you have
-/// permission to perform the operation on the resource."
-const CONTENT_RESTRICTED: &str = "You don't have sufficient access to perform this \
-     operation. Verify that you have permission to perform the operation on the resource.";
 
 /// Why a `nextToken` this walk did not issue is refused, which is also what the member
 /// tells the caller to do about it: "you must start again without a token".
