@@ -10,7 +10,10 @@
 //! WAIT, so an order that fills that waiting with travel it has to do anyway is the faster
 //! one even where it travels further ([`Journey::advance`]). The order is searched over
 //! orders rather than grown hop by hop ([`optimal_order`]), because the cheapest next hop
-//! can leave an expensive remainder and the journey is what the operation minimizes. The
+//! can leave an expensive remainder and the journey is what the operation minimizes. What
+//! comes out is a fact of the JOURNEY and of nothing else: the search walks the stops in
+//! the order their own positions and stated times put them in, so the list the request
+//! submitted them in cannot decide between two orders of them that cost the same. The
 //! answer carries one connection per consecutive pair of the computed sequence, the clock
 //! walked forward across them (travel, then the rest a `Driver.RestCycles` schedule owes,
 //! then any wait for an `AppointmentTime`, then the waypoint's `ServiceDuration`), and the
@@ -753,11 +756,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
         let service_s: Vec<i64> = stops.iter().map(|stop| stop.service_duration_s).collect();
+        let positions: Vec<Position> = stops.iter().map(|stop| stop.position).collect();
         let journey = Journey {
             hops: &hops,
             objective,
             due_s: &due_s,
             service_s: &service_s,
+            positions: &positions,
         };
         // `Before` names waypoints by their index in `Waypoints`, which is one less than
         // their index among the stops.
@@ -997,6 +1002,11 @@ struct Journey<'a> {
     due_s: &'a [Option<i64>],
     /// By stop, the service time its visit spends there, in seconds.
     service_s: &'a [i64],
+    /// By stop, WHERE it is. With the appointment and service time beside it, the journey's
+    /// own description of the stop, which the order the search walks the stops in is read
+    /// off ([`optimal_order`]) so that the answer is a fact of the journey rather than of
+    /// the list the request happened to submit it in.
+    positions: &'a [Position],
 }
 
 impl Journey<'_> {
@@ -1049,16 +1059,43 @@ impl Journey<'_> {
 /// tier at a time rather than left to make the request unanswerable, and the constraints
 /// the resulting order leaves unmet are what the caller is told about through
 /// `ImpedingWaypoints`.
+///
+/// The answer is a fact of the JOURNEY and not of the list: the stops are searched in the
+/// order their own positions and stated times put them in, so a request that submits the
+/// same stops in another order is answered with the same sequence even where two orders of
+/// them cost the same.
 fn optimal_order(
     journey: &Journey<'_>,
     must_follow: &[Vec<usize>],
     clusters: &[Option<i32>],
     ends_at_destination: bool,
 ) -> Vec<usize> {
-    let stops: Vec<usize> = (1..journey.stops() - usize::from(ends_at_destination)).collect();
+    let mut stops: Vec<usize> = (1..journey.stops() - usize::from(ends_at_destination)).collect();
     if stops.len() < 2 {
         return stops;
     }
+    // The order the search WALKS the stops in is read off where each stop is, never off
+    // where the request listed it. Every comparison below keeps the order it already holds
+    // when a candidate costs the same ([`exact_order`], [`improved_order`],
+    // [`keep_if_cheaper`]), because an order is only replaced by a CHEAPER one — so where
+    // two orders of a journey cost the same, the one answered with is the one the search
+    // reached first, and that has to follow from the journey itself. Two requests that
+    // submit the same stops in different orders describe the same journey and are answered
+    // with the same sequence.
+    //
+    // Two stops the journey puts in the SAME PLACE under the same clock — one position, one
+    // appointment, one service time — are the single exception, and nothing can tell them
+    // apart: every hop to and from them is the same hop and every moment the answer reports
+    // for them is the same moment, so the journey answered is the same one whichever of them
+    // is visited first.
+    stops.sort_by(|left, right| {
+        let (left, right) = (*left, *right);
+        journey.positions[left][0]
+            .total_cmp(&journey.positions[right][0])
+            .then(journey.positions[left][1].total_cmp(&journey.positions[right][1]))
+            .then(journey.due_s[left].cmp(&journey.due_s[right]))
+            .then(journey.service_s[left].cmp(&journey.service_s[right]))
+    });
     for (honour_before, honour_clusters) in [(true, true), (false, true), (false, false)] {
         let rules = Rules {
             must_follow,

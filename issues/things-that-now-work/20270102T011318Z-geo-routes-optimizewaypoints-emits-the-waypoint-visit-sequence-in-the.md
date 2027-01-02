@@ -14,6 +14,40 @@ Issue-Commit: 994cd7e2b6637fa8212fa5d8aa16475fd2d082da
 
 # OptimizeWaypoints emits the waypoint visit sequence in the wrong order, so Connections chain the stops backwards
 
+## Resolution (issue fixer)
+
+Fixed: the visiting sequence is now a fact of the JOURNEY alone. `optimal_order` in
+`services/service-com-amazonaws-georoutes-routesservice/src/ops/optimize_waypoints.rs` walked the
+stops in the order the request submitted them, and every comparison in the search replaces the
+order it holds only with a strictly cheaper one, so a journey with more than one cheapest order
+was answered with whichever the search reached first — the list decided the answer, and submitting
+the same stops the other way round turned the tour round. The stops are now walked in the order
+their own positions and stated times put them in, so the same stops submitted in any order get the
+same sequence and the same `Connections` chain. Pinned by
+`tests/all/submission_order_invariance.rs`.
+
+Declined: the recorded PERMUTATION itself. It is not derivable from the requested objective, by the
+recording's own numbers. Each recorded leg is a fixed detour over the straight line between its
+endpoints — 1631 m over a great-circle 1410.4 m (x1.1564) and 3144 m over 2720.0 m (x1.1559), summing
+to exactly the recorded total — so the leg the recording does NOT carry, the origin to the
+first-listed stop, is 1316.6 m straight-line and 1522 m at that same factor. The recorded tour
+therefore costs 1631 + 3144 = 4775 m against 1522 + 3144 = 4666 m for the order this emulator
+answers with, 109 m more, and about 21 s more at the pace the recording's own short leg implies
+(5.23 m/s): the recorded order minimises neither the distance travelled nor the travel time over
+the geometry it was recorded on. By every symmetric measure of that geometry — straight line
+(1316.6 m against 1410.4 m) and the rectilinear distance this service's network forces (1747 m
+against 1955 m) — the stop the recording visits second is the NEARER one, so no rule over
+`OptimizeSequencingFor` yields the recorded order (which is also exactly the reverse of the
+submitted list, on both fixtures of the cluster); reproducing it would mean fitting this recording.
+Replay therefore still reports `$.Connections[*].From` / `$.Connections[*].To` on
+`geo-routes-optimize-waypoints-basic-success#task#1` and
+`geo-routes-optimize-waypoints-duplicate-ids-rejected#task#2`, with every metric, total and header
+of those steps replaying clean. What the model does state is satisfied and tested:
+`Connections[i].To == Connections[i+1].From`, the chain reproduces `OptimizedWaypoints`, the origin
+is first and the destination last where one is given, and the order is cost-minimising over this
+service's road network (`tests/all/waypoint_sequencing.rs` against every permutation,
+`tests/all/heuristic_sequencing.rs` above the exact-search bound).
+
 > _Note: this issue was identified against the code base at commit `994cd7e2b6637fa8212fa5d8aa16475fd2d082da`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
