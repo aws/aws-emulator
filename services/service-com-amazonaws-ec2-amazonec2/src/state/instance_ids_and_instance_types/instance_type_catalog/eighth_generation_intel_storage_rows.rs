@@ -358,7 +358,7 @@ pub(super) static EIGHTH_GENERATION_INTEL_STORAGE_INSTANCE_TYPE_FACTS: &[Publish
 
 /// The EBS bandwidth, in Mbps, the sizes of this host below its dedicated share can REACH: the
 /// share the first dedicated size holds, which is the ceiling each narrower size's row names.
-const XEON6_BURST_MBPS: i32 = 10_000;
+pub(super) const XEON6_BURST_MBPS: i32 = 10_000;
 
 /// And the I/O operations per second they can reach, on the same terms.
-const XEON6_BURST_IOPS: i32 = 40_000;
+pub(super) const XEON6_BURST_IOPS: i32 = 40_000;

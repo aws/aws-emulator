@@ -30,6 +30,15 @@ use super::intel_nvme_compute_rows::{
     TWICE_THE_CORE_GROUP, XEON6_HALF_HOST_CORE_STEP, XEON6_MINIMUM_PAIRED_CORES,
     XEON6_PAIRED_CORE_STEP, XEON6_WHOLE_HOST_CORE_STEP,
 };
+// And what ONE network card of a size that holds a whole host of that hardware carries, read from
+// the rows of the memory optimized family built for the network on the SAME host
+// ([`super::eighth_generation_intel_memory_storage_rows`]): the two cards of such a size are one
+// per processor socket, so each carries the half of the instance's published 600 Gigabit its own
+// socket is given and publishes a column naming that half — the whole share the single-card size
+// holding HALF the host carries — rather than restating the instance's figure.
+use super::eighth_generation_intel_memory_storage_rows::{
+    NETWORK_CARD_GBPS, NETWORK_CARD_PERFORMANCE, NETWORK_WHOLE_HOST_PERFORMANCE,
+};
 
 /// The ENA queues each interface of a size of the eighth generation Intel host is given by
 /// default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`) once its vCPUs pass the count
@@ -289,9 +298,20 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_cards(2)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .network_bandwidth(600.0, 600.0)
+        // The instance's own published column names the 600 Gigabit its two network cards carry
+        // TOGETHER, while each CARD carries — and names — the half of that figure its own
+        // processor socket is given.
+        .network(NETWORK_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(NETWORK_CARD_GBPS, NETWORK_CARD_GBPS)
+        .network_card(NETWORK_CARD_PERFORMANCE)
         .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        // The queues ONE of those cards holds: the queues of the adapter that card IS, which is
+        // the figure the single-card size holding HALF this host publishes for its own card,
+        // rather than the count the two cards hold together.
+        .ena_queue_limits(
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
+            EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(2)
         .processor("Intel", 3.9)
@@ -328,9 +348,20 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_cards(2)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .network_bandwidth(600.0, 600.0)
+        // The instance's own published column names the 600 Gigabit its two network cards carry
+        // TOGETHER, while each CARD carries — and names — the half of that figure its own
+        // processor socket is given.
+        .network(NETWORK_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(NETWORK_CARD_GBPS, NETWORK_CARD_GBPS)
+        .network_card(NETWORK_CARD_PERFORMANCE)
         .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        // The queues ONE of those cards holds: the queues of the adapter that card IS, which is
+        // the figure the single-card size holding HALF this host publishes for its own card,
+        // rather than the count the two cards hold together.
+        .ena_queue_limits(
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
+            EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)
         .efa(2)
@@ -577,9 +608,20 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_cards(2)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .network_bandwidth(600.0, 600.0)
+        // The instance's own published column names the 600 Gigabit its two network cards carry
+        // TOGETHER, while each CARD carries — and names — the half of that figure its own
+        // processor socket is given.
+        .network(NETWORK_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(NETWORK_CARD_GBPS, NETWORK_CARD_GBPS)
+        .network_card(NETWORK_CARD_PERFORMANCE)
         .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        // The queues ONE of those cards holds: the queues of the adapter that card IS, which is
+        // the figure the single-card size holding HALF this host publishes for its own card,
+        // rather than the count the two cards hold together.
+        .ena_queue_limits(
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
+            EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .efa(2)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
@@ -620,9 +662,20 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
         .ebs_cards(2)
         .interfaces(WHOLE_HOST_NETWORK_INTERFACES)
         .ipv4_per_interface(WHOLE_HOST_IPV4_PER_INTERFACE)
-        .network_bandwidth(600.0, 600.0)
+        // The instance's own published column names the 600 Gigabit its two network cards carry
+        // TOGETHER, while each CARD carries — and names — the half of that figure its own
+        // processor socket is given.
+        .network(NETWORK_WHOLE_HOST_PERFORMANCE)
+        .network_bandwidth(NETWORK_CARD_GBPS, NETWORK_CARD_GBPS)
+        .network_card(NETWORK_CARD_PERFORMANCE)
         .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
-        .ena_queue_limits(1_536, EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING)
+        // The queues ONE of those cards holds: the queues of the adapter that card IS, which is
+        // the figure the single-card size holding HALF this host publishes for its own card,
+        // rather than the count the two cards hold together.
+        .ena_queue_limits(
+            XEON6_PER_SOCKET_ENA_QUEUES_PER_CARD,
+            EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUE_CEILING,
+        )
         .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .flexible_ena_queues(true)
         .efa(2)

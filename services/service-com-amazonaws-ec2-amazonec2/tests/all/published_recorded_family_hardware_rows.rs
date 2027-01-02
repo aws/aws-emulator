@@ -212,7 +212,10 @@ const QUEUE_ROWS: [QueueRow; 6] = [
     QueueRow {
         instance_type: "c8in.96xlarge",
         default_per_interface: 32,
-        per_card: Some(1_536),
+        // The queues ONE of its two cards holds: the queues of the adapter that card IS, which is
+        // the figure the single-card size of half this host publishes for its own card, rather
+        // than the count the two cards hold together.
+        per_card: Some(768),
         ceiling_per_interface: Some(128),
         additional_interfaces: Some(0),
     },
@@ -291,7 +294,7 @@ async fn published_ena_queue_rows_are_the_figures_of_the_adapter() {
 }
 
 /// The network card bandwidth row of one instance type: the Gbps figures EACH of its cards
-/// carries, as (the bandwidth it sustains, the bandwidth it can reach).
+/// carries, as (the bandwidth that CARD sustains, the bandwidth it can reach).
 const CARD_BANDWIDTH_ROWS: [(&str, f64, f64); 8] = [
     // The seventh generation Intel storage family sustains 0.5859375 Gigabit per vCPU,
     // truncated to the three decimals the published figures carry, and reaches the ceiling its
@@ -306,13 +309,13 @@ const CARD_BANDWIDTH_ROWS: [(&str, f64, f64); 8] = [
     ("m7i.large", 0.781, 12.5),
     ("m7i.12xlarge", 18.75, 18.75),
     ("m7i.48xlarge", 50.0, 50.0),
-    // And a card of a multi-card type carries the whole instance's published figure rather than
-    // a share of it.
-    ("c8in.96xlarge", 600.0, 600.0),
+    // And a card of a type whose host carries one card per processor socket carries the share of
+    // the instance's published figure its own socket is given.
+    ("c8in.96xlarge", 300.0, 300.0),
 ];
 
-/// Rule: the Gbps figures a card reports are the published network figure of its instance
-/// type, so the text of the type's published column and its cards' figures cannot disagree.
+/// Rule: the Gbps figures a card reports are the published figures of that CARD, so the text of
+/// the card's own published column and its figures cannot disagree.
 #[tokio::test]
 async fn a_card_carries_the_published_bandwidth_of_its_type() {
     let (router, _engine) = super::ec2_query::emulator();

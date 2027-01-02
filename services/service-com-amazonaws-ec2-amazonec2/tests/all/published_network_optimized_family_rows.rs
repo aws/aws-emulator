@@ -332,11 +332,14 @@ async fn published_storage_rows_are_the_figures_of_the_type() {
 struct CapabilityRow {
     /// `c8in.12xlarge` and the like.
     instance_type: &'static str,
-    /// Its network performance, as the published table writes it.
+    /// Its network performance, as the published table writes it: what the whole instance is
+    /// given, which a type whose cards are one per processor socket publishes above the column of
+    /// one card.
     network_performance: &'static str,
-    /// The same published figure in Gbps, as (the bandwidth it sustains, the bandwidth it can
-    /// reach) — what EACH of its network cards reports, a card carrying the whole instance's
-    /// network adapter rather than a share of it.
+    /// The published column of ONE of its network cards, which names what that CARD carries.
+    card_performance: &'static str,
+    /// That same per-card figure in Gbps, as (the bandwidth the card sustains, the bandwidth it
+    /// can reach) — the figures EACH of the type's cards reports.
     network_bandwidth: (f64, f64),
     /// The physical network cards AWS publishes for it: one for every size but the two that
     /// hold the whole network optimized host, whose two adapters are both the instance's.
@@ -370,6 +373,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "c8in.large",
         network_performance: "Up to 25 Gigabit",
+        card_performance: "Up to 25 Gigabit",
         network_bandwidth: (3.125, 25.0),
         network_cards: 1,
         efa: None,
@@ -384,6 +388,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "c8in.12xlarge",
         network_performance: "75 Gigabit",
+        card_performance: "75 Gigabit",
         network_bandwidth: (75.0, 75.0),
         network_cards: 1,
         efa: None,
@@ -398,6 +403,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "c8in.48xlarge",
         network_performance: "300 Gigabit",
+        card_performance: "300 Gigabit",
         network_bandwidth: (300.0, 300.0),
         network_cards: 1,
         efa: Some(1),
@@ -412,7 +418,10 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "c8in.96xlarge",
         network_performance: "600 Gigabit",
-        network_bandwidth: (600.0, 600.0),
+        // Its two cards are one per processor socket, so each carries — and names — the half of
+        // the instance's column its own socket is given.
+        card_performance: "300 Gigabit",
+        network_bandwidth: (300.0, 300.0),
         network_cards: 2,
         efa: Some(2),
         ena_srd: true,
@@ -426,7 +435,8 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "c8in.metal-96xl",
         network_performance: "600 Gigabit",
-        network_bandwidth: (600.0, 600.0),
+        card_performance: "300 Gigabit",
+        network_bandwidth: (300.0, 300.0),
         network_cards: 2,
         efa: Some(2),
         ena_srd: true,
@@ -442,6 +452,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "x2idn.16xlarge",
         network_performance: "50 Gigabit",
+        card_performance: "50 Gigabit",
         network_bandwidth: (50.0, 50.0),
         network_cards: 1,
         efa: None,
@@ -456,6 +467,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "x2idn.24xlarge",
         network_performance: "75 Gigabit",
+        card_performance: "75 Gigabit",
         network_bandwidth: (75.0, 75.0),
         network_cards: 1,
         efa: None,
@@ -470,6 +482,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "x2idn.32xlarge",
         network_performance: "100 Gigabit",
+        card_performance: "100 Gigabit",
         network_bandwidth: (100.0, 100.0),
         network_cards: 1,
         efa: Some(1),
@@ -484,6 +497,7 @@ const CAPABILITY_ROWS: [CapabilityRow; 9] = [
     CapabilityRow {
         instance_type: "x2idn.metal",
         network_performance: "100 Gigabit",
+        card_performance: "100 Gigabit",
         network_bandwidth: (100.0, 100.0),
         network_cards: 1,
         efa: Some(1),
@@ -516,9 +530,9 @@ async fn published_capability_rows_are_the_facts_of_the_type() {
             row.network_performance
         );
 
-        // Each of the type's network cards carries the whole instance's network: a card
-        // reports the published figure of the line above, in Gbps, and the same text for its
-        // own performance.
+        // What ONE of the type's network cards carries: the instance's whole column where its
+        // interfaces are attached to a single card, and the share its own processor socket is
+        // given where the host carries one card per socket.
         let reported = figure(case, &body, &["networkInfo", "maximumNetworkCards"]) as i64;
         assert_eq!(
             reported, row.network_cards,
@@ -531,9 +545,9 @@ async fn published_capability_rows_are_the_facts_of_the_type() {
             &["networkInfo", "networkCards", "item", "networkPerformance"],
         );
         assert_eq!(
-            reported, row.network_performance,
+            reported, row.card_performance,
             "case {case:?}: expected the card's networkPerformance {:?}, got {reported:?}",
-            row.network_performance
+            row.card_performance
         );
         let (baseline_gbps, peak_gbps) = row.network_bandwidth;
         for (name, expected) in [

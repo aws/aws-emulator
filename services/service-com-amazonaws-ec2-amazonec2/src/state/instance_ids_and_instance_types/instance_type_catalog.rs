@@ -50,10 +50,12 @@ mod dense_hdd_storage_rows;
 mod dense_nvme_storage_rows;
 mod eighth_generation_graviton_extended_storage_rows;
 mod eighth_generation_graviton_general_purpose_rows;
+mod eighth_generation_graviton_memory_rich_rows;
 mod eighth_generation_graviton_network_rows;
 mod eighth_generation_amd_frequency_optimized_rows;
 mod eighth_generation_graviton_storage_rows;
 mod eighth_generation_intel_compute_rows;
+mod eighth_generation_intel_memory_rich_rows;
 mod eighth_generation_intel_memory_storage_rows;
 mod eighth_generation_intel_rows;
 mod eighth_generation_intel_storage_rows;
@@ -70,6 +72,7 @@ mod fpga_accelerated_rows;
 mod general_purpose_nvme_rows;
 mod gpu_rows;
 mod high_frequency_memory_rows;
+mod high_frequency_nvme_rows;
 mod intel_extended_storage_rows;
 mod intel_nvme_compute_rows;
 mod intel_storage_optimized_rows;
@@ -1616,7 +1619,9 @@ const EIGHT_SOCKET_MINIMUM_CORES: i32 = 16;
 /// sixth generation Intel memory optimized family with local NVMe devices, and the sixth
 /// generation Intel memory optimized family with no local store, whose rows carry the adapter of
 /// the host those two share, and the seventh generation Intel GENERAL PURPOSE family offered with
-/// a flexible share of the host its full-share sibling is carved out of.
+/// a flexible share of the host its full-share sibling is carved out of, and the eighth generation
+/// MEMORY-RICH families — the AWS Graviton4 one and the Intel Xeon 6 one — and the high frequency
+/// family with local NVMe devices.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -1693,6 +1698,9 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     sixth_generation_intel_memory_nvme_rows::SIXTH_GENERATION_INTEL_MEMORY_NVME_INSTANCE_TYPE_FACTS,
     sixth_generation_intel_memory_rows::SIXTH_GENERATION_INTEL_MEMORY_INSTANCE_TYPE_FACTS,
     seventh_generation_intel_flex_rows::SEVENTH_GENERATION_INTEL_FLEX_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_memory_rich_rows::EIGHTH_GENERATION_GRAVITON_MEMORY_RICH_INSTANCE_TYPE_FACTS,
+    eighth_generation_intel_memory_rich_rows::EIGHTH_GENERATION_INTEL_MEMORY_RICH_INSTANCE_TYPE_FACTS,
+    high_frequency_nvme_rows::HIGH_FREQUENCY_NVME_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

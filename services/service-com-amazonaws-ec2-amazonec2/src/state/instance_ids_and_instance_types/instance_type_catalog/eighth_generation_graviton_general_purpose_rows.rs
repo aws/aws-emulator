@@ -602,25 +602,25 @@ const GRAVITON4_LOCAL_DEVICE_GB: i64 = 1_900;
 
 /// The EBS bandwidth, in Mbps, the sizes below the host's dedicated share can REACH: the ceiling
 /// the rows of those sizes name, whatever share of it each of them sustains.
-const GRAVITON4_BURST_MBPS: i32 = 10_000;
+pub(super) const GRAVITON4_BURST_MBPS: i32 = 10_000;
 
 /// And the I/O operations per second they can reach, on the same terms.
-const GRAVITON4_BURST_IOPS: i32 = 40_000;
+pub(super) const GRAVITON4_BURST_IOPS: i32 = 40_000;
 
 /// The network bandwidth, in Gbps, the NARROW sizes of this host can reach: the ceiling the
 /// `Up to` of the three smallest sizes' published column names.
-const GRAVITON4_NARROW_BURST_GBPS: f64 = 12.5;
+pub(super) const GRAVITON4_NARROW_BURST_GBPS: f64 = 12.5;
 
 /// And the higher ceiling the two sizes above them name, on the same terms.
-const GRAVITON4_WIDE_BURST_GBPS: f64 = 15.0;
+pub(super) const GRAVITON4_WIDE_BURST_GBPS: f64 = 15.0;
 
 /// The sustained all-core frequency, in GHz, of the AWS Graviton4 processor this generation is
 /// built on, as the EC2 User Guide's "Instance types" chapter publishes it for the sizes whose
 /// cores sit on ONE of the host's processor sockets.
-const GRAVITON4_SUSTAINED_GHZ: f64 = 2.8;
+pub(super) const GRAVITON4_SUSTAINED_GHZ: f64 = 2.8;
 
 /// And the frequency published for the sizes that carry BOTH sockets.
-const GRAVITON4_TWO_SOCKET_SUSTAINED_GHZ: f64 = 2.7;
+pub(super) const GRAVITON4_TWO_SOCKET_SUSTAINED_GHZ: f64 = 2.7;
 
 /// The sustained EBS bandwidth, in Mbps, of a WHOLE host of the network optimized family: 625
 /// Mbps for each of its 192 vCPUs, the share its ladder carries all the way up rather than

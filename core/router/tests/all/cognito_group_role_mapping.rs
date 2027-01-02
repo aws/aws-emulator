@@ -15,7 +15,7 @@
 //!
 //! What stays is the harness below, because the sibling suites of this target that DO need
 //! services from several crates read it from here rather than holding a second copy: the JWS
-//! claim reader, the session-ARN helper, and the constants they read. The role SEEDING
+//! claim reader and the session-ARN helper, beside the constants they read. The role SEEDING
 //! helpers went with the suite, because the relocated crate's own suites are the only readers
 //! left for them; the dispatch helpers, the awsQuery and awsJson callers and the boot stack
 //! size went the same way once the last sibling reading them was retired, since the

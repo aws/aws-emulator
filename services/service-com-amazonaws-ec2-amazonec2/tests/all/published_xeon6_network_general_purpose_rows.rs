@@ -19,9 +19,9 @@
 //!    multiple of that group up to its own count — never the single count its vCPUs divide into —
 //!    and a size whose cores are enabled one by one publishes every count up to its own.
 //! 3. A size that holds a whole host carries that host's HARDWARE: the network cards its row
-//!    publishes, each of them the instance's adapter rather than a share of it, an Elastic Fabric
-//!    Adapter per card, and the EBS cards its volumes are attached to, each carrying an equal share
-//!    of the type's published EBS figures.
+//!    publishes, each of them carrying the share of the instance's published column its own
+//!    processor socket is given, an Elastic Fabric Adapter per card, and the EBS cards its volumes
+//!    are attached to, each carrying an equal share of the type's published EBS figures.
 //!
 //! The figures are the published rows of this hardware generation — the family's instance-type
 //! specification page, the "Amazon EBS optimized instance types" table, "Instance volume limits",
@@ -49,8 +49,13 @@ const FIGURE_TOLERANCE: f64 = 0.0001;
 const SUSTAINED_GHZ: f64 = 3.9;
 
 /// The network bandwidth, in Gbps, of the whole host this family is carved out of, which the size
-/// that holds it publishes and each of that size's cards carries.
+/// that holds it publishes as its own column.
 const WHOLE_HOST_GBPS: f64 = 600.0;
+
+/// And the bandwidth ONE network card of such a size carries: that host's cards are one per
+/// processor socket, so each carries the half of the instance's column its own socket is given —
+/// the whole share the single-card size that holds HALF the host carries.
+const PER_CARD_GBPS: f64 = WHOLE_HOST_GBPS / 2.0;
 
 /// One published row of the family: the members AWS publishes for one of its instance types.
 struct Row {
@@ -221,10 +226,13 @@ const ROWS: &[Row] = &[
         attachments: "128",
         limit_type: "dedicated",
         performance: "600 Gigabit",
-        bandwidth_gbps: (600.0, 600.0),
+        // Its two cards are one per processor socket, so each carries the half of the instance's
+        // published column its own socket is given — and holds the queues of the adapter that card
+        // IS, which is the figure the single-card size of half this host publishes.
+        bandwidth_gbps: (PER_CARD_GBPS, PER_CARD_GBPS),
         interfaces: "24",
         addresses: "64",
-        queues: ("32", "1536", "128"),
+        queues: ("32", "768", "128"),
         efa: "true",
     },
     Row {
@@ -247,10 +255,10 @@ const ROWS: &[Row] = &[
         attachments: "128",
         limit_type: "shared",
         performance: "600 Gigabit",
-        bandwidth_gbps: (600.0, 600.0),
+        bandwidth_gbps: (PER_CARD_GBPS, PER_CARD_GBPS),
         interfaces: "24",
         addresses: "64",
-        queues: ("32", "1536", "128"),
+        queues: ("32", "768", "128"),
         efa: "true",
     },
 ];
@@ -509,9 +517,10 @@ async fn a_whole_host_size_carries_the_cards_its_row_publishes() {
                     panic!("case {case:?}: a card's bandwidth must be a number, got {cards:?}")
                 });
             assert!(
-                (baseline - WHOLE_HOST_GBPS).abs() < FIGURE_TOLERANCE,
-                "case {case:?}: expected each card of {instance_type} to carry the instance's \
-                 whole {WHOLE_HOST_GBPS} Gigabit, got {baseline}"
+                (baseline - PER_CARD_GBPS).abs() < FIGURE_TOLERANCE,
+                "case {case:?}: expected each card of {instance_type} to carry the \
+                 {PER_CARD_GBPS} Gigabit its own processor socket is given out of the instance's \
+                 {WHOLE_HOST_GBPS}, got {baseline}"
             );
         }
         // Each EBS card carries an equal share of the type's published EBS figures.

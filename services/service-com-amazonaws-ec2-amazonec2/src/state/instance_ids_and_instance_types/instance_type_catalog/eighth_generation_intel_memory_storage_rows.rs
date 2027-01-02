@@ -554,12 +554,12 @@ const NETWORK_BURST_IOPS: i32 = 40_000;
 
 /// The published "Network performance" column of the size that holds a whole host of the NETWORK
 /// optimized family: the 600 Gigabit carried on its two network cards together.
-const NETWORK_WHOLE_HOST_PERFORMANCE: &str = "600 Gigabit";
+pub(super) const NETWORK_WHOLE_HOST_PERFORMANCE: &str = "600 Gigabit";
 
 /// And the column published for ONE of those cards, which carries the half of that figure its own
 /// processor socket is given — the whole share the single-card size holding HALF the host is given.
-const NETWORK_CARD_PERFORMANCE: &str = "300 Gigabit";
+pub(super) const NETWORK_CARD_PERFORMANCE: &str = "300 Gigabit";
 
 /// That same per-card figure in Gbps, which is what `NetworkCardInfo$BaselineBandwidthInGbps` and
 /// `$PeakBandwidthInGbps` of one of those cards carry.
-const NETWORK_CARD_GBPS: f64 = 300.0;
+pub(super) const NETWORK_CARD_GBPS: f64 = 300.0;

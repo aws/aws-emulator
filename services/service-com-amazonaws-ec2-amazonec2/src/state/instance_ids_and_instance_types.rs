@@ -4128,20 +4128,21 @@ const INTERFACE_TYPE_EFA_ONLY: &str = "efa-only";
 /// share of the interfaces the
 /// type can attach — an interface is attached to ONE card, so the cards' counts add up to the
 /// instance's published total and a count the division leaves over goes to the earlier card —
-/// and the bandwidth figures a card reports are the ones the type itself reports, a card being
-/// the instance's network adapter rather than a share of it. `interface_types` names
+/// and the bandwidth figures a card reports are the ones published for ONE CARD of the type.
+/// `interface_types` names
 /// what may be attached to a card: an ordinary network interface, plus BOTH forms of the
 /// Elastic Fabric Adapter on a type that is offered one — the adapter that carries an
 /// interface's traffic beside the EFA transport, and the one that carries that transport
 /// alone.
 ///
 /// `facts` is the published row the catalog holds for the type, where it holds one: its
-/// network performance as the published table writes that column, that same figure in Gbps
-/// ([`PublishedInstanceTypeFacts::network_bandwidth_gbps`]) and the ENA queues one interface
-/// of the type is given. A card reports the
+/// network performance as the published table writes that column, the Gbps figure ONE CARD of it
+/// carries ([`PublishedInstanceTypeFacts::network_bandwidth_gbps`]) and the ENA queues one
+/// interface of the type is given. A card reports the
 /// figures it CARRIES and the text of those same figures, so the two readings of one card
-/// cannot disagree: a card of a type whose row publishes the Gbps figure carries that whole
-/// figure — a card is the instance's network adapter rather than a share of it — and so does
+/// cannot disagree: a card of a type whose row publishes the Gbps figure carries that figure —
+/// which a type whose cards are one per processor socket publishes BELOW the instance's own column
+/// ([`PublishedInstanceTypeFacts::network_card_performance`] naming it) — and so does
 /// the single card of a type whose row publishes only the text, while a card of a multi-card
 /// type the catalog holds no published figure for carries its share of this size's host and
 /// reports that share both ways.
@@ -4186,9 +4187,9 @@ pub(super) fn network_cards(
     let derived_baseline_gbps = per_card_baseline as f64 / CENTI_GBPS as f64;
     let derived_peak_gbps = per_card_peak as f64 / CENTI_GBPS as f64;
     // The bandwidth of ONE card: the figure the catalog publishes for the type, which is what
-    // EACH of its cards carries — a card of a multi-card type is the whole instance's network
-    // adapter rather than a share of it — else the figure its published column names, and else
-    // this size's share of its host.
+    // EACH of its cards carries — a row of a type whose cards are one per processor socket
+    // publishes the figure of one of them rather than the instance's total — else the figure its
+    // published column names, and else this size's share of its host.
     let (per_card_baseline_gbps, per_card_peak_gbps) = match (published_bandwidth, published_column)
     {
         (Some((baseline_gbps, peak_gbps)), _) => (baseline_gbps, peak_gbps),
