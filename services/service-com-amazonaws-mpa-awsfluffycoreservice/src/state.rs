@@ -3417,8 +3417,13 @@ pub struct ComAmazonawsMpaAwsfluffycoreserviceState {
     ///
     /// Seeded by [`Default`] from [`seeded_policy_catalog`]: a policy is AWS's, so no
     /// operation in this model mints or removes one or one of its versions, and every
-    /// reader — `ListPolicies` and `ListPolicyVersions` alike — answers out of this one
-    /// map.
+    /// reader answers out of this one map — `ListPolicies` over the map itself,
+    /// `ListPolicyVersions` through [`Self::policy`], `GetPolicyVersion` through
+    /// [`Self::policy_version`], `GetResourcePolicy` and `ListResourcePolicies` through
+    /// [`Self::resource_policies`] onto that same resolver, and `CreateApprovalTeam`'s
+    /// attach gate ([`Self::unattachable_policy_reference`]) through it as well. Those
+    /// are all of them: there is no second copy of the catalog for a reader to answer
+    /// out of, so a path added to that list reads the policies out of here too.
     pub policies: BTreeMap<String, CatalogPolicy>,
     /// Every identity source, keyed by its ARN. `CreateIdentitySource` records one here
     /// and `ListIdentitySources` reports them.
@@ -3839,8 +3844,11 @@ impl ComAmazonawsMpaAwsfluffycoreserviceState {
     /// or `None` when `arn` is outside that grammar or the catalog holds no such version.
     ///
     /// The grammar is [`parse_policy_version_arn`]'s, so every reader of a qualified
-    /// policy ARN — the resource-policy reads and `GetPolicyVersion` alike — resolves one
-    /// through this one function and accepts exactly the ARNs the model's pattern fixes.
+    /// policy ARN — `GetPolicyVersion`, the resource-policy reads `GetResourcePolicy` and
+    /// `ListResourcePolicies` (through [`Self::attached_resource_policy`]) and
+    /// `CreateApprovalTeam`'s attach gate ([`Self::unattachable_policy_reference`]) alike
+    /// — resolves one through this one function and accepts exactly the ARNs the model's
+    /// pattern fixes.
     /// `$DEFAULT` is resolved against the policy's RECORDED default, so such an ARN names
     /// whichever version is the default when it is read.
     #[must_use]
