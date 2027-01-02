@@ -676,9 +676,11 @@ async fn the_job_reports_the_object_it_wrote_and_what_it_hashed() {
         "the hash is the base64 of the whole SHA-256 digest of the bytes the store took, so a \
          client that hashes what it downloaded compares two equal strings, got {settled:?}"
     );
-    assert!(
-        settled["statusDetails"].is_null(),
-        "a job that wrote its enriched file says nothing beside it, got {settled:?}"
+    assert_eq!(
+        settled["statusDetails"].as_str(),
+        Some("[]"),
+        "a terminal job reports its findings serialized, and a job that wrote its enriched file \
+         found nothing about itself, so it reports the empty list, got {settled:?}"
     );
     assert!(
         enriched.contains("web-1"),
@@ -729,11 +731,15 @@ async fn a_source_the_store_does_not_hold_stores_no_enriched_file() {
         Some("FAILED"),
         "a job that stored nothing settles FAILED, got {settled:?}"
     );
+    let findings: Vec<String> = settled["statusDetails"]
+        .as_str()
+        .and_then(|details| serde_json::from_str(details).ok())
+        .unwrap_or_else(|| {
+            panic!("the job reports its findings as a serialized list, got {settled:?}")
+        });
     assert!(
-        settled["statusDetails"]
-            .as_str()
-            .is_some_and(|detail| detail.contains("network/absent.csv")),
-        "the job says which object it could not read, got {settled:?}"
+        findings.len() == 1 && findings[0].contains("network/absent.csv"),
+        "the one finding says which object it could not read, got {findings:?}"
     );
     assert!(
         settled["checksum"].is_null(),
@@ -791,6 +797,124 @@ async fn a_bucket_owned_by_another_account_is_refused_before_anything_is_read() 
             items["items"].as_array().map(Vec::len),
             Some(0),
             "case {case:?}: a refused request records no job, got {items:?}"
+        );
+    }
+}
+
+/// RULE: what the enriched file PINS in a row's private-address column follows the
+/// `IpAssignmentStrategy` the job was started under — the address the row asked for while the
+/// job assigns fixed addresses, and the import template's reset token while it allows dynamic
+/// allocation — and the job reports, as `checksum.hash`, the whole base64 SHA-256 of whichever
+/// bytes the object store took, the same value that store serves for them.
+///
+/// The rows span what the rule generalises over: an address inside a subnet the account really
+/// has, an address in a range it has no subnet in, and a row that asks for no address at all;
+/// each strategy writes its own object, so the two files are compared side by side.
+#[tokio::test]
+async fn the_address_column_and_the_hash_follow_the_assignment_strategy() {
+    let emulator = Enrichment::new().await;
+    let subnets = emulator.default_subnets().await;
+    let (covering_subnet, covering_block) = subnets[0].clone();
+    let covered = address_inside(&covering_block);
+
+    // (the server, the address its row asks for, the subnet expected beside it)
+    let rows: Vec<(String, String, String)> = vec![
+        (
+            "app-01".to_string(),
+            covered.clone(),
+            covering_subnet.clone(),
+        ),
+        ("app-02".to_string(), "192.0.2.30".to_string(), String::new()),
+        ("app-03".to_string(), String::new(), String::new()),
+    ];
+    let mut file = format!("{SOURCE_HEADER}\n");
+    for (server, address, _) in &rows {
+        file.push_str(&format!("{server},{address}\n"));
+    }
+    emulator.stage(SOURCE_KEY, &file).await;
+
+    // (the case, the strategy the job is started with, the object it writes)
+    let cases: &[(&str, &str, &str)] = &[
+        ("fixed addresses", "STATIC", "network/static.csv"),
+        ("dynamic allocation", "DYNAMIC", "network/dynamic.csv"),
+    ];
+    for (case, strategy, target_key) in cases {
+        let job_id = emulator
+            .started(
+                case,
+                SOURCE_KEY,
+                json!({
+                    "ipAssignmentStrategy": strategy,
+                    "s3BucketTarget": {
+                        "s3Bucket": BUCKET,
+                        "s3BucketOwner": ACCOUNT,
+                        "s3Key": target_key,
+                    },
+                }),
+            )
+            .await;
+        let (status, headers, enriched) = emulator.object(target_key).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetObject of the enriched file expected 200, got {status} with \
+             {enriched:?}"
+        );
+        let written = fields_of_rows(&enriched);
+        assert_eq!(
+            written.len(),
+            rows.len(),
+            "case {case:?}: one row per server row of the import file, got {written:?}"
+        );
+        for ((server, address, expected_subnet), row) in rows.iter().zip(&written) {
+            let expected_address = if address.is_empty() {
+                // A row that asked for no address has none to pin and none to clear.
+                String::new()
+            } else if *strategy == "DYNAMIC" {
+                "[RESET_VALUE]".to_string()
+            } else {
+                address.clone()
+            };
+            assert_eq!(
+                &row[1], &expected_address,
+                "case {case:?}: for {server} expected {expected_address:?} in the address \
+                 column, got {row:?}"
+            );
+            // The placement and the finding are resolved from the address the row ASKED for,
+            // whichever address the file goes on to pin.
+            assert_eq!(
+                &row[3], expected_subnet,
+                "case {case:?}: for {server} expected subnet {expected_subnet:?}, got {row:?}"
+            );
+            let expects_remark = expected_subnet.is_empty() && !address.is_empty();
+            assert_eq!(
+                row[2].contains(address.as_str()) && !row[2].is_empty(),
+                expects_remark,
+                "case {case:?}: for {server} expected the finding to name {address:?} exactly \
+                 when no subnet covers it, got {row:?}"
+            );
+        }
+
+        let digest = {
+            use ::sha2::Digest as _;
+            ::aws_smithy_types::base64::encode(::sha2::Sha256::digest(enriched.as_bytes()).as_slice())
+        };
+        assert_eq!(
+            header(&headers, "x-amz-checksum-sha256"),
+            Some(digest.as_str()),
+            "case {case:?}: the store serves the digest of the bytes it took, got {headers:?}"
+        );
+        let settled = emulator.settled(case, &job_id).await;
+        assert_eq!(
+            settled["checksum"]["hash"].as_str(),
+            Some(digest.as_str()),
+            "case {case:?}: the job reports the whole digest of the object it wrote, which is \
+             the value the store serves for it, got {settled:?}"
+        );
+        assert_eq!(
+            settled["statusDetails"].as_str(),
+            Some("[]"),
+            "case {case:?}: a terminal job that found nothing about itself reports the \
+             serialized empty list, got {settled:?}"
         );
     }
 }

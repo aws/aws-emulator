@@ -60,8 +60,8 @@ pub const ENRICHMENT_STATUS_STARTED: &str = enrichment_status("STARTED");
 ///
 /// What the enrichment resolved for a row is reported IN the file, row by row, so a row whose
 /// address no subnet covers is a finding of that row rather than something about the job: the
-/// job did what it was started to do, which is why it says nothing beside the file either
-/// ([`ImportFileEnrichmentRecord::status_details`]).
+/// job did what it was started to do, which is why it reports NO finding of its own beside the
+/// file ([`ImportFileEnrichmentRecord::status_details`]).
 pub const ENRICHMENT_STATUS_SUCCEEDED: &str = enrichment_status("SUCCEEDED");
 
 /// The status a job that wrote no enriched file at all carries.
@@ -97,6 +97,17 @@ pub const ENRICHED_FILE_CHECKSUM_ALGORITHM: &str = MAPPER_SEGMENT_CHECKSUM_ALGOR
 /// strings.
 pub fn enriched_file_hash(stored: &[u8]) -> String {
     mapper_segment_artifact_hash(stored)
+}
+
+/// The findings of a terminal job as its `statusDetails` carries them: the list, serialized.
+///
+/// A job's `statusDetails` is free text as far as the model goes (`LargeBoundedString`, @length
+/// 0..65536), and what the service puts in it is the list of findings the job has to report
+/// about itself — serialized, so a client parses one form whether the job found anything or
+/// not. A job with nothing to report therefore carries the serialized EMPTY list rather than no
+/// member at all, which is what lets a client tell "ran clean" from "not reported".
+pub fn serialized_findings(findings: &[&str]) -> String {
+    ::serde_json::json!(findings).to_string()
 }
 
 /// What one enrichment DID: the file it stored, or the reason it stored none.
@@ -165,18 +176,29 @@ impl ImportFileEnrichmentRecord {
         }
     }
 
-    /// What the job has to say about what it did at `now`, or `None` while it is still
-    /// running or has nothing to say: the reason nothing was stored.
+    /// What the job has to say about what it did at `now` — its findings, serialized
+    /// ([`serialized_findings`]) — and `None` only while it is still running, since a job that
+    /// has not settled has not finished finding anything.
     ///
-    /// A job that WROTE its enriched file says nothing here, whether or not some row of it
-    /// carries a remark: what the enrichment found about each row is in the file itself, row
-    /// by row, so a second summary of it would be this emulator's own wording rather than
-    /// anything the file does not already carry.
+    /// A terminal job ALWAYS reports this, whether or not it found anything, so a client that
+    /// reads it can tell a job that found nothing from one that reported nothing.
+    ///
+    /// A job that WROTE its enriched file finds nothing about itself, whether or not some row
+    /// of it carries a remark: what the enrichment found about each row is in the file itself,
+    /// row by row, so a second summary of it would be this emulator's own wording rather than
+    /// anything the file does not already carry. A job that stored NO file reports the one
+    /// finding that says why.
     pub fn status_details(&self, now: SystemTime) -> Option<String> {
         self.ended_at(now)?;
+        Some(serialized_findings(&self.findings()))
+    }
+
+    /// What a terminal job found about ITSELF: nothing for a job that stored its enriched
+    /// file, and the reason nothing was stored for a job that stored none.
+    fn findings(&self) -> Vec<&str> {
         match &self.outcome {
-            EnrichmentOutcome::Unstored { detail } => Some(detail.clone()),
-            EnrichmentOutcome::Enriched { .. } => None,
+            EnrichmentOutcome::Enriched { .. } => Vec::new(),
+            EnrichmentOutcome::Unstored { detail } => vec![detail.as_str()],
         }
     }
 
@@ -471,6 +493,152 @@ mod tests {
                 settled.s3_bucket_target.as_ref().map(|target| target.s3_key.clone()),
                 Some("network/static.csv".to_string()),
                 "case {case:?}: the job reports the target it was pointed at, got {settled:?}"
+            );
+        }
+    }
+
+    /// RULE: a TERMINAL job always reports `statusDetails`, and what it reports is its own
+    /// findings serialized as a list — the empty list for a job that found nothing about
+    /// itself, and the one finding that says why nothing was stored for a job that stored no
+    /// file. A job that has not settled reports none, because it has not finished finding
+    /// anything.
+    #[test]
+    fn a_terminal_job_reports_its_findings_as_a_serialized_list() {
+        // (the case, what the job did, the findings its statusDetails carries)
+        let cases: &[(&str, EnrichmentOutcome, Vec<String>)] = &[
+            (
+                "a stored file, no row placed",
+                EnrichmentOutcome::Enriched {
+                    hash: enriched_file_hash(b"\"a\",\"\",\"\",\"\"\n"),
+                },
+                Vec::new(),
+            ),
+            (
+                "a stored file whose rows carry remarks of their own",
+                EnrichmentOutcome::Enriched {
+                    hash: enriched_file_hash(
+                        "\"app-01\",\"192.0.2.30\",\"Unable to find a subnet.\n\",\"\"\n"
+                            .as_bytes(),
+                    ),
+                },
+                Vec::new(),
+            ),
+            (
+                "a source object nothing holds",
+                EnrichmentOutcome::Unstored {
+                    detail: absent_source_detail(&EnrichmentSourceS3Configuration {
+                        s3_bucket: "migration-inventory".to_string(),
+                        s3_bucket_owner: "000000000000".to_string(),
+                        s3_key: "network/absent.csv".to_string(),
+                    }),
+                },
+                vec!["The import file at s3://migration-inventory/network/absent.csv does not \
+                      exist."
+                    .to_string()],
+            ),
+            (
+                "a target the store would not take the file into",
+                EnrichmentOutcome::Unstored {
+                    detail: unwritable_target_detail(&EnrichmentTargetS3Configuration {
+                        s3_bucket: "migration-inventory".to_string(),
+                        s3_bucket_owner: "000000000000".to_string(),
+                        s3_key: "network/static.csv".to_string(),
+                    }),
+                },
+                vec!["The enriched file could not be stored at \
+                      s3://migration-inventory/network/static.csv."
+                    .to_string()],
+            ),
+        ];
+        for (case, outcome, findings) in cases {
+            let job = job("000000000000", outcome.clone());
+            let running = job.to_shape(job.started_at);
+            assert!(
+                running.status_details.is_none(),
+                "case {case:?}: a job that has not settled reports no statusDetails, got \
+                 {running:?}"
+            );
+            let settled = job.to_shape(job.settles_at);
+            let Some(details) = settled.status_details.clone() else {
+                panic!("case {case:?}: a terminal job always reports statusDetails, got {settled:?}")
+            };
+            let parsed: Result<Vec<String>, _> = ::serde_json::from_str(&details);
+            assert_eq!(
+                parsed.as_ref().ok(),
+                Some(findings),
+                "case {case:?}: expected the findings {findings:?} serialized as a list, got \
+                 {details:?}"
+            );
+            assert!(
+                !details.is_empty(),
+                "case {case:?}: the serialized list is never the empty string, got {details:?}"
+            );
+            assert!(
+                details.len() <= 65_536,
+                "case {case:?}: statusDetails stays inside the modelled bound, got {} characters",
+                details.len()
+            );
+        }
+        assert_eq!(
+            serialized_findings(&[]),
+            "[]",
+            "a job that found nothing carries the serialized empty list"
+        );
+    }
+
+    /// RULE: the hash a job reports for the file it stored is the WHOLE base64 SHA-256 digest
+    /// of those bytes — the same value the object store reports for them — whatever the file's
+    /// size, and never a slice of it.
+    #[test]
+    fn the_reported_hash_is_the_whole_digest_of_the_stored_file() {
+        // (the case, the bytes the store took)
+        let cases: &[(&str, Vec<u8>)] = &[
+            ("an empty file", Vec::new()),
+            ("a header row alone", b"\"a\",\"b\",\"c\",\"d\"\n".to_vec()),
+            (
+                "a file whose remark carries line breaks",
+                "\"app-01\",\"192.0.2.30\",\"Unable to find a subnet that matches the private \
+                 IP 192.0.2.30.\nCheck your subnet CIDR reservations.\n\",\"\"\n"
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            ("a file larger than one digest", vec![b'x'; 100_000]),
+        ];
+        for (case, stored) in cases {
+            let hash = enriched_file_hash(stored);
+            let expected = {
+                use ::sha2::Digest as _;
+                ::aws_smithy_types::base64::encode(::sha2::Sha256::digest(stored).as_slice())
+            };
+            assert_eq!(
+                hash, expected,
+                "case {case:?}: expected the base64 of the whole SHA-256 digest, got {hash:?}"
+            );
+            // A SHA-256 digest is 32 bytes, which is 44 characters of base64 — the width a
+            // client compares against the object's own checksum.
+            assert_eq!(
+                hash.len(),
+                44,
+                "case {case:?}: expected the whole 44-character digest, got {hash:?}"
+            );
+            let job = job(
+                "000000000000",
+                EnrichmentOutcome::Enriched { hash: hash.clone() },
+            );
+            let reported = job.to_shape(job.settles_at);
+            assert_eq!(
+                reported.checksum.as_ref().and_then(|sum| sum.hash.clone()),
+                Some(hash.clone()),
+                "case {case:?}: the job reports the digest unmodified, got {reported:?}"
+            );
+            assert_eq!(
+                reported
+                    .checksum
+                    .as_ref()
+                    .and_then(|sum| sum.encryption_algorithm.clone()),
+                Some("SHA256".to_string()),
+                "case {case:?}: the checksum names the algorithm the model declares, got \
+                 {reported:?}"
             );
         }
     }

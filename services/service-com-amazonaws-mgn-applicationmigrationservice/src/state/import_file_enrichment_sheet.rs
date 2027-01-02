@@ -20,9 +20,13 @@
 //! one, is `mgn:launch:nic:0:subnet-id`. [`nic_attribute`] is the ONE reading of that grammar.
 //!
 //! The enriched file therefore carries four columns ([`ENRICHED_COLUMNS`]): the two the row
-//! was read from, beside the remarks and the subnet the enrichment resolved. The Smithy model
-//! describes no artifact, so the headings and the remark text below are what the service
-//! itself writes rather than something the model states.
+//! was read from, beside the remarks and the subnet the enrichment resolved. What the ADDRESS
+//! column itself carries follows the `IpAssignmentStrategy` the job was started under
+//! ([`assigned_private_ip`]): a job assigning FIXED addresses carries the address the row asked
+//! for, while one allowing dynamic allocation pins none and writes the template's reset token
+//! ([`RESET_VALUE_TOKEN`]) instead. The Smithy model describes no artifact, so the headings,
+//! that token and the remark text below are what the service itself writes rather than
+//! something the model states.
 //!
 //! Headings are READ the way the import template's are ([`super::import_sheet`]): surrounding
 //! whitespace is insignificant, the name is matched without regard to ASCII case, and the
@@ -72,6 +76,59 @@ const PRIVATE_IP_ATTRIBUTE: &str = "private-ip";
 /// The remark a row carries has line breaks of its own, which are data inside its quoted
 /// field rather than record terminators.
 const RECORD_TERMINATOR: u8 = b'\n';
+
+/// The token an import file carries in a cell to CLEAR that attribute: a row imported with it
+/// is imported with NO value for the attribute, rather than with the text of the cell.
+///
+/// The enriched file writes it in the private-address column of a row whose address the
+/// enrichment is not to pin ([`assigned_private_ip`]), which is how the file says "assign this
+/// interface no fixed address" rather than leaving the cell empty — an empty cell is a row
+/// that named no address at all.
+pub const RESET_VALUE_TOKEN: &str = "[RESET_VALUE]";
+
+/// The two `IpAssignmentStrategy` values, resolved at compile time against the model's own
+/// generated value list exactly as a status is ([`super::import_file_enrichments`]): a name the
+/// model does not declare is a compile error rather than a wire value no client would send.
+///
+/// `STATIC` "assigns fixed IP addresses, while DYNAMIC allows for dynamic IP allocation"
+/// (`smithy_query(query="shape",shape="IpAssignmentStrategy")`).
+pub const IP_ASSIGNMENT_STATIC: &str = ip_assignment_strategy("STATIC");
+pub const IP_ASSIGNMENT_DYNAMIC: &str = ip_assignment_strategy("DYNAMIC");
+
+/// The `IpAssignmentStrategy` value the model spells `wanted`.
+const fn ip_assignment_strategy(wanted: &str) -> &str {
+    let declared = crate::ops::types::IP_ASSIGNMENT_STRATEGY_VALUES;
+    let mut index = 0;
+    while index < declared.len() {
+        if super::same_ascii(declared[index], wanted) {
+            return declared[index];
+        }
+        index += 1;
+    }
+    panic!("the model declares no such IpAssignmentStrategy")
+}
+
+/// The private address the enriched file pins for a row that ASKED for `requested`, under the
+/// `strategy` the enrichment was started with.
+///
+/// `STATIC` "assigns fixed IP addresses", so the address the row asked for is carried through
+/// to the enriched file as the address to assign. `DYNAMIC` "allows for dynamic IP allocation"
+/// (`smithy_query(query="shape",shape="IpAssignmentStrategy")`), so the enriched file pins NO
+/// address for that interface: the cell carries the template's reset token
+/// ([`RESET_VALUE_TOKEN`]), which imports the row with no fixed address and leaves the
+/// allocation to the launch.
+///
+/// A row that asked for no address at all has none to pin and none to clear, so its cell stays
+/// empty whichever strategy the job ran under.
+pub fn assigned_private_ip<'row>(requested: &'row str, strategy: Option<&str>) -> &'row str {
+    if requested.is_empty() {
+        return requested;
+    }
+    if strategy.is_some_and(|strategy| strategy.eq_ignore_ascii_case(IP_ASSIGNMENT_DYNAMIC)) {
+        return RESET_VALUE_TOKEN;
+    }
+    requested
+}
 
 /// The first sentence of the remark a row whose address no subnet covers carries, up to the
 /// address itself.
@@ -399,6 +456,81 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// RULE: what the enriched file PINS in a row's private-address column follows the
+    /// `IpAssignmentStrategy` the job was started under — the address the row asked for while
+    /// the job assigns fixed addresses, and the template's reset token while it allows dynamic
+    /// allocation, which imports the row with no fixed address at all. A row that asked for no
+    /// address has none to pin and none to clear.
+    #[test]
+    fn the_address_column_follows_the_assignment_strategy() {
+        // (the case, the address the row asked for, the strategy the job ran under, the cell)
+        let cases: &[(&str, &str, Option<&str>, &str)] = &[
+            (
+                "fixed addresses carry the address the row asked for",
+                "10.0.1.23",
+                Some(IP_ASSIGNMENT_STATIC),
+                "10.0.1.23",
+            ),
+            (
+                "no strategy named assigns the address the row asked for",
+                "10.0.1.23",
+                None,
+                "10.0.1.23",
+            ),
+            (
+                "dynamic allocation pins no address",
+                "10.0.1.23",
+                Some(IP_ASSIGNMENT_DYNAMIC),
+                RESET_VALUE_TOKEN,
+            ),
+            (
+                "dynamic allocation, whatever the address",
+                "198.51.100.40",
+                Some(IP_ASSIGNMENT_DYNAMIC),
+                RESET_VALUE_TOKEN,
+            ),
+            (
+                "the value as the wire spells it, read without regard to ASCII case",
+                "192.0.2.30",
+                Some("dynamic"),
+                RESET_VALUE_TOKEN,
+            ),
+            (
+                "a row that asked for no address has none to pin",
+                "",
+                Some(IP_ASSIGNMENT_DYNAMIC),
+                "",
+            ),
+            (
+                "a row that asked for no address under fixed assignment",
+                "",
+                Some(IP_ASSIGNMENT_STATIC),
+                "",
+            ),
+        ];
+        for (case, requested, strategy, expected) in cases {
+            let actual = assigned_private_ip(requested, *strategy);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?} in the address column, got {actual:?}"
+            );
+        }
+
+        // Both strategies are the model's own values, and the token is the one the template
+        // publishes for clearing a cell.
+        assert!(
+            [IP_ASSIGNMENT_STATIC, IP_ASSIGNMENT_DYNAMIC]
+                .iter()
+                .all(|strategy| crate::ops::types::IP_ASSIGNMENT_STRATEGY_VALUES
+                    .contains(strategy)),
+            "the strategies are the model's declared values"
+        );
+        assert_eq!(
+            RESET_VALUE_TOKEN, "[RESET_VALUE]",
+            "the reset token is the one the import template publishes"
+        );
     }
 
     /// RULE: a file that is no network import file is read as the fault it is — no header

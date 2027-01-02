@@ -17,6 +17,14 @@
 //! read and written through this emulator's own Amazon S3, because Amazon S3 is the service
 //! that owns objects: a job reports an enriched file only for bytes that store took.
 //!
+//! `ipAssignmentStrategy` decides what the enriched file PINS in that address column: `STATIC`
+//! "assigns fixed IP addresses", so the address the row asked for is carried through, while
+//! `DYNAMIC` "allows for dynamic IP allocation"
+//! (`smithy_query(query="shape",shape="IpAssignmentStrategy")`), so the file pins no address at
+//! all and the cell carries the template's reset token
+//! (`crate::state::import_file_enrichment_sheet::assigned_private_ip`). The placement and the
+//! remark are resolved from the address the row ASKED for either way.
+//!
 //! The enriched file is written as the job starts, so the object a caller reads back is there
 //! from that moment; what the clock owes is the job's own settlement, read from
 //! `crate::state::IMPORT_FILE_ENRICHMENT_SETTLES_AFTER` rather than stored, so a caller that
@@ -299,7 +307,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The whole enrichment — read the import file, place every address, write the
         // enriched file — runs with no store guard held, because every step of it is a hop
         // into the service that owns what it asks about.
-        let outcome = enrich(ctx, &region, &source, &target).await;
+        let outcome = enrich(ctx, &region, &source, &target, strategy.as_deref()).await;
 
         let mut store = state.lock();
         // Re-read under the borrow the record is written with: the token and the bound both
@@ -397,6 +405,7 @@ async fn enrich(
     region: &str,
     source: &EnrichmentSourceS3Configuration,
     target: &EnrichmentTargetS3Configuration,
+    strategy: Option<&str>,
 ) -> crate::state::EnrichmentOutcome {
     use ::service_common::s3_object_read::ObjectRead;
 
@@ -437,7 +446,7 @@ async fn enrich(
     // Which subnets the account HAS is Amazon EC2's answer, asked once for the whole file so
     // every row of one enrichment is placed against the same network.
     let subnets = crate::state::ec2_subnets::account_subnets(ctx, region).await;
-    let enriched = place(&rows, &subnets);
+    let enriched = place(&rows, &subnets, strategy);
 
     let Some(file) = crate::state::import_file_enrichment_sheet::write_sheet(&enriched) else {
         return crate::state::EnrichmentOutcome::Unstored {
@@ -454,18 +463,26 @@ async fn enrich(
     }
 }
 
-/// The enriched rows `rows` become against `subnets`.
+/// The enriched rows `rows` become against `subnets`, under the `strategy` the job was started
+/// with.
 ///
 /// A row whose address falls inside a subnet of the account carries that subnet's id and no
 /// remark; a row whose address no subnet covers carries the remark and no subnet, because a
 /// subnet id is Amazon EC2's to report and there is none to report. A row that asks for no
 /// address at all is about no placement, so it carries neither — the enrichment has nothing to
 /// say about it.
+///
+/// The placement is resolved from the address the row ASKED for, and so is the remark that
+/// names it; what the enriched file PINS in the address column is that address only while the
+/// job assigns a fixed one (`crate::state::import_file_enrichment_sheet::assigned_private_ip`).
 fn place(
     rows: &[crate::state::import_file_enrichment_sheet::SourceServerRow],
     subnets: &[crate::state::ec2_subnets::AccountSubnet],
+    strategy: Option<&str>,
 ) -> Vec<crate::state::import_file_enrichment_sheet::EnrichedRow> {
-    use crate::state::import_file_enrichment_sheet::{unmatched_subnet_remark, EnrichedRow};
+    use crate::state::import_file_enrichment_sheet::{
+        assigned_private_ip, unmatched_subnet_remark, EnrichedRow,
+    };
 
     let mut enriched: Vec<EnrichedRow> = Vec::new();
     for row in rows {
@@ -473,25 +490,26 @@ fn place(
         if row.is_blank() {
             continue;
         }
-        let mut row = EnrichedRow {
+        let requested = row.private_ip.as_str();
+        let mut placed = EnrichedRow {
             user_provided_id: row.user_provided_id.clone(),
-            private_ip: row.private_ip.clone(),
+            private_ip: assigned_private_ip(requested, strategy).to_string(),
             remarks: String::new(),
             subnet_id: String::new(),
         };
-        if row.private_ip.is_empty() {
-            enriched.push(row);
+        if requested.is_empty() {
+            enriched.push(placed);
             continue;
         }
-        match crate::state::ec2_subnets::subnet_covering(subnets, &row.private_ip) {
+        match crate::state::ec2_subnets::subnet_covering(subnets, requested) {
             Some(subnet_id) => {
-                row.subnet_id = subnet_id.to_string();
+                placed.subnet_id = subnet_id.to_string();
             }
             None => {
-                row.remarks = unmatched_subnet_remark(&row.private_ip);
+                placed.remarks = unmatched_subnet_remark(requested);
             }
         }
-        enriched.push(row);
+        enriched.push(placed);
     }
     enriched
 }
