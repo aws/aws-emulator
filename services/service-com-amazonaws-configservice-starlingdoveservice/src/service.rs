@@ -86,13 +86,18 @@
 //!    not the path `storedQuery.queryName`, and `MaxResults`, not `maxResults` — with the
 //!    model's pattern verbatim, whether the input carries it inside a WRAPPER structure
 //!    ([`wrapped_member`]) or directly ([`declared_member`], over
-//!    [`SERVICE_VALIDATED_INPUTS`]);
+//!    [`SERVICE_VALIDATED_INPUTS`]); a member of every OTHER input is named by the request
+//!    path the boundary reports it at, lowerCamel and dotted from the input's own member
+//!    (`configRule.maximumExecutionFrequency`), so a caller is told which field of which
+//!    structure was rejected;
 //! 3. the value submitted at a member Config does not echo back
 //!    ([`WITHHELD_MEMBERS`]) is withheld: the clause states the position and the
 //!    constraint alone;
 //! 4. a value is stated against EVERY constraint of its member it broke, one clause
-//!    each, including the length an account id's twelve digits fix
-//!    ([`implied_account_id_length`]) — so a member can account for more than one of
+//!    each — including the length an account id's twelve digits fix
+//!    ([`implied_account_id_length`]), the characters a region name is written with
+//!    ([`region_character_set`]) and an expression the framework's walk DECLARES and cannot
+//!    apply ([`unapplied_expressions`]) — so a member can account for more than one of
 //!    the validation errors the envelope counts;
 //! 5. a value outside the modelled `ResourceType` value set is refused with Config's
 //!    own fixed sentence about a resource type it does not support
@@ -144,10 +149,10 @@
 //! The walk checks a list's element shape on each ELEMENT and reports it there, at an
 //! indexed position (`<list>.<n>.member`) and with the one constraint that failed. Config
 //! states such a refusal ONCE at the list MEMBER instead — quoting the list the request
-//! carried and nesting the WHOLE set an element has to satisfy
-//! ([`element_set`]) — so a caller is told what every element of that member has to
-//! satisfy, and two offending elements of one list are one validation error rather than
-//! two.
+//! carried and nesting the WHOLE set an element has to satisfy, closed by the requirement
+//! that an element be present at all ([`element_set`]) — so a caller is told what every
+//! element of that member has to satisfy, and two offending elements of one list are one
+//! validation error rather than two.
 //!
 //! The grouping itself is `services/common`'s: the element set is read off the model with
 //! [`::service_common::validation_message::element_constraint_set`] — except at the one
@@ -178,9 +183,15 @@ use std::sync::Arc;
 // every operation of this service (see the module docs below).
 pub mod authorization;
 mod enum_value_sets;
+// The characters the wire holds a value naming an AWS REGION to, which this model declares no
+// expression for.
+mod region_character_set;
 // The seam a request whose only faults are requirements this service does not apply at the
 // wire is served through, past the walk that would refuse it.
 mod serving_past_the_walk;
+// The modelled `@pattern`s the framework's constraint walk declares and cannot apply, applied
+// — so a member's clause set states every expression the model declares for it.
+mod unapplied_expressions;
 // The modelled bound on how many aggregator names one request may carry, which this service
 // does not apply at the wire.
 mod unapplied_name_count;
@@ -359,9 +370,21 @@ const COLLECTION_STEP: &str = "member";
 /// `roleARN`, `servicePrincipal`, …). A wrapper this list does not hold yields no
 /// declared name, so the clause keeps the framework's own path: the fail-safe
 /// direction.
+///
+/// It is also where an ELEMENT constraint set is read from for a collection a wrapper
+/// declares ([`nested_element_set`]): the shape that declares a nested list member is the
+/// wrapper it sits in rather than the operation's input, so the FILTER structures this
+/// model's reads nest are listed here too.
 static WRAPPED_SHAPES: &[&::aws_smithy_schema::Schema] = &[
     &crate::ops::types::AccountAggregationSource::SCHEMA,
+    &crate::ops::types::AggregateConformancePackComplianceFilters::SCHEMA,
+    &crate::ops::types::AggregateConformancePackComplianceSummaryFilters::SCHEMA,
+    &crate::ops::types::AggregateResourceIdentifier::SCHEMA,
     &crate::ops::types::ConfigRule::SCHEMA,
+    &crate::ops::types::ConfigRuleComplianceFilters::SCHEMA,
+    &crate::ops::types::ConfigRuleComplianceSummaryFilters::SCHEMA,
+    &crate::ops::types::ConformancePackComplianceFilters::SCHEMA,
+    &crate::ops::types::ConformancePackEvaluationFilters::SCHEMA,
     &crate::ops::types::ConfigurationRecorder::SCHEMA,
     &crate::ops::types::Connector::SCHEMA,
     &crate::ops::types::DeliveryChannel::SCHEMA,
@@ -370,7 +393,10 @@ static WRAPPED_SHAPES: &[&::aws_smithy_schema::Schema] = &[
     &crate::ops::types::RecordingGroup::SCHEMA,
     &crate::ops::types::RecordingMode::SCHEMA,
     &crate::ops::types::RemediationConfiguration::SCHEMA,
+    &crate::ops::types::ResourceCountFilters::SCHEMA,
     &crate::ops::types::ResourceDetails::SCHEMA,
+    &crate::ops::types::ResourceEvaluationFilters::SCHEMA,
+    &crate::ops::types::ResourceFilters::SCHEMA,
     &crate::ops::types::RetentionConfiguration::SCHEMA,
     &crate::ops::types::Scope::SCHEMA,
     &crate::ops::types::ScopeConfiguration::SCHEMA,
@@ -381,7 +407,8 @@ static WRAPPED_SHAPES: &[&::aws_smithy_schema::Schema] = &[
 
 /// The declared name of a member the input carries INSIDE a wrapper structure, as the
 /// model's own schema spells it. `None` when the violation does not name such a
-/// member, or when no listed shape can name it.
+/// member, when no listed shape can name it, and for every input this service does not
+/// validate in its own code ([`SERVICE_VALIDATED_INPUTS`]).
 ///
 /// Config validates such an input itself rather than at the protocol boundary — the
 /// model says so for the operation this is recorded on: `ValidationException`'s doc
@@ -390,10 +417,21 @@ static WRAPPED_SHAPES: &[&::aws_smithy_schema::Schema] = &[
 /// member the caller has to fix — `QueryName`, not the path `storedQuery.queryName`
 /// through the wrapper the operation takes — spelled as the model declares it.
 ///
+/// That naming is the VALIDATOR's, so it reaches only the inputs that validator serves: a
+/// nested member of every other input is named by the request path the protocol boundary
+/// reports it at, lowerCamel and dotted from the input's own member
+/// (`configRule.maximumExecutionFrequency`), which is the only thing telling a caller WHICH
+/// field of which structure was rejected. The shared half of the rule is
+/// [`declared_member`], which names a member such an input carries directly.
+///
 /// Only a plain nested MEMBER path qualifies. A path through a collection
 /// (`tags.1.member.key`) names a position rather than a member of a wrapper
 /// structure, so it keeps the framework's whole path.
-fn wrapped_member(violation_path: &str) -> Option<&'static str> {
+fn wrapped_member(
+    violation_path: &str,
+    input_schema: Option<&'static ::aws_smithy_schema::Schema>,
+) -> Option<&'static str> {
+    input_schema.filter(|schema| is_service_validated(schema))?;
     let (wrapper, member) = violation_path.rsplit_once('.')?;
     if wrapper.is_empty()
         || member.is_empty()
@@ -501,8 +539,8 @@ fn constraint_clause(
     violation: &Violation,
     input_schema: Option<&'static ::aws_smithy_schema::Schema>,
 ) -> Option<String> {
-    let stated_by_the_service =
-        declared_member(&violation.path, input_schema).or_else(|| wrapped_member(&violation.path));
+    let stated_by_the_service = declared_member(&violation.path, input_schema)
+        .or_else(|| wrapped_member(&violation.path, input_schema));
     let (path, kind) = match stated_by_the_service {
         // A member Config's own validator names: its declared name, and the model's
         // `@pattern` printed as the model declares it.
@@ -712,9 +750,10 @@ fn implied_account_id_length(violation: &Violation) -> Option<Violation> {
 }
 
 /// Every clause ONE violation of the walk states: one per constraint of the member the
-/// value broke, length before pattern — the order the validating walk itself checks
-/// them in, so a member that declares both reads the same whether the walk found both
-/// or this file supplied the implied one ([`implied_account_id_length`]).
+/// value broke, the member's BOUNDS before the expression it has to satisfy — the order the
+/// validating walk itself checks them in, so a member that declares both reads the same
+/// whether the walk found both or this file supplied one of them
+/// ([`implied_account_id_length`], [`region_character_set::implied_expression`]).
 fn constraint_clauses(
     violation: &Violation,
     input_schema: Option<&'static ::aws_smithy_schema::Schema>,
@@ -724,6 +763,9 @@ fn constraint_clauses(
         clauses.push(constraint_clause(&implied, input_schema)?);
     }
     clauses.push(constraint_clause(violation, input_schema)?);
+    if let Some(implied) = region_character_set::implied_expression(violation) {
+        clauses.push(constraint_clause(&implied, input_schema)?);
+    }
     Some(clauses)
 }
 
@@ -810,22 +852,49 @@ fn is_unsupported_resource_type(violation: &Violation) -> bool {
     })
 }
 
-/// The shapes an ELEMENT constraint set is read off, for a request against `input_schema`:
-/// that operation's own input shape, and the structures this service's inputs WRAP — the
-/// shape that declares a nested list member is the wrapper it sits in, not the input.
+/// The element shape's constraint set for the collection member `collection` of a request
+/// against `input_schema`: read off the INPUT's own declaration where the input declares that
+/// member, and otherwise off the structures this service's inputs nest
+/// ([`WRAPPED_SHAPES`]) — the shape that declares a nested list member is the wrapper it sits
+/// in, not the input.
 ///
-/// The operation's own schema rather than every input shape of the model, because the
-/// refusal being worded is that operation's: a member name two shapes declare with
-/// DIFFERENT element sets yields no set at all
-/// ([`::service_common::validation_message::element_constraint_set`]), which is the
-/// fail-safe direction.
-fn element_set_shapes(
+/// The input is asked FIRST because a member name it declares is the member the request
+/// carried: a name a nested structure also declares, with an element set of its own, would
+/// otherwise make the set ambiguous and yield none at all
+/// ([`::service_common::validation_message::element_constraint_set`] declines a name two
+/// shapes declare differently, which is the fail-safe direction). The operation's own schema
+/// rather than every input shape of the model, for the same reason: the refusal being worded
+/// is that operation's.
+fn declared_element_set(
     input_schema: &'static ::aws_smithy_schema::Schema,
-) -> Vec<&'static ::aws_smithy_schema::Schema> {
-    let mut shapes = Vec::with_capacity(WRAPPED_SHAPES.len() + 1);
-    shapes.push(input_schema);
-    shapes.extend_from_slice(WRAPPED_SHAPES);
-    shapes
+    collection: &str,
+) -> Option<Vec<ViolationKind>> {
+    ::service_common::validation_message::element_constraint_set(&[input_schema], collection)
+        .or_else(|| {
+            ::service_common::validation_message::element_constraint_set(
+                WRAPPED_SHAPES,
+                collection,
+            )
+        })
+}
+
+/// The element shape's constraint set with the requirement that an element be PRESENT, which
+/// every such set this service states closes with.
+///
+/// A collection's element set tells a caller what every element of that member has to satisfy,
+/// and being present at all is one of those requirements — the one the model leaves implicit
+/// in declaring a collection of a scalar shape rather than of an optional one. A set that
+/// already states it ([`wire_rule_name_bound::conformance_pack_filter_set`]) is left as it
+/// stands, so the requirement is stated once.
+fn with_the_element_present(declared: Vec<ViolationKind>) -> Vec<ViolationKind> {
+    match declared.last() {
+        Some(ViolationKind::MissingRequiredMember) => declared,
+        _ => {
+            let mut set = declared;
+            set.push(ViolationKind::MissingRequiredMember);
+            set
+        }
+    }
 }
 
 /// The element shape's constraint set with the LENGTH bounds an account id's twelve digits
@@ -860,6 +929,9 @@ fn with_implied_account_id_lengths(declared: &[ViolationKind]) -> Vec<ViolationK
 /// `@pattern` that set is recorded stating its own way. `None` for a class this file has no
 /// wording for, which leaves the framework's own clause standing.
 ///
+/// The set closes with the requirement that an element be present
+/// ([`with_the_element_present`]), whatever the constraints the model declares for it.
+///
 /// The set comes off the MODEL, so an enumerated one arrives in the order codegen handed it
 /// over: it is listed here in the order this service lists a value set
 /// ([`enum_value_sets`], whose own derivation is the one home for that order), which is
@@ -868,7 +940,7 @@ fn element_requirements(
     declared: &[ViolationKind],
     input_schema: Option<&::aws_smithy_schema::Schema>,
 ) -> Option<Vec<String>> {
-    with_implied_account_id_lengths(declared)
+    with_the_element_present(with_implied_account_id_lengths(declared))
         .iter()
         .map(|kind| requirement(&advertised(&enum_value_sets::as_stated(kind), input_schema)))
         .collect()
@@ -882,8 +954,8 @@ fn element_requirements(
 /// tells a caller what every element of that member has to satisfy, so one request breaking
 /// two of an element's constraints — and two offending elements of one list — is ONE
 /// validation error about one member. It is read off the MODEL
-/// ([`::service_common::validation_message::element_constraint_set`] over
-/// [`element_set_shapes`]), because the violation carries only the constraints that FAILED.
+/// ([`declared_element_set`]), because the violation carries only the constraints that
+/// FAILED.
 ///
 /// This is the clause's SUBJECT and REQUIREMENT and not the clause: both are decided from
 /// the violation's path and the model alone, so they are also the key that recognises two
@@ -907,12 +979,7 @@ fn element_set<'v>(
     // A member whose element set the WIRE states rather than the model
     // ([`wire_rule_name_bound`]) states it; every other member's set is read off the model.
     let declared = wire_rule_name_bound::conformance_pack_filter_set(input_schema, collection)
-        .or_else(|| {
-            ::service_common::validation_message::element_constraint_set(
-                &element_set_shapes(input_schema),
-                member,
-            )
-        })?;
+        .or_else(|| declared_element_set(input_schema, member))?;
     let requirements = element_requirements(&declared, Some(input_schema))?;
     Some((
         collection,
@@ -1630,16 +1697,25 @@ impl ErasedOperation for WithSubmittedValues {
 type CollectingWalk = fn(&dyn Service, &RtRequest) -> (Vec<Violation>, HashMap<String, String>);
 
 /// [`CollectingWalk`] for the operation `Op`: the protocol's own deserializer and the
-/// framework's own constraint walk, quoting a value up to [`MAX_QUOTED_VALUE`].
+/// framework's own constraint walk, quoting a value up to [`MAX_QUOTED_VALUE`], with the
+/// `@pattern`s that walk declares and cannot apply stated beside the violations it did find
+/// ([`unapplied_expressions`]).
 fn collecting_walk<Op: Operation>(
     svc: &dyn Service,
     req: &RtRequest,
 ) -> (Vec<Violation>, HashMap<String, String>) {
-    ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<Op>(
+    let (violations, lists) =
+        ::service_common::validation::refusing_violations_with_lists_quoting_up_to::<Op>(
+            svc.definition().protocol(),
+            req,
+            MAX_QUOTED_VALUE,
+        );
+    let violations = unapplied_expressions::stated_with_the_expressions_the_walk_cannot_apply::<Op>(
         svc.definition().protocol(),
         req,
-        MAX_QUOTED_VALUE,
-    )
+        violations,
+    );
+    (violations, lists)
 }
 
 /// How many member POSITIONS one request's values are rendered over ([`printing_walk`]).
@@ -1665,7 +1741,9 @@ const MAX_RENDERED_POSITIONS: usize = 4 * MAX_PRINTED_ELEMENTS;
 /// walks are what keeps one rendering from standing in for the other.
 ///
 /// Everything else is [`collecting_walk`]'s: the same framework deserializer and constraint
-/// walk, and the same lists a clause stated at a collection member quotes.
+/// walk, the same lists a clause stated at a collection member quotes, and the same
+/// `@pattern`s that walk declares and cannot apply stated beside the violations it did find
+/// ([`unapplied_expressions`]).
 fn printing_walk<Op: Operation>(
     svc: &dyn Service,
     req: &RtRequest,
@@ -1689,6 +1767,11 @@ fn printing_walk<Op: Operation>(
             _ => violation,
         })
         .collect();
+    let violations = unapplied_expressions::stated_with_the_expressions_the_walk_cannot_apply::<Op>(
+        svc.definition().protocol(),
+        req,
+        violations,
+    );
     (violations, lists)
 }
 
@@ -2033,28 +2116,83 @@ mod tests {
     }
 
     /// A member inside a wrapper structure is named by the name the MODEL declares it
-    /// with — whichever casing that is — and a path that names no such member is left
-    /// to the framework.
+    /// with — whichever casing that is — on the inputs Config validates in its own code, and
+    /// a path that names no such member, or one of an input the BOUNDARY validates, is left
+    /// to the framework's own request path.
     #[test]
     fn a_wrapped_member_is_named_as_the_model_declares_it() {
-        // (case, the path the walk built, the name the service states or None to keep
-        // the framework's path). Sources: `smithy_query(query="shape",
+        // (case, the input the request names, the path the walk built, the name the service
+        // states or None to keep the framework's path). Sources:
+        // `smithy_query(query="shape",
         // shape="StoredQuery"|"ConfigurationRecorder"|"DeliveryChannel"|"ConfigRule")`.
-        let rows: [(&str, &str, Option<&str>); 10] = [
-            ("StoredQuery's UpperCamel member", "storedQuery.queryName", Some("QueryName")),
-            ("another StoredQuery member", "storedQuery.queryId", Some("QueryId")),
-            ("a StoredQuery member with no acronym", "storedQuery.expression", Some("Expression")),
-            ("ConfigurationRecorder's lowerCamel member", "configurationRecorder.name", Some("name")),
-            ("a member declared with an acronym", "configurationRecorder.roleARN", Some("roleARN")),
-            ("a DeliveryChannel member", "deliveryChannel.s3BucketName", Some("s3BucketName")),
-            ("a ConfigRule member", "configRule.configRuleName", Some("ConfigRuleName")),
-            ("a member the input carries directly", "servicePrincipal", None),
-            ("a path through a collection", "tags.1.member.key", None),
-            ("a wrapper no listed shape names", "notAShape.someMember", None),
+        let put_stored_query = crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA;
+        let rows: [(&str, &'static ::aws_smithy_schema::Schema, &str, Option<&str>); 10] = [
+            (
+                "StoredQuery's UpperCamel member",
+                put_stored_query,
+                "storedQuery.queryName",
+                Some("QueryName"),
+            ),
+            (
+                "another StoredQuery member",
+                put_stored_query,
+                "storedQuery.queryId",
+                Some("QueryId"),
+            ),
+            (
+                "a StoredQuery member with no acronym",
+                put_stored_query,
+                "storedQuery.expression",
+                Some("Expression"),
+            ),
+            (
+                "a member the input carries directly",
+                put_stored_query,
+                "servicePrincipal",
+                None,
+            ),
+            (
+                "a path through a collection",
+                put_stored_query,
+                "tags.1.member.key",
+                None,
+            ),
+            (
+                "a wrapper no listed shape names",
+                put_stored_query,
+                "notAShape.someMember",
+                None,
+            ),
+            // The boundary validates these inputs, so their nested members keep the request
+            // path it reports them at.
+            (
+                "a ConfigRule member of a write the boundary validates",
+                crate::ops::types::PUT_CONFIG_RULE_INPUT_SCHEMA,
+                "configRule.configRuleName",
+                None,
+            ),
+            (
+                "a ConfigurationRecorder member",
+                crate::ops::types::PUT_CONFIGURATION_RECORDER_INPUT_SCHEMA,
+                "configurationRecorder.name",
+                None,
+            ),
+            (
+                "a member declared with an acronym",
+                crate::ops::types::PUT_CONFIGURATION_RECORDER_INPUT_SCHEMA,
+                "configurationRecorder.roleARN",
+                None,
+            ),
+            (
+                "a DeliveryChannel member",
+                crate::ops::types::PUT_DELIVERY_CHANNEL_INPUT_SCHEMA,
+                "deliveryChannel.s3BucketName",
+                None,
+            ),
         ];
 
-        for (case, violation_path, expected) in rows {
-            let actual = wrapped_member(violation_path);
+        for (case, input, violation_path, expected) in rows {
+            let actual = wrapped_member(violation_path, Some(input));
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({violation_path}): expected {expected:?}, got {actual:?}"
@@ -2292,8 +2430,12 @@ mod tests {
     /// subject, path and requirement.
     #[test]
     fn a_violation_is_stated_the_way_config_states_it() {
-        // (case, the violation the walk found, the message the service answers).
-        let rows: [(&str, Violation, &str); 7] = [
+        // (case, the violation the walk found, the message the service answers). Every row
+        // is stated at the seam that holds no input shape, which is where a refusal raised
+        // outside an operation's own run is worded; the rendering a member of an input
+        // Config validates itself gets is pinned in
+        // `a_wrapped_member_is_stated_under_its_own_validator`.
+        let rows: [(&str, Violation, &str); 5] = [
             (
                 "a withheld member's pattern",
                 Violation {
@@ -2319,18 +2461,6 @@ mod tests {
                  regular expression pattern: \\d{12}",
             ),
             (
-                "a wrapped member's pattern",
-                Violation {
-                    path: "storedQuery.queryName".to_string(),
-                    kind: ViolationKind::Pattern("^[a-zA-Z0-9-_]+$".to_string()),
-                    value: Some("invalid query name".to_string()),
-                    sensitive: false,
-                },
-                "1 validation error detected: Value 'invalid query name' at \
-                 'QueryName' failed to satisfy constraint: Member must satisfy regular \
-                 expression pattern: ^[a-zA-Z0-9-_]+$",
-            ),
-            (
                 "an absent required member",
                 Violation {
                     path: "requesterAwsRegion".to_string(),
@@ -2351,17 +2481,6 @@ mod tests {
                 },
                 "1 validation error detected: Value null at 'servicePrincipal' failed to \
                  satisfy constraint: Member must not be null",
-            ),
-            (
-                "a length bound on a wrapped member",
-                Violation {
-                    path: "storedQuery.queryName".to_string(),
-                    kind: ViolationKind::MaxLength(64),
-                    value: Some("q".to_string()),
-                    sensitive: false,
-                },
-                "1 validation error detected: Value 'q' at 'QueryName' failed to satisfy \
-                 constraint: Member must have length less than or equal to 64",
             ),
             (
                 // THE REFUSAL SEAM's rendering: it is handed the violations alone, so
@@ -2391,6 +2510,82 @@ mod tests {
         }
     }
 
+    /// RULE: a member of an input Config validates in its OWN code is named by the name the
+    /// model declares it with, and a member of every other input by the request path the
+    /// boundary reports it at.
+    ///
+    /// The rows differ along which input the request names, which member of it broke a
+    /// requirement, how deep in the request that member sits and which requirement it broke.
+    #[test]
+    fn a_wrapped_member_is_stated_under_its_own_validator() {
+        let rows: [(&str, &'static ::aws_smithy_schema::Schema, Violation, &str); 4] = [
+            (
+                "a wrapped member's pattern, on an input Config validates itself",
+                crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA,
+                Violation {
+                    path: "storedQuery.queryName".to_string(),
+                    kind: ViolationKind::Pattern("^[a-zA-Z0-9-_]+$".to_string()),
+                    value: Some("invalid query name".to_string()),
+                    sensitive: false,
+                },
+                "1 validation error detected: Value 'invalid query name' at 'QueryName' \
+                 failed to satisfy constraint: Member must satisfy regular expression \
+                 pattern: ^[a-zA-Z0-9-_]+$",
+            ),
+            (
+                "a length bound on that wrapped member",
+                crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA,
+                Violation {
+                    path: "storedQuery.queryName".to_string(),
+                    kind: ViolationKind::MaxLength(64),
+                    value: Some("q".to_string()),
+                    sensitive: false,
+                },
+                "1 validation error detected: Value 'q' at 'QueryName' failed to satisfy \
+                 constraint: Member must have length less than or equal to 64",
+            ),
+            (
+                "a nested member of an input the boundary validates",
+                crate::ops::types::PUT_CONFIG_RULE_INPUT_SCHEMA,
+                Violation {
+                    path: "configRule.maximumExecutionFrequency".to_string(),
+                    kind: ViolationKind::EnumValue(vec!["One_Hour".to_string()]),
+                    value: Some("Hourly".to_string()),
+                    sensitive: false,
+                },
+                "1 validation error detected: Value 'Hourly' at \
+                 'configRule.maximumExecutionFrequency' failed to satisfy constraint: \
+                 Member must satisfy enum value set: [One_Hour]",
+            ),
+            (
+                "a member nested two structures deep, on such an input",
+                crate::ops::types::PUT_CONFIG_RULE_INPUT_SCHEMA,
+                Violation {
+                    path: "configRule.source.sourceIdentifier".to_string(),
+                    kind: ViolationKind::MaxLength(256),
+                    value: Some("s".to_string()),
+                    sensitive: false,
+                },
+                "1 validation error detected: Value 's' at \
+                 'configRule.source.sourceIdentifier' failed to satisfy constraint: Member \
+                 must have length less than or equal to 256",
+            ),
+        ];
+
+        for (case, input, found, expected) in rows {
+            let stated = constraint_envelope(
+                std::slice::from_ref(&found),
+                &HashMap::new(),
+                Some(input),
+            )
+            .unwrap_or_else(|| panic!("case {case:?}: expected a reworded refusal"));
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
     /// Several violations are joined in the plural envelope, in the order the walk
     /// found them.
     #[test]
@@ -2409,7 +2604,12 @@ mod tests {
                 sensitive: false,
             },
         ];
-        let stated = without_the_request(&found).expect("two violations word a refusal");
+        let stated = constraint_envelope(
+            &found,
+            &HashMap::new(),
+            Some(crate::ops::types::PUT_STORED_QUERY_INPUT_SCHEMA),
+        )
+        .expect("two violations word a refusal");
         let expected = "2 validation errors detected: Value '' at 'QueryName' failed to \
                         satisfy constraint: Member must have length greater than or equal \
                         to 1; Value 'not-an-acct1' at 'requesterAccountId' failed to \
@@ -2526,11 +2726,11 @@ mod tests {
     fn a_list_elements_constraint_is_stated_at_the_list_member() {
         let account_id_pattern = ViolationKind::Pattern(ACCOUNT_ID_PATTERN.to_string());
         // The set an account id's twelve digits fix: the implied length bounds, then the
-        // pattern the model declares.
+        // pattern the model declares, then the requirement that an element be present.
         let account_id_set = "Member must satisfy constraint: [Member must have length \
                               less than or equal to 12, Member must have length greater \
                               than or equal to 12, Member must satisfy regular expression \
-                              pattern: \\d{12}]";
+                              pattern: \\d{12}, Member must not be null]";
 
         // One malformed id inside the first aggregation source.
         let collection = "accountAggregationSources.1.member.accountIds";

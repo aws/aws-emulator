@@ -23,11 +23,12 @@ use crate::config_setup_and_rule_loop::Emulator;
 /// The set an account id has to satisfy, as a clause states it: the two length bounds the
 /// twelve digits of `AccountId`'s `@pattern` fix, then the expression itself
 /// (`smithy_query(query="shape", shape="AccountId")` gives `^\d{12}$`, which a clause
-/// advertises without the whole-value anchors).
+/// advertises without the whole-value anchors), then the requirement that an element be
+/// present at all, which every element set closes with.
 const ACCOUNT_ID_SET: &str = "Member must satisfy constraint: [Member must have length less \
                               than or equal to 12, Member must have length greater than or \
                               equal to 12, Member must satisfy regular expression pattern: \
-                              \\d{12}]";
+                              \\d{12}, Member must not be null]";
 
 /// Call `operation`, require a 400 `ValidationException`, and return the message.
 async fn refusal(emulator: &Emulator, operation: &str, body: &Value) -> String {
@@ -137,7 +138,7 @@ async fn one_clause_per_offending_list_in_one_request() {
     let rule_name_set = "Member must satisfy constraint: [Member must have length less than \
                          or equal to 128, Member must have length greater than or equal to \
                          1, Member must satisfy regular expression pattern: \
-                         [A-Za-z0-9_-]+]";
+                         [A-Za-z0-9_-]+, Member must not be null]";
     assert!(
         message.contains(&format!(
             "Value '[ , well-formed]' at 'configRuleNames' failed to satisfy constraint: \

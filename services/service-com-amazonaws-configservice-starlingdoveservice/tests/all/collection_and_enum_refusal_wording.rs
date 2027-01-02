@@ -319,7 +319,10 @@ async fn a_rule_name_is_refused_against_the_rule_the_layer_that_judged_it_applie
         &json!({ "ConfigRuleNames": [" "] }),
     )
     .await;
-    let nested = format!("Member must satisfy regular expression pattern: {character_set}]");
+    // The set closes with the requirement that an element be present, as every element set
+    // this service states does.
+    let nested =
+        format!("Member must satisfy regular expression pattern: {character_set}, Member must not be null]");
     assert_eq!(
         (status, code.as_str()),
         (400, "ValidationException"),
