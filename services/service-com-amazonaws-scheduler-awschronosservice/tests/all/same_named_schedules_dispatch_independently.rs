@@ -27,7 +27,8 @@
 //! staggered ones, along the pair of groups sharing the name (the built-in group beside a
 //! created one, and two created groups) and along the name itself (a single character, a
 //! name using every character class the pattern admits, and the published 64-character
-//! maximum).
+//! maximum — the last both with a live sibling, where BOTH holders of the longest name a
+//! group admits fire, and with a sibling that has been disabled).
 //!
 //! Nothing here waits for a fixed span: each wait watches for the CONDITION it expects
 //! until a generous deadline, and the check of an absence keeps looking for as long as a
@@ -133,6 +134,15 @@ const ROWS: &[Row] = &[
         second: "dispatch-tenant-e",
         staggered: false,
         sibling: Sibling::Disabled,
+    },
+    Row {
+        case: "both holders left live at the published 64-character maximum, firing at the \
+               same instant, in two created groups",
+        name: || format!("Fired.A_b-9{}", "n".repeat(NAME_MAX - "Fired.A_b-9".len())),
+        first: "dispatch-tenant-g",
+        second: "dispatch-tenant-h",
+        staggered: false,
+        sibling: Sibling::Live,
     },
     Row {
         case: "the sibling holder deleted, in a created group and the built-in one",
