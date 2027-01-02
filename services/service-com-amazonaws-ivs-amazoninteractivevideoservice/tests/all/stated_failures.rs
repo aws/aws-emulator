@@ -215,13 +215,20 @@ pub(crate) fn offline(arn: &str) -> String {
     format!("Channel: {arn} is not currently online")
 }
 
+/// How this service states an `allowedCountries` entry ISO 3166-1 alpha-2 does not officially
+/// assign, spelled out here rather than imported so this suite pins the TEXT and not just the
+/// emulator agreeing with itself.
+const INVALID_ALLOWED_COUNTRY: &str = "Request member: allowed_countries failed to satisfy the \
+                                      constraints: invalid argument allowed country list member";
+
 /// Rule 1: every modelled failure carries its text under the body key `message`, with
 /// the code and status the model declares, and the text is built from the request.
 ///
 /// The rows span the failures this service can answer: a resource that is not there (on
 /// each operation that addresses one by ARN, and both for an ARN that never existed and
-/// one that was deleted), a channel that is not ingesting, a quota that is full, and a
-/// pair of members that cannot hold together.
+/// one that was deleted), a channel that is not ingesting, a quota that is full, a pair of
+/// members that cannot hold together, and a member whose value is outside the set its
+/// documentation states.
 #[tokio::test]
 async fn a_modelled_failure_states_its_message_under_the_key_a_client_reads() {
     let ivs = Ivs::new();
@@ -236,6 +243,16 @@ async fn a_modelled_failure_states_its_message_under_the_key_a_client_reads() {
     );
     // A well-formed `ChannelArn` this store never minted.
     let ghost = format!("{ARN_PREFIX}channel/0123456789ab");
+    // A playback restriction policy the update row aims at, so its refusal is about the value
+    // the request carried and not about the resource being absent.
+    let policy = member(
+        &ivs.ok(
+            "CreatePlaybackRestrictionPolicy",
+            json!({ "name": "stated" }),
+        )
+        .await["playbackRestrictionPolicy"],
+        "arn",
+    );
 
     let cases: Vec<(&str, &str, Value, u16, &str, String)> = vec![
         (
@@ -330,6 +347,22 @@ async fn a_modelled_failure_states_its_message_under_the_key_a_client_reads() {
              constraints: invalid value for multitrack input configuration enabled and \
              container format"
                 .to_string(),
+        ),
+        (
+            "CreatePlaybackRestrictionPolicy, a country code ISO does not officially assign",
+            "CreatePlaybackRestrictionPolicy",
+            json!({ "name": "geoblocked", "allowedCountries": ["ZZ"] }),
+            400,
+            "ValidationException",
+            INVALID_ALLOWED_COUNTRY.to_string(),
+        ),
+        (
+            "UpdatePlaybackRestrictionPolicy, the same member, one bad code among good ones",
+            "UpdatePlaybackRestrictionPolicy",
+            json!({ "arn": policy, "allowedCountries": ["US", "XX"] }),
+            400,
+            "ValidationException",
+            INVALID_ALLOWED_COUNTRY.to_string(),
         ),
     ];
 

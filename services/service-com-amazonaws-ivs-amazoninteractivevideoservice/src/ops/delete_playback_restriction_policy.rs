@@ -187,14 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A channel that still names this policy would be left pointing at a resource that
         // no longer exists, which is the inconsistent state the modelled `ConflictException`
         // (409) refuses — the same rule the ad-, recording- and failover-slate-configuration
-        // deletes apply. Its sentence names the action, the resource kind this operation's
-        // form spells, and the ARN the request sent — never the channel that holds the
-        // reference.
+        // deletes apply. Its sentence names the action and the ARN the request sent, and for
+        // this operation nothing between them: the service spells no resource kind here, the
+        // way it spells none for the recording-configuration delete. It never names the
+        // channel that holds the reference.
         if store.is_referenced_by_channel(&input.arn) {
             return Err(crate::state::resource_referenced(
                 DeletePlaybackRestrictionPolicyErrorModeled::ConflictException,
                 Self::NAME,
-                Some(crate::state::PLAYBACK_RESTRICTION_POLICY_KIND),
+                None,
                 &input.arn,
             ));
         }

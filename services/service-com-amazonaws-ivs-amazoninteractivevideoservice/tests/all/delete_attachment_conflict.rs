@@ -75,6 +75,18 @@ const AD_CONFIGURATION: Subject = Subject {
     body: ad_configuration_body,
 };
 
+/// `DeletePlaybackRestrictionPolicy`, whose sentence — like the recording configuration's —
+/// names the ARN with no resource kind before it.
+const PLAYBACK_RESTRICTION_POLICY: Subject = Subject {
+    operation: "DeletePlaybackRestrictionPolicy",
+    kind_prefix: "",
+    create_operation: "CreatePlaybackRestrictionPolicy",
+    created_member: "playbackRestrictionPolicy",
+    read_operation: "GetPlaybackRestrictionPolicy",
+    channel_member: "playbackRestrictionPolicyArn",
+    body: playback_restriction_policy_body,
+};
+
 /// `DeleteFailoverSlateConfiguration`, whose sentence spells its own resource kind before
 /// the ARN.
 const FAILOVER_SLATE_CONFIGURATION: Subject = Subject {
@@ -102,6 +114,13 @@ fn ad_configuration_body(suffix: &str) -> Value {
             ),
         }],
     })
+}
+
+/// `CreatePlaybackRestrictionPolicy` requires nothing at all either, so the smallest body is
+/// the name that tells the rows apart — inside the modelled `PlaybackRestrictionPolicyName`
+/// pattern `^[a-zA-Z0-9-_]*$`.
+fn playback_restriction_policy_body(suffix: &str) -> Value {
+    json!({ "name": format!("policy-{suffix}") })
 }
 
 /// `CreateFailoverSlateConfiguration` requires nothing at all, so the smallest body is
@@ -195,6 +214,18 @@ async fn a_delete_blocked_by_a_channel_states_the_attachment_sentence() {
             "failover slate configuration, two channels, one from each route",
             &FAILOVER_SLATE_CONFIGURATION,
             vec![false, true],
+            false,
+        ),
+        (
+            "playback restriction policy, one channel referencing from its create",
+            &PLAYBACK_RESTRICTION_POLICY,
+            vec![false],
+            false,
+        ),
+        (
+            "playback restriction policy, three channels by both routes",
+            &PLAYBACK_RESTRICTION_POLICY,
+            vec![true, false, true],
             false,
         ),
     ];
@@ -339,12 +370,14 @@ async fn each_operation_states_its_own_action_and_resource() {
     let recording = create(&ivs, &RECORDING_CONFIGURATION, "both-recording").await;
     let ad = create(&ivs, &AD_CONFIGURATION, "both-ad").await;
     let slate = create(&ivs, &FAILOVER_SLATE_CONFIGURATION, "both-slate").await;
+    let policy = create(&ivs, &PLAYBACK_RESTRICTION_POLICY, "both-policy").await;
     // One channel holding every reference at once.
     ivs.create_arn(json!({
         "name": "holder",
         "recordingConfigurationArn": recording,
         "adConfigurationArn": ad,
         "failoverSlateConfigurationArn": slate,
+        "playbackRestrictionPolicyArn": policy,
     }))
     .await;
 
@@ -352,6 +385,7 @@ async fn each_operation_states_its_own_action_and_resource() {
         (&RECORDING_CONFIGURATION, &recording),
         (&AD_CONFIGURATION, &ad),
         (&FAILOVER_SLATE_CONFIGURATION, &slate),
+        (&PLAYBACK_RESTRICTION_POLICY, &policy),
     ];
     for (subject, arn) in referenced {
         let case = subject.operation;

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPlaybackRestrictionPolicies
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPlaybackRestrictionPolicies`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPlaybackRestrictionPolicies::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the playback restriction policies this service holds, one page at a time, from
+//! what `CreatePlaybackRestrictionPolicy` persisted.
 //!
 //! ## Shape of an operation
 //!
@@ -89,11 +82,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ivs-amazoninteractivevi
 // here — hence the `ListPlaybackRestrictionPoliciesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ivs#ListPlaybackRestrictionPolicies")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.ivs#ListPlaybackRestrictionPolicies",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum ListPlaybackRestrictionPoliciesErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     PendingVerification(PendingVerification),
     ValidationException(ValidationException),
 }
@@ -149,18 +146,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPlaybackRestrictionPolicies` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPlaybackRestrictionPoliciesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPlaybackRestrictionPolicies"))
+        // Reporting only: this operation "gets summary information about playback
+        // restriction policies", and a policy carries no state for a clock to move, so it
+        // reads the store and writes nothing at all.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::store_unavailable(
+                ListPlaybackRestrictionPoliciesErrorModeled::InternalServerException,
+            )
+        })?;
+
+        // The resume point the caller's token names. A token this service did not issue for
+        // THIS list is a bad request, not an empty page — the rule every list here applies.
+        let after = match input.next_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => Some(
+                crate::state::decode_page_token(
+                    crate::state::PLAYBACK_RESTRICTION_POLICY_PAGE,
+                    token,
+                )
+                .ok_or_else(|| {
+                    crate::state::validation(
+                        ListPlaybackRestrictionPoliciesErrorModeled::ValidationException,
+                        UNISSUED_PAGE_TOKEN.to_string(),
+                    )
+                })?,
+            ),
+            None => None,
+        };
+        // `MaxPlaybackRestrictionPolicyResults` is modelled `range(1..100)`, so the framework
+        // has already refused anything outside it; an absent value means the whole page.
+        let page_size = crate::state::page_size(
+            input.max_results,
+            MAX_PLAYBACK_RESTRICTION_POLICY_RESULTS,
+        );
+
+        let store = state.lock();
+        let (window, next_token) = crate::state::page(
+            crate::state::PLAYBACK_RESTRICTION_POLICY_PAGE,
+            store.playback_restriction_policies.iter(),
+            after.as_deref(),
+            page_size,
+        );
+
+        Ok(ListPlaybackRestrictionPoliciesOutput {
+            playback_restriction_policies: window
+                .into_iter()
+                .map(crate::state::playback_restriction_policy_summary)
+                .collect(),
+            next_token,
+        })
     }
 }
+
+/// The `maxResults` ceiling the model declares for this operation
+/// (`MaxPlaybackRestrictionPolicyResults`, `range(min: 1, max: 100)`), and so also the page
+/// size an absent `maxResults` means.
+const MAX_PLAYBACK_RESTRICTION_POLICY_RESULTS: i32 = 100;
+
+/// What this operation says about a `nextToken` it did not issue: a bad request, which is a
+/// different answer from a page that happens to be empty.
+const UNISSUED_PAGE_TOKEN: &str = "nextToken is not a pagination token this service issued";

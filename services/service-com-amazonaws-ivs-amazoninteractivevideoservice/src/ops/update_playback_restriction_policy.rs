@@ -160,8 +160,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // Every member the request carries has its modelled constraint enforced before
         // `handle` runs: the ARN's pattern, the name's pattern and length, each country
-        // code's two characters and each origin's length.
+        // code's two characters and each origin's length. What the model cannot state is the
+        // country code's VALUE set, so that is checked here — before the policy is looked up,
+        // so a refused request changes nothing.
         let _ = ctx;
+        crate::state::check_allowed_countries(input.allowed_countries.as_deref()).map_err(
+            |message| {
+                crate::state::validation(
+                    UpdatePlaybackRestrictionPolicyErrorModeled::ValidationException,
+                    message,
+                )
+            },
+        )?;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::store_unavailable(
                 UpdatePlaybackRestrictionPolicyErrorModeled::InternalServerException,
