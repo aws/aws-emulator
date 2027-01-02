@@ -9,9 +9,12 @@
 //! ceiling it passed** — so a create that submits one leaves no queue behind and a write that
 //! submits one leaves the policy in force exactly as it was. The counts are the ones AWS
 //! publishes for a queue policy ("The maximum limit is 8,192 bytes, 20 statements, 50
-//! principals, or 10 conditions"), and the principal count is of DISTINCT principals, so
-//! entries naming one principal twice name it once — which is also how the stored document
-//! holds it.
+//! principals, or 10 conditions") and the one it publishes for what a single statement may
+//! allow ("An Amazon SQS policy can have a maximum of seven actions per statement"). The
+//! principal count is of DISTINCT principals, so entries naming one principal twice name it
+//! once — which is also how the stored document holds it — while the ACTION count is of the
+//! entries the statement writes, so a name repeated and a wildcard entry each count as the
+//! entry they are.
 //!
 //! Which error class carries the sentence belongs to the operation, not to the count:
 //! `CreateQueue` models no `OverLimit`, so it answers the parameter-value class, while
@@ -39,6 +42,30 @@ const MAX_STATEMENTS: usize = 20;
 const MAX_PRINCIPALS: usize = 50;
 const MAX_CONDITIONS: usize = 10;
 
+/// The actions ONE statement may allow, from the ceiling published with `AddPermission`: "An
+/// Amazon SQS policy can have a maximum of seven actions per statement."
+const MAX_ACTIONS: usize = 7;
+
+/// The action names a statement of a queue policy may allow, beside the wildcard — enough of
+/// them to write a statement at the ceiling and past it. Source: the operations bound to this
+/// service, which is what "the name of any action" names
+/// (`smithy_query(query="list_operations")`), qualified with the service the policy language
+/// names them under.
+const POLICY_ACTIONS: &[&str] = &[
+    "sqs:SendMessage",
+    "sqs:ReceiveMessage",
+    "sqs:DeleteMessage",
+    "sqs:GetQueueAttributes",
+    "sqs:GetQueueUrl",
+    "sqs:ListQueueTags",
+    "sqs:PurgeQueue",
+    "sqs:ChangeMessageVisibility",
+    "sqs:SetQueueAttributes",
+    "sqs:AddPermission",
+    "sqs:RemovePermission",
+    "sqs:ListDeadLetterSourceQueues",
+];
+
 /// The policy language version a caller writing a document today declares.
 const POLICY_VERSION: &str = "2012-10-17";
 
@@ -53,6 +80,14 @@ fn conditions_message(were_found: usize) -> String {
     format!(
         "{were_found} conditions were found in a statement from the submitted policy, max \
          allowed is {MAX_CONDITIONS}"
+    )
+}
+
+/// The same sentence for the actions one statement allows.
+fn actions_message(were_found: usize) -> String {
+    format!(
+        "{were_found} actions were found in a statement from the submitted policy, max \
+         allowed is {MAX_ACTIONS}"
     )
 }
 
@@ -74,6 +109,28 @@ fn with_principals(arn: &str, principals: Vec<String>) -> String {
         "Action": "sqs:SendMessage",
         "Resource": arn,
     }]))
+}
+
+/// A document whose one statement allows `actions`, written as the element a policy member
+/// states its values in: the value alone for one action, the list for several.
+fn with_actions(arn: &str, actions: &[&str]) -> String {
+    let allowed = match actions {
+        [only] => json!(only),
+        several => json!(several),
+    };
+    document(json!([{
+        "Sid": "ManyActions",
+        "Effect": "Allow",
+        "Principal": {"AWS": format!("arn:aws:iam::{}:root", account())},
+        "Action": allowed,
+        "Resource": arn,
+    }]))
+}
+
+/// `count` action ENTRIES: the published names, written again once they run out, since what
+/// the ceiling counts is the entries a statement writes rather than the names they resolve to.
+fn action_entries(count: usize) -> Vec<&'static str> {
+    POLICY_ACTIONS.iter().copied().cycle().take(count).collect()
 }
 
 /// A document carrying `count` statements, each labelled apart.
@@ -280,6 +337,182 @@ async fn a_write_is_refused_for_a_policy_past_a_published_count() {
             before,
             "case {case}: a refused write must leave the policy as it was"
         );
+    }
+}
+
+/// One row of the action-count table: the entries one statement's action element names, and
+/// the count a refusal reports — `None` where the statement is inside the ceiling and the
+/// document is stored.
+struct ActionRow {
+    case: &'static str,
+    entries: Vec<&'static str>,
+    refused_at: Option<usize>,
+}
+
+/// The ACTIONS one statement allows are counted as the ENTRIES it writes — a repeated name and
+/// a wildcard entry each count as the entry they are — and a statement past that ceiling is
+/// refused under each operation's own class for a published limit: the parameter-value fault
+/// on the create, which leaves no queue behind, and `OverLimit` on the write, which leaves the
+/// policy in force as it was.
+#[tokio::test]
+async fn a_statement_past_the_action_ceiling_is_refused_on_both_calls() {
+    let send = "sqs:SendMessage";
+    let rows: Vec<ActionRow> = vec![
+        ActionRow {
+            case: "one action, written as the value alone",
+            entries: vec![send],
+            refused_at: None,
+        },
+        ActionRow {
+            case: "distinct actions at the ceiling",
+            entries: action_entries(MAX_ACTIONS),
+            refused_at: None,
+        },
+        ActionRow {
+            case: "entries at the ceiling, all of them the same name",
+            entries: (0..MAX_ACTIONS).map(|_| send).collect(),
+            refused_at: None,
+        },
+        ActionRow {
+            case: "one entry past the ceiling",
+            entries: action_entries(MAX_ACTIONS + 1),
+            refused_at: Some(MAX_ACTIONS + 1),
+        },
+        ActionRow {
+            case: "eight entries of which four are repeats",
+            entries: vec![
+                send,
+                "sqs:ReceiveMessage",
+                send,
+                "sqs:DeleteMessage",
+                send,
+                "sqs:GetQueueUrl",
+                send,
+                "sqs:PurgeQueue",
+            ],
+            refused_at: Some(8),
+        },
+        ActionRow {
+            case: "eight wildcard entries, which are not collapsed either",
+            entries: (0..8).map(|_| "sqs:*").collect(),
+            refused_at: Some(8),
+        },
+        ActionRow {
+            case: "well past the ceiling",
+            entries: action_entries(MAX_ACTIONS + 13),
+            refused_at: Some(MAX_ACTIONS + 13),
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        // The CREATE: a statement past the ceiling is the parameter-value fault this
+        // operation documents, and no queue is created for it.
+        let router = emulator();
+        let name = format!("policy-actions-create-{index}");
+        let arn = expected_arn(&name);
+        let document = with_actions(&arn, &row.entries);
+        let (status, parsed) = create(&router, &name, &json!({"Policy": &document})).await;
+        match row.refused_at {
+            None => assert_eq!(
+                status, 200,
+                "case {}: a statement inside the ceiling must be served, got {status} with \
+                 {parsed}",
+                row.case
+            ),
+            Some(were_found) => {
+                assert_eq!(
+                    (status, error_code(&parsed).as_str(), message_of(&parsed)),
+                    (400, "InvalidParameterValue", actions_message(were_found)),
+                    "case {}: expected the count and the ceiling, got {status} with {parsed}",
+                    row.case
+                );
+                let (status, parsed) =
+                    call(&router, "GetQueueUrl", &json!({"QueueName": &name})).await;
+                assert_eq!(
+                    (status, error_code(&parsed).as_str(), message_of(&parsed)),
+                    (
+                        400,
+                        "QueueDoesNotExist",
+                        "The specified queue does not exist.".to_string()
+                    ),
+                    "case {}: a refused create must leave no queue, got {status} with {parsed}",
+                    row.case
+                );
+            }
+        }
+
+        // The WRITE: the same statement against a queue that already holds a policy, which
+        // this operation reports as the limit class it models and leaves in force.
+        let router = emulator();
+        let name = format!("policy-actions-write-{index}");
+        let url = create_ok(&router, &name, &json!({})).await;
+        let arn = expected_arn(&name);
+        let held = with_statements(&arn, 1);
+        let _ = ok(
+            &router,
+            "SetQueueAttributes",
+            json!({"QueueUrl": &url, "Attributes": {"Policy": held}}),
+        )
+        .await;
+        let before = all_attributes(&router, &url).await.get("Policy").cloned();
+        assert!(
+            before.is_some(),
+            "case {}: the queue must hold the policy the setup wrote",
+            row.case
+        );
+
+        let document = with_actions(&arn, &row.entries);
+        let (status, parsed) = call(
+            &router,
+            "SetQueueAttributes",
+            &json!({"QueueUrl": &url, "Attributes": {"Policy": &document}}),
+        )
+        .await;
+        let stored = all_attributes(&router, &url).await.get("Policy").cloned();
+        match row.refused_at {
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {}: a statement inside the ceiling must be stored, got {status} with \
+                     {parsed}",
+                    row.case
+                );
+                // The document the queue reports states the very entries the call wrote: the
+                // count is not collapsed on the way in either.
+                let reported = stored
+                    .as_deref()
+                    .map(|stored| {
+                        serde_json::from_str::<Value>(stored).unwrap_or_else(|error| {
+                            panic!(
+                                "case {}: the stored policy is not a document: {stored} \
+                                 ({error})",
+                                row.case
+                            )
+                        })
+                    })
+                    .unwrap_or(Value::Null);
+                let expected: Value = serde_json::from_str(&document)
+                    .expect("the document the row supplied is a document");
+                assert_eq!(
+                    reported["Statement"][0]["Action"], expected["Statement"][0]["Action"],
+                    "case {}: expected the action element the call wrote, got {reported}",
+                    row.case
+                );
+            }
+            Some(were_found) => {
+                assert_eq!(
+                    (status, error_code(&parsed).as_str(), message_of(&parsed)),
+                    (403, "OverLimit", actions_message(were_found)),
+                    "case {}: expected the count and the ceiling, got {status} with {parsed}",
+                    row.case
+                );
+                assert_eq!(
+                    stored, before,
+                    "case {}: a refused write must leave the policy as it was",
+                    row.case
+                );
+            }
+        }
     }
 }
 

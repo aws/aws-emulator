@@ -1439,16 +1439,23 @@ fn assumed_role_of(arn: &str) -> Option<(&str, &str)> {
 /// left holding a single principal is held as that value alone, which is how a policy member
 /// states one.
 ///
-/// A document that needs no such rewrite is stored exactly as it was supplied, so a client
-/// that wrote a canonical document reads its own bytes back.
+/// The document is then WRITTEN OUT the one way this service writes a policy
+/// ([`super::policy_document::rendered_policy_document`]): a policy is stored as the policy it
+/// states rather than as the bytes that carried it, so the member order and the spacing a read
+/// reports are the service's and not the caller's.
+///
+/// A value that is no policy document at all is stored exactly as it was supplied: there is
+/// nothing to write out, and what such a value IS as a policy is the attribute's own form rules
+/// to judge ([`policy_refusal`]).
 pub fn normalised_policy(document: &str) -> String {
     let Ok(mut parsed) = ::serde_json::from_str::<::serde_json::Value>(document) else {
         return document.to_string();
     };
-    if !normalise_statements(&mut parsed) {
+    if !parsed.is_object() {
         return document.to_string();
     }
-    ::serde_json::to_string(&parsed).unwrap_or_else(|_| document.to_string())
+    let _normalised = normalise_statements(&mut parsed);
+    super::policy_document::rendered_policy_document(&parsed)
 }
 
 /// The spelling `named` is STORED as where a policy names a principal: an account's root

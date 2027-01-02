@@ -269,8 +269,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         )?;
         // The published counts a submitted policy document is held to — its statements, and
-        // the principals and conditions of each statement — are read before anything is
-        // stored, so the policy in force stays the one it was. This operation models
+        // the principals, actions and conditions of each statement — are read before anything
+        // is stored, so the policy in force stays the one it was. This operation models
         // `OverLimit` ("the specified action violates a limit"), which is the class a count
         // past its ceiling is reported under here.
         if let Some(refusal) = input

@@ -31,6 +31,15 @@ pub const POLICY_VERSION_MEMBER: &str = "Version";
 /// The `Id` member of a policy document.
 pub const POLICY_ID_MEMBER: &str = "Id";
 
+/// What a policy document states for its `Id` where the document a caller wrote states none:
+/// nothing — the member is written, empty.
+///
+/// The default-policy id ([`DEFAULT_POLICY_ID_SUFFIX`]) belongs to the document the service
+/// SYNTHESISES for a queue that carries no policy at all; a document the caller wrote is not
+/// that document, so the envelope written around it states an empty id rather than taking the
+/// synthesised one.
+pub const UNSTATED_POLICY_ID: &str = "";
+
 /// The `Statement` member of a policy document: "an array of individual statements".
 pub const POLICY_STATEMENT_MEMBER: &str = "Statement";
 

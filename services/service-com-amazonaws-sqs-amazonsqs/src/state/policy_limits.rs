@@ -6,11 +6,14 @@
 //! A queue policy is bounded as a DOCUMENT as well as by what its statements say: "the
 //! maximum limit is 8,192 bytes, 20 statements, 50 principals, or 10 conditions" (the
 //! `Policy` queue attribute's published quota — the same ceilings a generated grant is held
-//! to, [`super::MAX_POLICY_STATEMENTS`] and [`super::MAX_PRINCIPALS_PER_STATEMENT`]). The
+//! to, [`super::MAX_POLICY_STATEMENTS`] and [`super::MAX_PRINCIPALS_PER_STATEMENT`]), and by
+//! what ONE statement may allow: "An Amazon SQS policy can have a maximum of seven actions per
+//! statement" (`AddPermission`'s own documentation, [`super::MAX_ACTIONS_PER_STATEMENT`]). The
 //! byte ceiling belongs to the attribute's own form rules ([`super::validate_attributes`]);
-//! the three COUNTS are read off the document here, before anything is stored, so a document
+//! the four COUNTS are read off the document here, before anything is stored, so a document
 //! AWS would not take never becomes the policy in force — on the create and on the later
-//! write alike, since both upload the same attribute.
+//! write alike, since both upload the same attribute, and whether the document was written by
+//! hand or assembled from a grant.
 //!
 //! Each count is stated in its own sentence, carrying the count the document holds and the
 //! ceiling it passed, and nothing else: the pair of numbers is the whole of what the caller
@@ -31,7 +34,7 @@ pub const MAX_CONDITIONS_PER_STATEMENT: usize = 10;
 ///
 /// The two kinds answer under different error classes, which is why they are told apart
 /// here rather than in a handler: Amazon SQS refuses a statement naming too many principals
-/// as the ATTRIBUTE VALUE it supplied, and a document past the statement or condition
+/// as the ATTRIBUTE VALUE it supplied, and a document past the statement, action or condition
 /// ceiling as a LIMIT — which each operation reports as the class its own model declares for
 /// one (`CreateQueue` models no `OverLimit`, so it answers the parameter-value class its
 /// documentation carries; `SetQueueAttributes` models `OverLimit` and answers it).
@@ -40,8 +43,8 @@ pub enum PolicyLimitRefusal {
     /// A statement names more principals than one may, refused as the value supplied for
     /// the attribute.
     AttributeValue(InvalidAttributeValue),
-    /// The document holds more statements, or one of its statements more conditions, than
-    /// the published quota allows.
+    /// The document holds more statements, or one of its statements more actions or more
+    /// conditions, than the published quota allows.
     Limit(String),
 }
 
@@ -63,6 +66,15 @@ pub fn policy_statement_condition_limit_message(were_found: usize) -> String {
     format!(
         "{were_found} conditions were found in a statement from the submitted policy, max \
          allowed is {MAX_CONDITIONS_PER_STATEMENT}"
+    )
+}
+
+/// The same sentence for the actions ONE statement allows, against the per-statement ceiling
+/// this service publishes for a policy it holds ([`super::MAX_ACTIONS_PER_STATEMENT`]).
+pub fn policy_statement_action_limit_message(were_found: usize) -> String {
+    format!(
+        "{were_found} actions were found in a statement from the submitted policy, max \
+         allowed is {MAX_ACTIONS_PER_STATEMENT}"
     )
 }
 
@@ -102,6 +114,14 @@ pub fn policy_limit_refusal(document: &str) -> Option<PolicyLimitRefusal> {
             return Some(PolicyLimitRefusal::AttributeValue(InvalidAttributeValue {
                 message: Some(policy_statement_principal_limit_message(principals)),
             }));
+        }
+    }
+    for statement in &statements {
+        let actions = statement_actions(statement);
+        if actions > MAX_ACTIONS_PER_STATEMENT {
+            return Some(PolicyLimitRefusal::Limit(
+                policy_statement_action_limit_message(actions),
+            ));
         }
     }
     for statement in &statements {
@@ -164,6 +184,28 @@ fn element_values(value: &::serde_json::Value) -> Vec<String> {
     }
 }
 
+/// How many actions one statement allows: the ENTRIES its action element names, across
+/// `Action` and `NotAction`.
+///
+/// The count is of entries and not of distinct actions: a name written twice, and a wildcard
+/// entry standing for several actions, each count once as the entry they are, so a statement
+/// is held to the ceiling by what it WRITES rather than by what its entries resolve to. A
+/// statement naming no action at all allows none.
+fn statement_actions(statement: &::serde_json::Value) -> usize {
+    ["Action", "NotAction"]
+        .into_iter()
+        .filter_map(|element| statement.get(element))
+        .map(|element| match element {
+            ::serde_json::Value::Array(entries) => entries.len(),
+            // An element stating nothing names no action.
+            ::serde_json::Value::Null => 0,
+            // An element written as one value names that one action, which is how a policy
+            // member states a single value.
+            _ => 1,
+        })
+        .sum()
+}
+
 /// How many conditions one statement carries: one per (operator, condition key) pair of its
 /// `Condition` block (see [`MAX_CONDITIONS_PER_STATEMENT`]). A statement stating no
 /// `Condition`, or one whose block is not the map the grammar gives it, carries none.
@@ -202,6 +244,20 @@ mod tests {
         ::serde_json::json!({"Statement": statements}).to_string()
     }
 
+    /// A document holding ONE statement whose `Action` element lists `actions` entries, all
+    /// of them the same action name.
+    fn with_actions(actions: usize) -> String {
+        let entries: Vec<::serde_json::Value> =
+            (0..actions).map(|_| "sqs:SendMessage".into()).collect();
+        ::serde_json::json!({"Statement": [{
+            "Sid": "s",
+            "Effect": "Allow",
+            "Principal": {"AWS": "*"},
+            "Action": entries,
+        }]})
+        .to_string()
+    }
+
     /// RULE: a document is refused for the first published count it passes, and accepted at
     /// the ceiling itself.
     #[test]
@@ -210,6 +266,17 @@ mod tests {
         let rows: Vec<(&str, String, Option<String>)> = vec![
             ("no statement at all", "{}".to_string(), None),
             ("a statement count at the ceiling", with_statements(20), None),
+            ("an action count at the ceiling", with_actions(7), None),
+            (
+                "one action past the ceiling",
+                with_actions(8),
+                Some(policy_statement_action_limit_message(8)),
+            ),
+            (
+                "far past the action ceiling",
+                with_actions(30),
+                Some(policy_statement_action_limit_message(30)),
+            ),
             (
                 "one statement past the ceiling",
                 with_statements(21),
@@ -266,6 +333,68 @@ mod tests {
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected} distinct principals, got {actual}"
+            );
+        }
+    }
+
+    /// RULE: a statement's actions are counted as the ENTRIES its action element names, so a
+    /// repeated name and a wildcard entry each count as the entry they are.
+    #[test]
+    fn a_statements_actions_are_counted_as_the_entries_it_names() {
+        let send = "sqs:SendMessage";
+        // (case, the action element, how many actions it names)
+        let rows: Vec<(&str, ::serde_json::Value, usize)> = vec![
+            ("no action element at all", ::serde_json::Value::Null, 0),
+            ("one action written as the value alone", ::serde_json::json!(send), 1),
+            (
+                "seven distinct actions, which is the ceiling",
+                ::serde_json::json!([
+                    "sqs:SendMessage",
+                    "sqs:ReceiveMessage",
+                    "sqs:DeleteMessage",
+                    "sqs:GetQueueAttributes",
+                    "sqs:GetQueueUrl",
+                    "sqs:ListQueueTags",
+                    "sqs:PurgeQueue",
+                ]),
+                7,
+            ),
+            (
+                "one name repeated, which is not collapsed",
+                ::serde_json::json!([send, send, send]),
+                3,
+            ),
+            (
+                "wildcard entries, each counted as the entry it is",
+                ::serde_json::json!(["sqs:*", "sqs:*", send]),
+                3,
+            ),
+            (
+                "an entry list past the ceiling",
+                ::serde_json::Value::Array((0..8).map(|_| send.into()).collect()),
+                8,
+            ),
+        ];
+        for (case, element, expected) in rows {
+            let statement = match element {
+                ::serde_json::Value::Null => ::serde_json::json!({"Effect": "Allow"}),
+                element => ::serde_json::json!({"Effect": "Allow", "Action": element}),
+            };
+            let actual = statement_actions(&statement);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected} actions, got {actual}"
+            );
+            // The same entries under `NotAction` are the same count: the element states which
+            // actions the statement is about either way.
+            let negated = ::serde_json::json!({
+                "Effect": "Allow",
+                "NotAction": statement.get("Action").cloned().unwrap_or(::serde_json::Value::Null),
+            });
+            let actual = statement_actions(&negated);
+            assert_eq!(
+                actual, expected,
+                "case {case:?} under NotAction: expected {expected} actions, got {actual}"
             );
         }
     }

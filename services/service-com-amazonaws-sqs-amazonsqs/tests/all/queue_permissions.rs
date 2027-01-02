@@ -40,8 +40,8 @@ use super::support::{
 /// one a caller writing a policy today would use.
 const EXPECTED_POLICY_VERSION: &str = "2008-10-17";
 
-/// The policy language version the rows that UPLOAD a document write, which the queue
-/// keeps as written: a policy a caller supplies is stored with its own version.
+/// The policy language version the rows that UPLOAD a document write, which a read of the
+/// uploaded document reports: a policy a caller supplies is stored with its own version.
 const UPLOADED_POLICY_VERSION: &str = "2012-10-17";
 
 /// What the `Id` of a generated queue policy is: the queue's ARN followed by this.
@@ -373,6 +373,11 @@ async fn revoking_a_label_removes_only_that_statement() {
 
 /// A grant adds a statement to a policy a caller uploaded, and the labels it adds can be
 /// revoked out of it again while the uploaded statement stays.
+///
+/// The ENVELOPE around those statements is the service's own once it assembles the document:
+/// a grant re-states the policy language version it synthesises a queue policy in, and states
+/// no id for a document it did not synthesise — an id a caller uploaded is reported while the
+/// document is the caller's, and is not carried into the one the service writes.
 #[tokio::test]
 async fn a_grant_adds_to_an_uploaded_policy_rather_than_replacing_it() {
     let router = emulator();
@@ -396,6 +401,15 @@ async fn a_grant_adds_to_an_uploaded_policy_rather_than_replacing_it() {
         json!({"QueueUrl": url, "Attributes": {"Policy": uploaded.to_string()}}),
     )
     .await;
+    // While the document is the one the caller wrote, it is reported as the caller wrote it.
+    let policy = policy_of(&router, &url)
+        .await
+        .expect("case the uploaded policy: the queue reports no Policy");
+    assert_eq!(
+        policy.get("Id").and_then(Value::as_str),
+        Some(format!("{arn}/uploaded").as_str()),
+        "case the uploaded policy: expected the uploaded id to be reported, got {policy}"
+    );
 
     let (status, parsed) = grant(
         &router,
@@ -418,9 +432,13 @@ async fn a_grant_adds_to_an_uploaded_policy_rather_than_replacing_it() {
         "case granting onto an uploaded policy: expected both statements, got {policy}"
     );
     assert_eq!(
-        policy.get("Id").and_then(Value::as_str),
-        Some(format!("{arn}/uploaded").as_str()),
-        "case granting onto an uploaded policy: expected the uploaded id to stay, got {policy}"
+        (
+            policy.get("Version").and_then(Value::as_str),
+            policy.get("Id").and_then(Value::as_str)
+        ),
+        (Some(EXPECTED_POLICY_VERSION), Some("")),
+        "case granting onto an uploaded policy: expected the envelope the service assembles, \
+         got {policy}"
     );
 
     let _ = ok(

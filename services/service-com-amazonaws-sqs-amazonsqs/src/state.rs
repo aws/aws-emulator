@@ -137,7 +137,9 @@
 //! carrying and [`Queue::revoke_permission`] takes the statement a label identifies
 //! back out of it. Every grant is therefore reported by `GetQueueAttributes` and
 //! replaced by an uploaded `SetQueueAttributes` policy, because there is only ever one
-//! policy.
+//! policy. The document either of them assembles carries the ENVELOPE this service writes
+//! around the statements it holds, in the one rendering a queue policy is written out in
+//! ([`policy_document`]).
 //!
 //! # The backlog a client watches
 //!
@@ -194,8 +196,12 @@ pub mod message_availability;
 /// The bounds a queue policy is held to, and the wording of every refusal a grant or a
 /// revoke answers with.
 mod permissions;
-/// The published counts a submitted `Policy` document is held to — statements, principals
-/// and conditions — and the wording of the refusal each one answers with.
+/// How a queue's access policy is written out: the one rendering of a policy document this
+/// service stores, and therefore the one every read of the attribute reports.
+pub mod policy_document;
+/// The published counts a submitted `Policy` document is held to — statements, and the
+/// principals, actions and conditions of each statement — and the wording of the refusal each
+/// one answers with.
 pub mod policy_limits;
 /// The url this service reports for a queue, and what a value supplied where a `QueueUrl`
 /// is expected addresses.
@@ -228,6 +234,7 @@ pub use refusals::*;
 pub use message_arrivals::*;
 pub use message_attributes::*;
 pub use permissions::*;
+pub use policy_document::*;
 pub use policy_limits::*;
 pub use queue_addressing::*;
 pub use queue_depth_metrics::*;
@@ -2679,30 +2686,46 @@ impl Queue {
     // The queue's access policy
     // -----------------------------------------------------------------------
 
-    /// The access policy document this queue carries, as the JSON object a policy is,
-    /// with the members a generated one declares filled in where the stored value has
-    /// none.
+    /// The access policy document this queue carries, as the JSON object a policy is, with the
+    /// envelope this service writes around the statements it holds.
     ///
-    /// A queue that carries no `Policy` attribute, or one whose value is not a JSON
-    /// object, grants nothing: the document a grant is added to is then the generated
-    /// one, whose `Id` is this queue's ARN and the suffix a generated queue policy
-    /// carries.
+    /// A queue that carries no `Policy` attribute, or one whose value is not a JSON object,
+    /// grants nothing: the document a grant is added to is then the one this service
+    /// SYNTHESISES for it, whose `Id` is this queue's ARN and the suffix a generated queue
+    /// policy carries.
+    ///
+    /// Otherwise the STATEMENTS are the document's own and the ENVELOPE is this service's: the
+    /// policy language version it synthesises a queue policy in ([`POLICY_VERSION`]), and its
+    /// own id for the document it synthesises — the queue's default policy, which is the
+    /// document whose id that already is — and no id at all for a document it did not
+    /// synthesise ([`UNSTATED_POLICY_ID`]). What a caller uploaded states for either member is
+    /// the uploaded document's, and a read of the attribute reports it; it is not what the
+    /// service re-states for a document IT assembles.
     fn policy_document(&self) -> ::serde_json::Map<String, ::serde_json::Value> {
+        let default_policy_id = format!("{}{DEFAULT_POLICY_ID_SUFFIX}", self.arn);
         let stored = self
             .attributes
             .get(POLICY)
             .and_then(|policy| ::serde_json::from_str::<::serde_json::Value>(policy).ok());
-        let mut document = match stored {
-            Some(::serde_json::Value::Object(members)) => members,
-            _ => ::serde_json::Map::new(),
+        let Some(::serde_json::Value::Object(mut members)) = stored else {
+            let mut synthesised = ::serde_json::Map::new();
+            synthesised.insert(POLICY_VERSION_MEMBER.to_string(), POLICY_VERSION.into());
+            synthesised.insert(POLICY_ID_MEMBER.to_string(), default_policy_id.into());
+            return synthesised;
         };
-        document
-            .entry(POLICY_VERSION_MEMBER)
-            .or_insert_with(|| POLICY_VERSION.into());
-        document
-            .entry(POLICY_ID_MEMBER)
-            .or_insert_with(|| format!("{}{DEFAULT_POLICY_ID_SUFFIX}", self.arn).into());
-        document
+        let synthesised = members
+            .get(POLICY_ID_MEMBER)
+            .and_then(::serde_json::Value::as_str)
+            == Some(default_policy_id.as_str());
+        members.insert(POLICY_VERSION_MEMBER.to_string(), POLICY_VERSION.into());
+        members.insert(
+            POLICY_ID_MEMBER.to_string(),
+            match synthesised {
+                true => default_policy_id.into(),
+                false => UNSTATED_POLICY_ID.into(),
+            },
+        );
+        members
     }
 
     /// The statements this queue's policy carries, in policy order.
@@ -2795,13 +2818,17 @@ impl Queue {
     /// This queue's policy document carrying `statements`, as the string the `Policy`
     /// attribute holds — or no document at all when nothing is left to grant, which is
     /// what makes a queue whose last permission was revoked carry no policy again.
+    ///
+    /// Written out the way every policy this service stores is
+    /// ([`policy_document::rendered_policy_document`]), so a document a grant changed reads
+    /// back in the same rendering as one a caller uploaded.
     fn policy_with_statements(&self, statements: Vec<::serde_json::Value>) -> String {
         let mut document = self.policy_document();
         document.insert(
             POLICY_STATEMENT_MEMBER.to_string(),
             ::serde_json::Value::Array(statements),
         );
-        ::serde_json::Value::Object(document).to_string()
+        policy_document::rendered_policy_document(&::serde_json::Value::Object(document))
     }
 
     /// Record `policy` as this queue's access policy as of `now`; `None` leaves the

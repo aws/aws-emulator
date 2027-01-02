@@ -8,8 +8,9 @@
 //! the default queue policy the service SYNTHESISES, whose fixed parts are its own — the
 //! policy language version `2008-10-17` and the `<queue arn>/SQSDefaultPolicy` id — while
 //! its variable parts come from the request and the queue's identity; a policy a caller
-//! UPLOADED is kept as written, version included.** `AddPermission` "generates a policy for
-//! you", so the generated document's fixed text is the service's and not the caller's: a
+//! UPLOADED is reported as written, and the document a grant onto it assembles carries the
+//! service's own envelope rather than the uploaded one.** `AddPermission` "generates a policy
+//! for you", so the generated document's fixed text is the service's and not the caller's: a
 //! client that round-trips the document, compares it against the one AWS emits or feeds it
 //! to a strict policy parser depends on those fixed parts being what the service really
 //! writes.
@@ -192,10 +193,12 @@ async fn the_generated_queue_policy_declares_the_default_policy_language_version
     }
 }
 
-/// The rule is about the SYNTHESISED document: a policy a caller uploaded keeps the version
-/// it was written with, and a grant onto it adds a statement without rewriting it.
+/// The rule is about the SYNTHESISED document: a policy a caller uploaded is reported as it
+/// was written, and a grant onto it adds a statement while the envelope becomes the one the
+/// service assembles — its own policy language version, and no id for a document it did not
+/// synthesise.
 #[tokio::test]
-async fn an_uploaded_policy_keeps_the_version_it_was_written_with() {
+async fn an_uploaded_policy_is_reported_as_written_and_a_grant_writes_the_services_envelope() {
     let router = emulator();
     let name = "uploaded-version";
     let url = create_ok(&router, name, &json!({})).await;
@@ -219,20 +222,33 @@ async fn an_uploaded_policy_keeps_the_version_it_was_written_with() {
     )
     .await;
 
+    let policy = policy_of(&router, &url)
+        .await
+        .expect("case an uploaded policy: the queue reports no Policy");
+    assert_eq!(
+        (
+            policy.get("Version").and_then(Value::as_str),
+            policy.get("Id").and_then(Value::as_str)
+        ),
+        (
+            Some(UPLOADED_POLICY_VERSION),
+            Some(format!("{arn}/uploaded").as_str())
+        ),
+        "case an uploaded policy: expected the document as it was written, got {policy}"
+    );
+
     grant(&router, &url, "granted", &[SECOND_ACCOUNT], &["ReceiveMessage"]).await;
 
     let policy = policy_of(&router, &url)
         .await
         .expect("case a grant onto an uploaded policy: the queue reports no Policy");
     assert_eq!(
-        policy.get("Version").and_then(Value::as_str),
-        Some(UPLOADED_POLICY_VERSION),
-        "case a grant onto an uploaded policy: expected the uploaded version to stay, got \
-         {policy}"
-    );
-    assert_eq!(
-        policy.get("Id").and_then(Value::as_str),
-        Some(format!("{arn}/uploaded").as_str()),
-        "case a grant onto an uploaded policy: expected the uploaded id to stay, got {policy}"
+        (
+            policy.get("Version").and_then(Value::as_str),
+            policy.get("Id").and_then(Value::as_str)
+        ),
+        (Some(GENERATED_POLICY_VERSION), Some("")),
+        "case a grant onto an uploaded policy: expected the envelope the service assembles, \
+         got {policy}"
     );
 }

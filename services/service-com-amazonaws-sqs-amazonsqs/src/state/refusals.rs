@@ -700,7 +700,8 @@ fn attribute_refusal(
 ///   not a document.
 /// * A `Policy` is stored in its normalised form
 ///   ([`authorization::normalised_policy`]), so every later read reports the principals
-///   in the spelling AWS canonicalises them to.
+///   in the spelling AWS canonicalises them to, and the document in the one rendering
+///   this service writes a policy out in ([`policy_document`]).
 /// * A redrive policy attribute is stored in its canonical rendering
 ///   ([`canonical_redrive_document`]), so every later read reports one document whatever
 ///   spacing, member order or quoting the caller wrote it with.
