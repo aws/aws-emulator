@@ -27,8 +27,8 @@ use serde_json::{json, Value};
 
 use crate::canary_lifecycle::{Answer, Synthetics};
 use crate::group_membership::{
-    associate, canary, canary_arn, create_group, error_of, list_resources, ok, resources_of,
-    CANARY_NOT_FOUND, MAX_GROUPS_PER_CANARY,
+    associate, canary, canary_arn, canary_not_found_message, create_group, error_of,
+    list_resources, ok, resources_of, MAX_GROUPS_PER_CANARY,
 };
 
 /// Comfortably longer than the provisioning span the emulator owes a freshly created
@@ -311,9 +311,10 @@ async fn list_associated_groups_pages_over_the_whole_membership_set() {
     }
 }
 
-/// A canary this store does not hold is reported as the modelled 404, with the service's
-/// fixed, identifier-free sentence — over a table of legal `CanaryArn`s that name another
-/// canary, another Region or another account.
+/// A canary this store does not hold is reported as the modelled 404, with the sentence the
+/// recorded service words an ARN-addressed miss in: the fixed text plus the `ResourceArn`
+/// the request supplied — over a table of legal `CanaryArn`s that name another canary,
+/// another Region or another account.
 #[tokio::test]
 async fn list_associated_groups_reports_a_missing_canary_as_not_found() {
     let region = "us-east-1";
@@ -347,16 +348,23 @@ async fn list_associated_groups_reports_a_missing_canary_as_not_found() {
         let message = error_of(&case, &answer, 404, "ResourceNotFoundException")
             .unwrap_or_else(|| panic!("case {case}: expected a Message, got {:?}", answer.body));
         assert_eq!(
-            message, CANARY_NOT_FOUND,
-            "case {case}: expected the fixed missing-canary sentence, got {message:?}"
+            message,
+            canary_not_found_message(resource_arn),
+            "case {case}: expected the missing-canary sentence naming the ARN as supplied, got \
+             {message:?}"
         );
-        sentences.insert(message);
+        // The ARN is the only part of the message that varies: it is the sentence's suffix,
+        // and what precedes it is one sentence for every row.
+        let sentence = message.strip_suffix(resource_arn.as_str()).unwrap_or_else(|| {
+            panic!("case {case}: expected the message to end with the requested ARN, got {message:?}")
+        });
+        sentences.insert(sentence.to_string());
     }
     assert_eq!(
         sentences.len(),
         1,
-        "case request-independence: expected one fixed message across every ARN, got \
-         {sentences:?}"
+        "case request-independence: expected one sentence around the echoed ARN across every \
+         ARN, got {sentences:?}"
     );
 
     // The canary that DOES exist still reports its one membership: nothing above changed

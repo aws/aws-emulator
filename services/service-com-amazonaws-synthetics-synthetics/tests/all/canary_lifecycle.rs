@@ -2059,26 +2059,14 @@ async fn an_update_the_model_forbids_is_refused_and_writes_nothing() {
             "ValidationException",
         ),
         (
-            "a visual reference",
-            json!({ "VisualReference": { "BaseCanaryRunId": "lastrun" } }),
+            "the canary's own Region as a replica location",
+            json!({ "AddReplicaLocations": [{ "Location": "us-west-1" }] }),
             400,
             "ValidationException",
         ),
         (
-            "a list of visual references",
-            json!({ "VisualReferences": [{ "BaseCanaryRunId": "lastrun" }] }),
-            400,
-            "ValidationException",
-        ),
-        (
-            "replica locations to add",
-            json!({ "AddReplicaLocations": [{ "Location": "us-east-1" }] }),
-            400,
-            "ValidationException",
-        ),
-        (
-            "replica locations to remove",
-            json!({ "RemoveReplicaLocations": ["us-east-1"] }),
+            "the canary's own Region removed as a replica location",
+            json!({ "RemoveReplicaLocations": ["us-west-1"] }),
             400,
             "ValidationException",
         ),
@@ -2362,6 +2350,368 @@ async fn reported_canary_instants_carry_at_most_millisecond_resolution() {
             );
         }
     }
+}
+
+/// RULE: a member the model declares as accepted input is RECORDED on the canary and reported
+/// back by the readers of that record — the visual-reference baselines among them. Neither
+/// `VisualReference` nor `VisualReferences` is a capability a request is refused for: they
+/// name which run's screenshots a later run's are compared against, which the service stores
+/// and reports (`Canary$VisualReference`, `Canary$VisualReferences`).
+///
+/// The rows differ along what the rule generalises over: the member (the single baseline and
+/// the per-browser list), how many baselines the list carries (one, and the modelled maximum
+/// of two), whether the request names base screenshots, and how many coordinates a screenshot
+/// ignores — with `BaseCanaryRunId` taking each of the two values
+/// `VisualReferenceInput$BaseCanaryRunId` documents beside a run id.
+#[tokio::test]
+async fn a_visual_reference_is_recorded_on_the_canary_and_reported_back() {
+    let aws = Synthetics::new("ca-central-1");
+
+    // Each row: the update body, the reported path it lands at, and what that path reports.
+    // `BrowserType` is one of `BrowserType`'s two modelled members (CHROME | FIREFOX).
+    let rows: Vec<(&str, Value, &str, Value)> = vec![
+        (
+            "baseline-from-the-next-run",
+            json!({ "VisualReference": { "BaseCanaryRunId": "nextrun" } }),
+            "Canary.VisualReference",
+            json!({ "BaseCanaryRunId": "nextrun" }),
+        ),
+        (
+            "baseline-with-screenshots",
+            json!({
+                "VisualReference": {
+                    "BaseCanaryRunId": "lastrun",
+                    "BrowserType": "CHROME",
+                    "BaseScreenshots": [
+                        { "ScreenshotName": "home", "IgnoreCoordinates": ["0,0,10,10"] },
+                        { "ScreenshotName": "cart" },
+                    ],
+                },
+            }),
+            "Canary.VisualReference",
+            json!({
+                "BaseCanaryRunId": "lastrun",
+                "BrowserType": "CHROME",
+                "BaseScreenshots": [
+                    { "ScreenshotName": "home", "IgnoreCoordinates": ["0,0,10,10"] },
+                    { "ScreenshotName": "cart", "IgnoreCoordinates": [] },
+                ],
+            }),
+        ),
+        (
+            "one-baseline-in-the-list",
+            json!({
+                "VisualReferences": [
+                    { "BaseCanaryRunId": "nextrun", "BrowserType": "FIREFOX" },
+                ],
+            }),
+            "Canary.VisualReferences",
+            json!([{ "BaseCanaryRunId": "nextrun", "BrowserType": "FIREFOX" }]),
+        ),
+        (
+            "one-baseline-per-browser",
+            json!({
+                "VisualReferences": [
+                    {
+                        "BaseCanaryRunId": "lastrun",
+                        "BrowserType": "CHROME",
+                        "BaseScreenshots": [
+                            {
+                                "ScreenshotName": "home",
+                                "IgnoreCoordinates": ["0,0,10,10", "1.5,2,3,4.25"],
+                            },
+                        ],
+                    },
+                    { "BaseCanaryRunId": "nextrun", "BrowserType": "FIREFOX" },
+                ],
+            }),
+            "Canary.VisualReferences",
+            json!([
+                {
+                    "BaseCanaryRunId": "lastrun",
+                    "BrowserType": "CHROME",
+                    "BaseScreenshots": [
+                        {
+                            "ScreenshotName": "home",
+                            "IgnoreCoordinates": ["0,0,10,10", "1.5,2,3,4.25"],
+                        },
+                    ],
+                },
+                { "BaseCanaryRunId": "nextrun", "BrowserType": "FIREFOX" },
+            ]),
+        ),
+    ];
+
+    for (case, body, path, expected) in rows {
+        // A canary of its own per row, so what each row reads back is what its own update
+        // wrote and no other.
+        let name = format!("visual-{case}");
+        ready_canary(&aws, case, &name).await;
+
+        let updated = aws.update(&name, body).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case}: expected the baseline to be accepted, got {} ({:?})",
+            updated.status, updated.body
+        );
+
+        let read = aws.get(&name).await;
+        assert_eq!(
+            read.at(path),
+            &expected,
+            "case {case}: expected {path} to report {expected:?}, got {:?}",
+            read.at(path)
+        );
+
+        // A dry run of the same canary exercises the baseline the REQUEST carries in place of
+        // the canary's own, and reports it on the configuration the dry run ran with. The wait
+        // is for the canary to be out of the update above, which a dry run of a canary with an
+        // operation in flight is refused for.
+        poll_until(
+            &format!("{case}/settled"),
+            || aws.get(&name),
+            |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+        )
+        .await;
+        let dry_run = aws
+            .call(
+                "POST",
+                &format!("/canary/{name}/dry-run/start"),
+                Some(json!({ "VisualReference": { "BaseCanaryRunId": "nextrun" } })),
+            )
+            .await;
+        assert_eq!(
+            dry_run.status, 200,
+            "case {case}/dry-run: expected the baseline to be accepted, got {} ({:?})",
+            dry_run.status, dry_run.body
+        );
+        let dry_run_id = dry_run.string_at("DryRunConfig.DryRunId");
+        let reported = aws
+            .call("GET", &format!("/canary/{name}?dryRunId={dry_run_id}"), None)
+            .await;
+        assert_eq!(
+            reported.at("Canary.VisualReference"),
+            &json!({ "BaseCanaryRunId": "nextrun" }),
+            "case {case}/dry-run: expected the dry run's own baseline, got {:?}",
+            reported.at("Canary.VisualReference")
+        );
+    }
+}
+
+/// RULE (the same one, over the other pair of members): the Regions a canary is replicated to
+/// are recorded on the canary and reported back under `Canary$MultiLocationConfig` —
+/// `AddReplicaLocations` adds them, `RemoveReplicaLocations` takes them away, and the
+/// documented bounds are the service's own ("you cannot remove the primary location").
+///
+/// The rows are a SEQUENCE of calls on one canary, each differing along what the rule
+/// generalises over: how many locations a call names, whether the call adds, removes or does
+/// both, whether a location is already held, and whether it carries a VPC configuration. What
+/// each row asserts is the whole replica set the canary holds afterwards.
+#[tokio::test]
+async fn replica_locations_are_recorded_on_the_canary_and_reported_back() {
+    let region = "us-east-2";
+    let aws = Synthetics::new(region);
+    let name = "replicated-canary";
+    ready_canary(&aws, "replica-setup", name).await;
+
+    // (case, update body, the locations the canary holds afterwards)
+    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+        (
+            "one-location",
+            json!({ "AddReplicaLocations": [{ "Location": "eu-west-1" }] }),
+            vec!["eu-west-1"],
+        ),
+        (
+            "two-more-one-of-them-in-a-vpc",
+            json!({
+                "AddReplicaLocations": [
+                    { "Location": "ap-south-1" },
+                    {
+                        "Location": "eu-central-1",
+                        "VpcConfig": {
+                            "SubnetIds": ["subnet-0a1b2c3d"],
+                            "SecurityGroupIds": ["sg-0a1b2c3d"],
+                        },
+                    },
+                ],
+            }),
+            vec!["ap-south-1", "eu-central-1", "eu-west-1"],
+        ),
+        (
+            "a-location-already-held",
+            json!({ "AddReplicaLocations": [{ "Location": "eu-west-1" }] }),
+            vec!["ap-south-1", "eu-central-1", "eu-west-1"],
+        ),
+        (
+            "one-removed",
+            json!({ "RemoveReplicaLocations": ["ap-south-1"] }),
+            vec!["eu-central-1", "eu-west-1"],
+        ),
+        (
+            "one-removed-and-another-added",
+            json!({
+                "RemoveReplicaLocations": ["eu-central-1"],
+                "AddReplicaLocations": [{ "Location": "sa-east-1" }],
+            }),
+            vec!["eu-west-1", "sa-east-1"],
+        ),
+        (
+            "a-location-the-canary-does-not-hold-removed",
+            json!({ "RemoveReplicaLocations": ["ap-northeast-1"] }),
+            vec!["eu-west-1", "sa-east-1"],
+        ),
+        (
+            "all-removed",
+            json!({ "RemoveReplicaLocations": ["eu-west-1", "sa-east-1"] }),
+            vec![],
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        // The previous row's update is a lifecycle of its own: wait for the canary to be out
+        // of it before the next call, which a canary with an operation in flight refuses.
+        poll_until(
+            &format!("{case}/settled"),
+            || aws.get(name),
+            |answer| answer.at("Canary.Status.State").as_str() == Some("READY"),
+        )
+        .await;
+
+        let updated = aws.update(name, body).await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case}: expected the replica locations to be accepted, got {} ({:?})",
+            updated.status, updated.body
+        );
+
+        // Replication is reported as still in progress until the clock owes the move to
+        // in-sync, and the canary is `UPDATING` until the clock owes the end of the update, so
+        // the read waits for both CONDITIONS rather than for a span.
+        let read = poll_until(
+            &format!("{case}/in-sync"),
+            || aws.get(name),
+            |answer| {
+                answer.at("Canary.Status.State").as_str() == Some("READY")
+                    && answer
+                        .at("Canary.MultiLocationConfig.ReplicationState")
+                        .as_str()
+                        != Some("InProgress")
+            },
+        )
+        .await;
+        let config = read.at("Canary.MultiLocationConfig").clone();
+        if expected.is_empty() {
+            // A canary with no replicas is not part of a multi-location configuration, so
+            // the structure is absent rather than empty.
+            assert!(
+                config.is_null(),
+                "case {case}: expected no MultiLocationConfig for a canary with no replicas, \
+                 got {config:?}"
+            );
+            continue;
+        }
+        let replicas = config["Replicas"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: expected a Replicas array, got {config:?}"))
+            .clone();
+        let locations: Vec<String> = replicas
+            .iter()
+            .map(|replica| replica["Location"].as_str().unwrap_or_default().to_string())
+            .collect();
+        let mut sorted = locations.clone();
+        sorted.sort();
+        assert_eq!(
+            sorted,
+            expected
+                .iter()
+                .map(|location| (*location).to_string())
+                .collect::<Vec<_>>(),
+            "case {case}: expected the canary to hold {expected:?}, got {locations:?}"
+        );
+        assert_eq!(
+            config["LocationType"].as_str(),
+            Some("Primary"),
+            "case {case}: expected the canary this Region holds to be the primary, got {:?}",
+            config["LocationType"]
+        );
+        assert_eq!(
+            config["PrimaryLocation"].as_str(),
+            Some(region),
+            "case {case}: expected the primary location to be the canary's own Region, got {:?}",
+            config["PrimaryLocation"]
+        );
+        assert_eq!(
+            config["ReplicationState"].as_str(),
+            Some("InSync"),
+            "case {case}: expected every replica to be in sync, got {:?}",
+            config["ReplicationState"]
+        );
+        for replica in &replicas {
+            assert_eq!(
+                replica["ReplicationStatus"]["State"].as_str(),
+                Some("InSync"),
+                "case {case}: expected replica {:?} to be in sync, got {:?}",
+                replica["Location"],
+                replica["ReplicationStatus"]
+            );
+            assert_eq!(
+                replica["CanaryState"].as_str(),
+                Some("READY"),
+                "case {case}: expected replica {:?} to run the canary this Region holds, got {:?}",
+                replica["Location"],
+                replica["CanaryState"]
+            );
+        }
+        // The VPC configuration a replica was added with is the replica's own.
+        if case == "two-more-one-of-them-in-a-vpc" {
+            let vpc = replicas
+                .iter()
+                .find(|replica| replica["Location"].as_str() == Some("eu-central-1"))
+                .map(|replica| replica["VpcConfig"].clone())
+                .unwrap_or_default();
+            assert_eq!(
+                vpc["SubnetIds"],
+                json!(["subnet-0a1b2c3d"]),
+                "case {case}: expected the replica's own subnets, got {vpc:?}"
+            );
+            assert_eq!(
+                vpc["SecurityGroupIds"],
+                json!(["sg-0a1b2c3d"]),
+                "case {case}: expected the replica's own security groups, got {vpc:?}"
+            );
+        }
+    }
+
+    // A canary CREATED with replica locations holds them from the start: the same record,
+    // written by the other operation that takes the member.
+    let at_create = aws
+        .create({
+            let mut body = create_body("replicated-at-create");
+            body["AddReplicaLocations"] = json!([{ "Location": "eu-west-1" }]);
+            body
+        })
+        .await;
+    assert_eq!(
+        at_create.status, 200,
+        "case create-with-replicas: expected 200, got {} ({:?})",
+        at_create.status, at_create.body
+    );
+    assert_eq!(
+        at_create
+            .at("Canary.MultiLocationConfig.Replicas")
+            .as_array()
+            .map(|replicas| replicas.len()),
+        Some(1),
+        "case create-with-replicas: expected the replica the create asked for, got {:?}",
+        at_create.at("Canary.MultiLocationConfig")
+    );
+    let read = aws.get("replicated-at-create").await;
+    assert_eq!(
+        read.at("Canary.MultiLocationConfig.Replicas")[0]["Location"].as_str(),
+        Some("eu-west-1"),
+        "case create-with-replicas: expected the read-back to report the same replica, got {:?}",
+        read.at("Canary.MultiLocationConfig")
+    );
 }
 
 

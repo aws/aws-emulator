@@ -153,13 +153,13 @@ use std::time::SystemTime;
 
 use crate::state::{
     canary_state_conflict, code_violation, default_run_timeout_in_seconds,
-    is_published_runtime_version, is_s3_artifact_location, replica_locations_unsupported,
+    is_published_runtime_version, is_s3_artifact_location, replica_locations_violation,
     request_caller, request_region, run_config_violation, unknown_runtime_version, CanaryState,
     CanaryTransition, PendingUpdate, StoredArtifactConfig, StoredCanary, StoredCode,
-    StoredDependency, StoredRunConfig, StoredSchedule, StoredVpcConfig,
+    StoredDependency, StoredRunConfig, StoredSchedule, StoredVisualReference, StoredVpcConfig,
     ARTIFACT_S3_LOCATION_MALFORMED, AUDIT_TARGET, CANARY_NOT_FOUND,
     DEFAULT_SCHEDULE_DURATION_IN_SECONDS, DRY_RUN_NOT_FOUND, PROVISIONING_SETTLE,
-    STORE_UNAVAILABLE, UPDATE_IN_PROGRESS_REASON_CODE, VISUAL_MONITORING_UNSUPPORTED,
+    STORE_UNAVAILABLE, UPDATE_IN_PROGRESS_REASON_CODE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -264,10 +264,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(state_conflict(canary.state));
         }
 
-        // Only now, with the canary resolved and its lifecycle checked, is a member naming a
-        // capability this emulator does not have refused: the service's own answers come
-        // first, and nothing has been written yet.
-        refuse_unsupported(&input)?;
+        // Only now, with the canary resolved, are the rules READ AGAINST THE CANARY'S OWN
+        // record asked: which replica set this request would leave it with is one of them, so
+        // the answers the service gives about the canary itself — the 404 for a canary that
+        // does not exist, the conflict for one with an operation in flight — come first, and
+        // nothing has been written yet.
+        if let Some(message) = replica_locations_violation(
+            &canary.region,
+            &canary.replica_locations,
+            input.add_replica_locations.as_deref(),
+            input.remove_replica_locations.as_deref(),
+        ) {
+            return Err(validation(message));
+        }
 
         // `UpdateCanaryRequest$DryRunId`: "Update the existing canary using the updated
         // configurations from the DryRun associated with the DryRunId." The configuration
@@ -299,7 +308,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         match promoted {
             Some(config) => promote(canary, *config),
-            None => apply(canary, input),
+            None => apply(canary, input, now),
         }
 
         // The change is reported as still being applied: `UPDATING` with the reason code the
@@ -334,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// structure leaves out take the defaults their own documentation gives them — the same
 /// reading `CreateCanary` gives the very same structures, so one configuration cannot mean
 /// two different things depending on which call wrote it.
-fn apply(canary: &mut StoredCanary, input: UpdateCanaryInput) {
+fn apply(canary: &mut StoredCanary, input: UpdateCanaryInput, now: SystemTime) {
     if let Some(code) = input.code {
         // The canary keeps the layer its code is stored in: an update replaces the script,
         // not the Lambda layer Synthetics reports the canary's code at.
@@ -428,6 +437,30 @@ fn apply(canary: &mut StoredCanary, input: UpdateCanaryInput) {
             .filter_map(|cfg| cfg.browser_type)
             .collect();
     }
+    if let Some(visual_reference) = input.visual_reference {
+        // `VisualReferenceInput` specifies "what screenshots to use as a baseline for visual
+        // monitoring by this canary", so the baseline supplied replaces whichever one the
+        // canary carried.
+        canary.visual_reference = Some(StoredVisualReference::from_input(visual_reference));
+    }
+    if let Some(visual_references) = input.visual_references {
+        // `VisualReferences` is "a list of visual reference configurations for the canary, one
+        // for each browser type", so the list supplied IS the canary's set afterwards.
+        canary.visual_references = visual_references
+            .into_iter()
+            .map(StoredVisualReference::from_input)
+            .collect();
+    }
+    // The removals go before the additions: one call may both stop replicating to a Region
+    // and replicate to it afresh, and what it asked for then is the fresh replica.
+    if let Some(locations) = input.remove_replica_locations {
+        canary.remove_replica_locations(&locations);
+    }
+    if let Some(locations) = input.add_replica_locations {
+        for location in locations {
+            canary.add_replica_location(location, now);
+        }
+    }
     // `Tags` is no member of this request: "You can't use this operation to update the tags
     // of an existing canary. To change the tags of an existing canary, use TagResource."
 }
@@ -457,6 +490,8 @@ fn promote(canary: &mut StoredCanary, config: StoredCanary) {
     canary.provisioned_resource_cleanup = config.provisioned_resource_cleanup;
     canary.kms_key_arn = config.kms_key_arn;
     canary.browser_types = config.browser_types;
+    canary.visual_reference = config.visual_reference;
+    canary.visual_references = config.visual_references;
 }
 
 /// The rules the model states in prose about an update's own members.
@@ -495,31 +530,6 @@ fn validate(input: &UpdateCanaryInput) -> Result<(), UpdateCanaryError> {
     }
     if let Some(message) = input.run_config.as_ref().and_then(run_config_violation) {
         return Err(validation(message));
-    }
-    Ok(())
-}
-
-/// The members naming a capability this emulator does not have, as the sentence a refusal
-/// reports — `Ok(())` when the request names none.
-///
-/// Asked AFTER every answer the service itself gives: a limitation of this emulator is not a
-/// rule of Synthetics, so it cannot pre-empt the `ResourceNotFoundException` a request naming
-/// a canary that does not exist is answered with, nor the conflict a canary with an operation
-/// in flight is answered with. It is still asked before anything is written, so a refused
-/// update leaves the canary exactly as it was.
-fn refuse_unsupported(input: &UpdateCanaryInput) -> Result<(), UpdateCanaryError> {
-    if input.visual_reference.is_some() || input.visual_references.is_some() {
-        return Err(validation(VISUAL_MONITORING_UNSUPPORTED));
-    }
-    if input.add_replica_locations.is_some() {
-        return Err(validation(replica_locations_unsupported(
-            "AddReplicaLocations",
-        )));
-    }
-    if input.remove_replica_locations.is_some() {
-        return Err(validation(replica_locations_unsupported(
-            "RemoveReplicaLocations",
-        )));
     }
     Ok(())
 }

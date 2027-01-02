@@ -150,9 +150,10 @@ use std::time::SystemTime;
 
 use crate::state::{
     code_violation, default_run_timeout_in_seconds, engine_arn, is_published_runtime_version,
-    is_s3_artifact_location, replica_locations_unsupported, run_config_violation,
+    is_s3_artifact_location, replica_locations_violation, run_config_violation,
     source_location_arn, unknown_runtime_version, CanaryState, StoredArtifactConfig, StoredCanary,
-    StoredCode, StoredDependency, StoredRunConfig, StoredSchedule, StoredVpcConfig,
+    StoredCode, StoredDependency, StoredReplicaLocation, StoredRunConfig, StoredSchedule,
+    StoredVpcConfig,
     ARTIFACT_S3_LOCATION_MALFORMED, CREATE_IN_PROGRESS_REASON_CODE,
     DEFAULT_PROVISIONED_RESOURCE_CLEANUP, DEFAULT_RETENTION_PERIOD_IN_DAYS,
     DEFAULT_SCHEDULE_DURATION_IN_SECONDS, MAX_CANARIES, PROVISIONING_SETTLE, STORE_UNAVAILABLE,
@@ -270,10 +271,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ResourcesToReplicateTags requires at least one tag in Tags",
             ));
         }
-        if input.add_replica_locations.is_some() {
-            return Err(validation(replica_locations_unsupported(
-                "AddReplicaLocations",
-            )));
+        // What the replica-location members themselves forbid, read from the ONE place this
+        // service states those rules, so a create and an update admit the same replica sets.
+        if let Some(message) =
+            replica_locations_violation(&region, &[], input.add_replica_locations.as_deref(), None)
+        {
+            return Err(validation(message));
         }
 
         let id = crate::state::new_uuid();
@@ -388,6 +391,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|cfg| cfg.browser_type)
+                .collect(),
+            // `CreateCanary` takes no visual-reference member: a baseline names the run whose
+            // screenshots later runs are compared against, and a canary being created has no
+            // run yet.
+            visual_reference: None,
+            visual_references: Vec::new(),
+            // The Regions the canary is replicated to, each still replicating until the clock
+            // owes it the move to in-sync.
+            replica_locations: input
+                .add_replica_locations
+                .unwrap_or_default()
+                .into_iter()
+                .map(|replica| StoredReplicaLocation::from_input(replica, now))
                 .collect(),
             runs: Vec::new(),
             dry_runs: Vec::new(),

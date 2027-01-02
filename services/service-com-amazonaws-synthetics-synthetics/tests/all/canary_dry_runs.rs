@@ -576,8 +576,8 @@ async fn a_dry_run_settles_on_the_clock_and_survives_stopping_the_canary() {
     );
 }
 
-/// What a dry run refuses: a canary that does not exist, a configuration the service's own
-/// prose rules reject, and the members this emulator cannot honour.
+/// What a dry run refuses: a canary that does not exist, and a configuration the service's
+/// own prose rules reject.
 #[tokio::test]
 async fn a_dry_run_refuses_a_missing_canary_and_a_configuration_the_rules_reject() {
     let aws = Synthetics::new("eu-north-1");
@@ -598,9 +598,8 @@ async fn a_dry_run_refuses_a_missing_canary_and_a_configuration_the_rules_reject
     );
 
     // Each row breaks one rule the model states in prose: a runtime version outside the
-    // service's published catalogue, an artifact location that is not an S3 location, a
-    // memory size that is not a multiple of 64, and the visual-reference members, whose
-    // screenshots this emulator has none of.
+    // service's published catalogue, an artifact location that is not an S3 location, and a
+    // memory size that is not a multiple of 64.
     let rows = [
         (
             "unpublished runtime version",
@@ -621,14 +620,6 @@ async fn a_dry_run_refuses_a_missing_canary_and_a_configuration_the_rules_reject
         (
             "memory that is not a multiple of 64",
             json!({ "RunConfig": { "MemoryInMB": 1000 } }),
-        ),
-        (
-            "visual reference",
-            json!({ "VisualReference": { "BaseCanaryRunId": "nextrun" } }),
-        ),
-        (
-            "visual references",
-            json!({ "VisualReferences": [{ "BaseCanaryRunId": "nextrun" }] }),
         ),
     ];
     for (case, body) in rows {

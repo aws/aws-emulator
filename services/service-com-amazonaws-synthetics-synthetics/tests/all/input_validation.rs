@@ -731,18 +731,18 @@ async fn a_clause_quotes_the_whole_submitted_value_and_states_an_element_constra
     }
 }
 
-/// A capability this emulator does not have is reported only after every answer the SERVICE
-/// itself gives: a request naming a canary that does not exist is answered
-/// `ResourceNotFoundException` (404) whichever member it carries, exactly as one carrying no
-/// such member is, and the capability is still not reported as supported for a canary that
-/// does exist.
+/// RULE: the canary an operation's `{Name}` label addresses is resolved BEFORE the optional
+/// members of the request body are looked at, so a request naming a canary that does not
+/// exist is answered `ResourceNotFoundException` (404) whichever members it carries — exactly
+/// as one carrying none is — and for a canary that DOES exist every member the model declares
+/// as accepted input is accepted rather than refused.
 #[tokio::test]
-async fn an_unsupported_capability_is_reported_after_the_services_own_answers() {
+async fn a_missing_canary_is_reported_before_the_optional_body_members() {
     let aws = Synthetics::new("us-east-1");
 
     // Each row is a request the model ACCEPTS — every value inside its declared bounds — so
     // whatever answers it answers from behind the constraint gate. The rows differ along the
-    // member, the capability it names and the operation.
+    // member, what that member carries and the operation it is sent to.
     let rows: Vec<(&str, &str, &str, Value)> = vec![
         (
             "update-remove-replica-locations",
@@ -763,6 +763,12 @@ async fn an_unsupported_capability_is_reported_after_the_services_own_answers() 
             json!({ "VisualReference": { "BaseCanaryRunId": "lastrun" } }),
         ),
         (
+            "update-visual-references",
+            "PATCH",
+            "/canary/{name}",
+            json!({ "VisualReferences": [{ "BaseCanaryRunId": "lastrun" }] }),
+        ),
+        (
             "dry-run-visual-reference",
             "POST",
             "/canary/{name}/dry-run/start",
@@ -776,22 +782,10 @@ async fn an_unsupported_capability_is_reported_after_the_services_own_answers() 
         ),
     ];
 
-    // The canary each row's second half names, created so the two halves differ only in
-    // whether the canary the request names exists. The wait is for the CONDITION the clock
-    // owes — the canary out of `CREATING`, which an update would otherwise answer with the
-    // conflict that state earns — rather than for a span of its own.
-    let present = "capability-order";
-    let created = aws.create(create_body(present)).await;
-    assert_eq!(
-        created.status, 200,
-        "case setup: expected the canary to be created, got {} ({:?})",
-        created.status, created.body
-    );
-    poll_until("setup/provisioned", || aws.get(present), |answer| {
-        answer.string_at("Canary.Status.State") != "CREATING"
-    })
-    .await;
-
+    // The canary each row's second half names. Every row gets its OWN canary, named for the
+    // case, so no row meets a lifecycle another row started; the wait is for the CONDITION
+    // the clock owes — the canary out of `CREATING`, which an update would otherwise answer
+    // with the conflict that state earns — rather than for a span of its own.
     for (case, method, template, body) in rows {
         let absent = template.replace("{name}", "no-such-canary");
         let answer = aws.call(method, &absent, Some(body.clone())).await;
@@ -814,21 +808,30 @@ async fn an_unsupported_capability_is_reported_after_the_services_own_answers() 
             answer.body
         );
 
-        // The canary exists, so the service has nothing left to answer and this emulator's
-        // own limitation is reported: the capability is refused, never accepted and dropped.
+        let present = case;
+        let created = aws.create(create_body(present)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case}/setup: expected the canary to be created, got {} ({:?})",
+            created.status, created.body
+        );
+        poll_until(
+            &format!("{case}/provisioned"),
+            || aws.get(present),
+            |answer| answer.string_at("Canary.Status.State") != "CREATING",
+        )
+        .await;
+
+        // The canary exists, so the member the request carries is applied rather than
+        // refused: the model declares it as accepted input, and nothing about it is a
+        // capability this emulator withholds.
         let existing = template.replace("{name}", present);
         let answer = aws.call(method, &existing, Some(body)).await;
         assert_eq!(
-            answer.status, 400,
-            "case {case}/existing-canary: expected the capability to be refused, got {} ({:?})",
+            answer.status, 200,
+            "case {case}/existing-canary: expected the modelled member to be accepted, got {} \
+             ({:?})",
             answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code.as_deref(),
-            Some("ValidationException"),
-            "case {case}/existing-canary: expected x-amzn-errortype: ValidationException, got \
-             {:?}",
-            answer.error_code
         );
     }
 }

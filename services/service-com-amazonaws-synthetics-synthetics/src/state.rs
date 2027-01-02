@@ -18,11 +18,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    ArtifactConfigOutput, BrowserConfig, Canary, CanaryCodeInput, CanaryCodeOutput,
-    CanaryDryRunConfigOutput, CanaryRun, CanaryRunConfigInput, CanaryRunConfigOutput,
-    CanaryRunStatus, CanaryRunTimeline, CanaryScheduleOutput, CanaryStatus, CanaryTimeline,
-    Dependency, DryRunConfigOutput, Group, GroupSummary, RetryConfigOutput, RuntimeVersion,
-    S3EncryptionConfig, VpcConfigOutput,
+    AddReplicaLocationInput, ArtifactConfigOutput, BaseScreenshot, BrowserConfig, Canary,
+    CanaryCodeInput, CanaryCodeOutput, CanaryDryRunConfigOutput, CanaryRun, CanaryRunConfigInput,
+    CanaryRunConfigOutput, CanaryRunStatus, CanaryRunTimeline, CanaryScheduleOutput, CanaryStatus,
+    CanaryTimeline, Dependency, DryRunConfigOutput, Group, GroupSummary, MultiLocationConfig,
+    Replica, ReplicationStatus, RetryConfigOutput, RuntimeVersion, S3EncryptionConfig,
+    VisualReferenceInput, VisualReferenceOutput, VpcConfigInput, VpcConfigOutput,
 };
 
 /// The WORK one canary run performs, and the verdict that work produces: the run's
@@ -232,11 +233,11 @@ pub const STORE_UNAVAILABLE: &str = "the synthetics canary store is unavailable"
 /// The model says of the error only "One of the specified resources was not found." and
 /// documents no text, so where nothing records the sentence this service answers one fixed,
 /// identifier-free one: the operations that take a canary `Name` (`GetCanary`,
-/// `DeleteCanary`, `StartCanary`, `StopCanary`, `GetCanaryRuns`, `StartCanaryDryRun`) and
-/// `ListAssociatedGroups`. For those the message is request-independent: a constant here,
-/// not built from the lookup key, so no identifier is handed back to the caller.
+/// `DeleteCanary`, `StartCanary`, `StopCanary`, `GetCanaryRuns`, `StartCanaryDryRun`,
+/// `UpdateCanary`). For those the message is request-independent: a constant here, not built
+/// from the lookup key, so no identifier is handed back to the caller.
 ///
-/// The operation whose wording IS recorded echoes the identifier instead — see
+/// The operations whose wording IS recorded echo the identifier instead — see
 /// [`canary_not_found`] — which is why this is a per-operation choice rather than one
 /// service-wide constant, exactly as it is for groups ([`GROUP_NOT_FOUND`] beside
 /// [`group_not_found`]).
@@ -247,7 +248,9 @@ pub const CANARY_NOT_FOUND: &str = "Canary not found.";
 ///
 /// The recorded service answers an `AssociateResource` whose `ResourceArn` resolves to no
 /// canary with `Canary does not exist: <the ARN as supplied>`, the same construction it
-/// uses on that same call for a group identifier it cannot resolve ([`group_not_found`]).
+/// uses on that same call for a group identifier it cannot resolve ([`group_not_found`]),
+/// and the same one it answers a `ListAssociatedGroups` whose `ResourceArn` names no canary
+/// with — which is every operation that addresses a canary by an ARN rather than by name.
 /// What is a REQUIREMENT is that construction and not a remembered string: the sentence
 /// plus the request's own value, whichever ARN the caller sent, which is why every
 /// assertion over it is a table of ARNs rather than one recorded value
@@ -585,6 +588,171 @@ pub struct StoredVpcConfig {
     pub ipv6_allowed_for_dual_stack: Option<bool>,
 }
 
+impl StoredVpcConfig {
+    /// The placement a request's `VpcConfigInput` asks for.
+    pub fn from_input(input: VpcConfigInput) -> Self {
+        Self {
+            subnet_ids: input.subnet_ids.unwrap_or_default(),
+            security_group_ids: input.security_group_ids.unwrap_or_default(),
+            ipv6_allowed_for_dual_stack: input.ipv6_allowed_for_dual_stack,
+        }
+    }
+
+    /// Project onto the modelled `VpcConfigOutput`.
+    pub fn to_output(&self) -> VpcConfigOutput {
+        VpcConfigOutput {
+            // Absent on purpose: the real service resolves the VPC from the subnets, and
+            // this emulator has no subnet inventory to resolve it from.
+            vpc_id: None,
+            subnet_ids: Some(self.subnet_ids.clone()),
+            security_group_ids: Some(self.security_group_ids.clone()),
+            ipv6_allowed_for_dual_stack: self.ipv6_allowed_for_dual_stack,
+        }
+    }
+}
+
+/// One visual-reference baseline, as this emulator persists it: which run's screenshots a
+/// later run's are compared against, which of those screenshots take part, and the browser
+/// the baseline belongs to.
+///
+/// `VisualReferenceInput` is a configuration member like any other: the service records what
+/// the request names and reports it back on the canary (`Canary$VisualReference`,
+/// `Canary$VisualReferences`), so it is stored here rather than refused.
+#[derive(Debug, Clone)]
+pub struct StoredVisualReference {
+    /// `VisualReferenceInput$BaseCanaryRunId`, required, as supplied: `nextrun`, `lastrun`
+    /// or the `Id` of a run of this canary.
+    pub base_canary_run_id: String,
+    /// `VisualReferenceInput$BaseScreenshots`, which the first run made after the baseline
+    /// was set generates when the request names none.
+    pub base_screenshots: Vec<StoredBaseScreenshot>,
+    /// `VisualReferenceInput$BrowserType`, the browser this baseline belongs to; absent when
+    /// the request names none.
+    pub browser_type: Option<String>,
+}
+
+/// One entry of `VisualReferenceInput$BaseScreenshots`: the screenshot's name and the parts
+/// of it a comparison ignores, as supplied.
+#[derive(Debug, Clone)]
+pub struct StoredBaseScreenshot {
+    pub screenshot_name: String,
+    pub ignore_coordinates: Vec<String>,
+}
+
+impl StoredVisualReference {
+    /// The baseline a request's `VisualReferenceInput` asks for.
+    pub fn from_input(input: VisualReferenceInput) -> Self {
+        Self {
+            base_canary_run_id: input.base_canary_run_id,
+            base_screenshots: input
+                .base_screenshots
+                .unwrap_or_default()
+                .into_iter()
+                .map(|screenshot| StoredBaseScreenshot {
+                    screenshot_name: screenshot.screenshot_name,
+                    ignore_coordinates: screenshot.ignore_coordinates.unwrap_or_default(),
+                })
+                .collect(),
+            browser_type: input.browser_type,
+        }
+    }
+
+    /// Project onto the modelled `VisualReferenceOutput`.
+    pub fn to_output(&self) -> VisualReferenceOutput {
+        VisualReferenceOutput {
+            base_screenshots: (!self.base_screenshots.is_empty()).then(|| {
+                self.base_screenshots
+                    .iter()
+                    .map(|screenshot| BaseScreenshot {
+                        screenshot_name: screenshot.screenshot_name.clone(),
+                        ignore_coordinates: Some(screenshot.ignore_coordinates.clone()),
+                    })
+                    .collect()
+            }),
+            base_canary_run_id: Some(self.base_canary_run_id.clone()),
+            browser_type: self.browser_type.clone(),
+        }
+    }
+}
+
+/// One replica location of a canary, as this emulator persists it.
+///
+/// `AddReplicaLocationInput` names "The Amazon Web Services Region where the canary replica
+/// should be created" plus the placement and the key that replica runs with: a record of
+/// where the canary is replicated to, which is what `Canary$MultiLocationConfig` reports
+/// back.
+#[derive(Debug, Clone)]
+pub struct StoredReplicaLocation {
+    /// `Replica$Location`, the Region this replica is in.
+    pub location: String,
+    /// `Replica$VpcConfig`: "If not specified, the replica runs without VPC connectivity."
+    pub vpc_config: Option<StoredVpcConfig>,
+    /// `AddReplicaLocationInput$KmsKeyArn`, stored but not reported: `Replica` models no
+    /// member for it.
+    pub kms_key_arn: Option<String>,
+    /// `Replica$LastModified`, the instant of the call that wrote this replica.
+    pub last_modified: SystemTime,
+    /// The instant at which the clock owes this replica's move out of `InProgress`
+    /// replication; `None` once the replica is in sync.
+    pub in_sync_due: Option<SystemTime>,
+}
+
+impl StoredReplicaLocation {
+    /// The replica a request's `AddReplicaLocationInput` asks for, as the call at `now`
+    /// records it: replication is reported as still in progress, and the move to in-sync is
+    /// owed by the clock rather than by any later call.
+    pub fn from_input(input: AddReplicaLocationInput, now: SystemTime) -> Self {
+        Self {
+            location: input.location,
+            vpc_config: input.vpc_config.map(StoredVpcConfig::from_input),
+            kms_key_arn: input.kms_key_arn,
+            last_modified: now,
+            in_sync_due: Some(now + PROVISIONING_SETTLE),
+        }
+    }
+
+    /// Whether the clock still owes this replica's move out of `InProgress`.
+    ///
+    /// Read AFTER [`StoredCanary::settle`], so a replica whose in-sync instant had already
+    /// passed counts as in sync rather than as still replicating.
+    pub fn replicating(&self) -> bool {
+        self.in_sync_due.is_some()
+    }
+
+    /// Project onto the modelled `Replica`, with `canary_state` the state of the canary the
+    /// primary location holds: a replica whose replication is still in progress is still
+    /// being provisioned in its Region, and one in sync runs what the primary runs.
+    pub fn to_replica(&self, canary_state: CanaryState) -> Replica {
+        let state = if self.replicating() {
+            CanaryState::Creating
+        } else {
+            canary_state
+        };
+        Replica {
+            location: Some(self.location.clone()),
+            replication_status: Some(ReplicationStatus {
+                state: Some(self.replication_state().to_string()),
+                // The replication this emulator records never fails, so there is no
+                // `Inconsistent` state to explain: both reason members describe one.
+                state_reason: None,
+                state_reason_code: None,
+            }),
+            canary_state: Some(state.as_wire().to_string()),
+            last_modified: Some(to_date_time(self.last_modified)),
+            vpc_config: self.vpc_config.as_ref().map(StoredVpcConfig::to_output),
+        }
+    }
+
+    /// This replica's `ReplicationState` wire value.
+    fn replication_state(&self) -> &'static str {
+        if self.replicating() {
+            REPLICATION_STATE_IN_PROGRESS
+        } else {
+            REPLICATION_STATE_IN_SYNC
+        }
+    }
+}
+
 /// What one canary run's work produced: the state the run ends in, and the reason it
 /// carries when that state is a failure.
 ///
@@ -787,6 +955,13 @@ pub struct StoredCanary {
     pub tags: BTreeMap<String, String>,
     /// The browser types the canary was created for, in the order supplied.
     pub browser_types: Vec<String>,
+    /// The baseline `VisualReference` names for this canary's visual monitoring; `None`
+    /// while no call has set one.
+    pub visual_reference: Option<StoredVisualReference>,
+    /// The baselines `VisualReferences` names, one per browser type, in the order supplied.
+    pub visual_references: Vec<StoredVisualReference>,
+    /// The Regions this canary is replicated to, in the order they were added.
+    pub replica_locations: Vec<StoredReplicaLocation>,
     /// Newest run first, the order `GetCanaryRuns` reports.
     pub runs: Vec<StoredRun>,
     /// The dry runs started for this canary, newest first.
@@ -825,6 +1000,13 @@ impl StoredCanary {
                 self.state_reason = None;
                 self.state_reason_code = Some(UPDATE_COMPLETE_REASON_CODE.to_string());
                 self.pending_update = None;
+            }
+        }
+        // A replica the clock owed the end of its replication to is in sync: the canary's
+        // configuration has reached that Region, whoever next looks at the record.
+        for replica in &mut self.replica_locations {
+            if replica.in_sync_due.is_some_and(|due| now >= due) {
+                replica.in_sync_due = None;
             }
         }
         let mut finished = Vec::new();
@@ -1070,6 +1252,72 @@ impl StoredCanary {
         finished
     }
 
+    /// `Canary$MultiLocationConfig` for this canary: the configuration it is part of when it
+    /// has replica locations, and `None` when it has none — "If this canary is part of a
+    /// multi-location configuration, this structure contains information about the canary's
+    /// location type, primary location, and replicas."
+    ///
+    /// `Replicas` and `ReplicationState` are "present only for the primary location canary",
+    /// which is the canary this store holds ([`LOCATION_TYPE_PRIMARY`]). The overall state is
+    /// in progress while any one replica's is, and in sync once every replica carries the
+    /// canary's configuration.
+    ///
+    /// Read AFTER [`Self::settle`], so the replication reported is the one the clock already
+    /// owed at this instant.
+    pub fn to_multi_location_config(&self) -> Option<MultiLocationConfig> {
+        if self.replica_locations.is_empty() {
+            return None;
+        }
+        let replicating = self
+            .replica_locations
+            .iter()
+            .any(StoredReplicaLocation::replicating);
+        Some(MultiLocationConfig {
+            location_type: Some(LOCATION_TYPE_PRIMARY.to_string()),
+            primary_location: Some(self.region.clone()),
+            replicas: Some(
+                self.replica_locations
+                    .iter()
+                    .map(|replica| replica.to_replica(self.state))
+                    .collect(),
+            ),
+            replication_state: Some(
+                if replicating {
+                    REPLICATION_STATE_IN_PROGRESS
+                } else {
+                    REPLICATION_STATE_IN_SYNC
+                }
+                .to_string(),
+            ),
+        })
+    }
+
+    /// Replicate this canary to one more location, as the call at `now` asks.
+    ///
+    /// A location the canary already holds has its placement replaced and its replication
+    /// restarted rather than being recorded twice: a replica is identified by its Region, so
+    /// the replica set is a set.
+    pub fn add_replica_location(&mut self, input: AddReplicaLocationInput, now: SystemTime) {
+        let replica = StoredReplicaLocation::from_input(input, now);
+        match self
+            .replica_locations
+            .iter_mut()
+            .find(|held| held.location == replica.location)
+        {
+            Some(held) => *held = replica,
+            None => self.replica_locations.push(replica),
+        }
+    }
+
+    /// Stop replicating this canary to each of `locations`.
+    ///
+    /// `RemoveReplicaLocations`: "All replicas can be removed in a single API call", so a
+    /// location the canary does not hold leaves the set as it was.
+    pub fn remove_replica_locations(&mut self, locations: &[String]) {
+        self.replica_locations
+            .retain(|replica| !locations.contains(&replica.location));
+    }
+
     /// Project this record onto the modelled `Canary` shape. The ONLY way a handler
     /// produces a `Canary`, so `CreateCanary`, `GetCanary` and `DescribeCanaries` cannot
     /// disagree about the same record.
@@ -1123,14 +1371,18 @@ impl StoredCanary {
             artifact_s3_location: Some(self.artifact_s3_location.clone()),
             engine_arn: Some(self.engine_arn.clone()),
             runtime_version: Some(self.runtime_version.clone()),
-            vpc_config: self.vpc_config.as_ref().map(|vpc| VpcConfigOutput {
-                // Absent on purpose: the real service resolves the VPC from the subnets,
-                // and this emulator has no subnet inventory to resolve it from.
-                vpc_id: None,
-                subnet_ids: Some(vpc.subnet_ids.clone()),
-                security_group_ids: Some(vpc.security_group_ids.clone()),
-                ipv6_allowed_for_dual_stack: vpc.ipv6_allowed_for_dual_stack,
+            vpc_config: self.vpc_config.as_ref().map(StoredVpcConfig::to_output),
+            visual_reference: self
+                .visual_reference
+                .as_ref()
+                .map(StoredVisualReference::to_output),
+            visual_references: (!self.visual_references.is_empty()).then(|| {
+                self.visual_references
+                    .iter()
+                    .map(StoredVisualReference::to_output)
+                    .collect()
             }),
+            multi_location_config: self.to_multi_location_config(),
             provisioned_resource_cleanup: Some(self.provisioned_resource_cleanup.clone()),
             browser_configs: (!self.browser_types.is_empty()).then(|| {
                 self.browser_types
@@ -2139,21 +2391,74 @@ pub fn run_config_violation(run_config: &CanaryRunConfigInput) -> Option<String>
     })
 }
 
-/// `ValidationException$Message` for the visual-reference members: this emulator executes no
-/// canary script, so it holds no screenshot a baseline could ever be compared with, and a
-/// request that asks for visual monitoring is refused rather than accepted and dropped.
-pub const VISUAL_MONITORING_UNSUPPORTED: &str =
-    "VisualReference is not supported: this emulator does not perform visual monitoring";
+/// The `LocationType` wire value for the canary this store holds: the canary a request
+/// addresses in this Region is the one `AddReplicaLocations` replicates FROM, so it is the
+/// primary of its multi-location configuration. A replica is addressed in its own Region,
+/// which is another store than this one.
+pub const LOCATION_TYPE_PRIMARY: &str = "Primary";
 
-/// `ValidationException$Message` for the replica-location members `member` names.
+/// The `ReplicationState` wire value for a replica whose replication the clock still owes.
+pub const REPLICATION_STATE_IN_PROGRESS: &str = "InProgress";
+
+/// The `ReplicationState` wire value for a replica that carries the canary's current
+/// configuration.
+pub const REPLICATION_STATE_IN_SYNC: &str = "InSync";
+
+/// The most replica locations one canary has.
 ///
-/// Cross-region replicas would have to report a per-region replication state this emulator
-/// cannot produce, so a request that asks for one is refused rather than accepted and
-/// silently dropped.
-pub fn replica_locations_unsupported(member: &str) -> String {
-    format!(
-        "{member} is not supported: this emulator does not replicate canaries across Regions"
-    )
+/// `CreateCanaryRequest$AddReplicaLocations`: "You can add up to 50 replica locations",
+/// which is also `Replicas`' modelled maximum. A single call's list is bounded by that
+/// member's own `@length`, so this is the bound a SECOND call adding more is held to.
+pub const MAX_REPLICA_LOCATIONS: usize = 50;
+
+/// What the replica-location members forbid about a request, as the sentence a refusal
+/// reports — `None` when the request breaks none of those rules.
+///
+/// `primary_location` is the Region the canary itself lives in and `existing` the locations
+/// it is already replicated to, so a create passes an empty set. ONE reading of the rules,
+/// so a create and an update cannot disagree about which replica sets they admit.
+pub fn replica_locations_violation(
+    primary_location: &str,
+    existing: &[StoredReplicaLocation],
+    add: Option<&[AddReplicaLocationInput]>,
+    remove: Option<&[String]>,
+) -> Option<String> {
+    // `RemoveReplicaLocations`: "All replicas can be removed in a single API call and you
+    // cannot remove the primary location."
+    if remove.is_some_and(|remove| remove.iter().any(|name| name == primary_location)) {
+        return Some(format!(
+            "Cannot remove the primary location of the canary: {primary_location}"
+        ));
+    }
+    let add = add?;
+    // A replica is the canary in ANOTHER Region: `MultiLocationConfig$PrimaryLocation` is
+    // where the primary canary is, so that Region is not also one of its replicas.
+    if add.iter().any(|replica| replica.location == primary_location) {
+        return Some(format!(
+            "Cannot add the primary location of the canary as a replica location: \
+             {primary_location}"
+        ));
+    }
+    // What the canary would hold afterwards: the locations it already has, less the ones
+    // this same request removes, plus the ones it adds.
+    let removed: BTreeSet<&str> = remove
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut locations: BTreeSet<&str> = existing
+        .iter()
+        .map(|replica| replica.location.as_str())
+        .filter(|location| !removed.contains(location))
+        .collect();
+    locations.extend(add.iter().map(|replica| replica.location.as_str()));
+    if locations.len() > MAX_REPLICA_LOCATIONS {
+        return Some(format!(
+            "Maximum number of replica locations reached: {MAX_REPLICA_LOCATIONS} replica \
+             locations per canary"
+        ));
+    }
+    None
 }
 
 /// How often `expression` runs the canary, in seconds, when that is determinable.

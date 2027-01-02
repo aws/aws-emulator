@@ -74,7 +74,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{PageStart, CANARY_NOT_FOUND, MAX_TOKEN_LEN, STORE_UNAVAILABLE};
+use crate::state::{canary_not_found, PageStart, MAX_TOKEN_LEN, STORE_UNAVAILABLE};
 
 /// `ListAssociatedGroupsRequest$MaxResults`: "If you omit this parameter, the default of 20
 /// is used." (which is also `MaxGroupResults`' modelled `@range` maximum, so the boundary
@@ -168,9 +168,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if guard.canary_by_arn(&input.resource_arn).is_none() {
             return Err(ListAssociatedGroupsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    // The same fixed, identifier-free sentence every canary lookup answers
-                    // a miss with: see `state::CANARY_NOT_FOUND`.
-                    message: Some(CANARY_NOT_FOUND.to_string()),
+                    // The recorded wording for an ARN that resolves to no canary: the fixed
+                    // sentence plus the request's own `ResourceArn`, the one construction
+                    // every operation addressed by a canary ARN reports a miss with
+                    // (`state::canary_not_found`).
+                    message: Some(canary_not_found(&input.resource_arn)),
                 },
             )
             .into());

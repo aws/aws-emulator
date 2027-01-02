@@ -132,9 +132,9 @@ use crate::state::{
     canary_run::RunWork, is_published_runtime_version, is_s3_artifact_location, new_uuid,
     run_config_violation, source_location_arn, unknown_runtime_version, CanaryRunState,
     CanaryState, StoredArtifactConfig, StoredCode, StoredDependency, StoredDryRun, StoredRun,
-    StoredRunConfig, StoredVpcConfig, ARTIFACT_S3_LOCATION_MALFORMED, CANARY_NOT_FOUND,
-    DRY_RUN_CANARY_STATE_INVALID, DRY_RUN_EXISTING_DRY_RUN_STATE_INVALID, RUN_SETTLE,
-    STORE_UNAVAILABLE, VISUAL_MONITORING_UNSUPPORTED,
+    StoredRunConfig, StoredVisualReference, StoredVpcConfig, ARTIFACT_S3_LOCATION_MALFORMED,
+    CANARY_NOT_FOUND, DRY_RUN_CANARY_STATE_INVALID, DRY_RUN_EXISTING_DRY_RUN_STATE_INVALID,
+    RUN_SETTLE, STORE_UNAVAILABLE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -252,16 +252,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // right now is not a conflicting operation on the canary's own lifecycle — the
             // dry run would have started nothing and moved nothing.
             refuse_unless_admitted(canary)?;
-            // Only now, with the canary resolved and its lifecycle checked, is a member
-            // naming a capability this emulator does not have refused: visual monitoring
-            // compares the screenshots a run took against a baseline run's, and this emulator
-            // runs no canary script and so holds no screenshot to compare. A limitation of
-            // this emulator is not a rule of Synthetics, so it does not pre-empt the
-            // `ResourceNotFoundException` a request naming a canary that does not exist is
-            // answered with; nothing has been written at this point either way.
-            if input.visual_reference.is_some() || input.visual_references.is_some() {
-                return Err(validation(VISUAL_MONITORING_UNSUPPORTED));
-            }
             (new_uuid(), canary.clone())
         };
 
@@ -358,6 +348,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             config.browser_types = browser_configs
                 .into_iter()
                 .filter_map(|cfg| cfg.browser_type)
+                .collect();
+        }
+        if let Some(visual_reference) = input.visual_reference {
+            // `VisualReferenceInput` specifies "what screenshots to use as a baseline for
+            // visual monitoring by this canary": one more configuration member this dry run
+            // exercises in place of the canary's own.
+            config.visual_reference = Some(StoredVisualReference::from_input(visual_reference));
+        }
+        if let Some(visual_references) = input.visual_references {
+            config.visual_references = visual_references
+                .into_iter()
+                .map(StoredVisualReference::from_input)
                 .collect();
         }
 

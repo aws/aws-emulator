@@ -7,12 +7,12 @@
 //! Two rules, each asserted over a SET of inputs rather than over one request:
 //!
 //! 1. **A canary lookup whose wording is recorded names the identifier the request
-//!    supplied.** `AssociateResource`'s refusal is built from the request's own
-//!    `ResourceArn`, so a caller associating several canaries can tell which one was
-//!    unresolvable — the construction the same call already uses for an unresolvable
-//!    `GroupIdentifier`. (The canary operations whose wording is not recorded keep the
-//!    service's fixed, identifier-free sentence — `missing_resource_errors`,
-//!    `associated_groups`.)
+//!    supplied.** The refusal an ARN-addressed operation builds is built from the request's
+//!    own `ResourceArn` — `AssociateResource`'s and `ListAssociatedGroups`' alike — so a
+//!    caller can tell which resource was unresolvable: the construction the same call
+//!    already uses for an unresolvable `GroupIdentifier`. (The canary operations addressed
+//!    by NAME keep the service's fixed, identifier-free sentence —
+//!    `missing_resource_errors`.)
 //!
 //! 2. **A duplicate group name is reported single-quoted.** A group name "can include any
 //!    Unicode characters", spaces among them, so the quotes are what delimit the name in
@@ -157,6 +157,84 @@ async fn a_missing_canary_on_an_arn_addressed_association_names_the_requested_ar
         accepted.status, 200,
         "case associate-live: expected 200, got {} ({:?})",
         accepted.status, accepted.body
+    );
+}
+
+/// RULE: EVERY operation that addresses a canary by an ARN words a miss the same way — the
+/// fixed missing-canary sentence followed by the `ResourceArn` the request supplied — so a
+/// caller reading the service's message learns which resource was missing whichever of them
+/// it called.
+///
+/// The rows are the two operations the model addresses a canary by ARN with and that resolve
+/// it (`AssociateResource`, `ResourceArn` in the body; `ListAssociatedGroups`, `ResourceArn`
+/// an `@httpLabel`), crossed with the ARNs above: what varies is the operation, where the ARN
+/// travels and the ARN itself, and what does not vary is the sentence.
+#[tokio::test]
+async fn a_missing_canary_is_worded_the_same_by_every_arn_addressed_operation() {
+    let region = "ap-south-1";
+    let account = engine::EMULATOR_ACCOUNT_ID;
+    let aws = Synthetics::new(region);
+
+    let group = aws
+        .call("POST", "/group", Some(json!({ "Name": "arn-addressed" })))
+        .await;
+    assert_eq!(
+        group.status, 200,
+        "case create-group: expected 200, got {} ({:?})",
+        group.status, group.body
+    );
+    let group_id = group.string_at("Group.Id");
+
+    let arns = [
+        ("another-name", canary_arn(region, account, "no-such-canary")),
+        ("single-character-name", canary_arn(region, account, "x")),
+        (
+            "max-length-name",
+            canary_arn(region, account, &"c".repeat(MAX_CANARY_NAME_LEN)),
+        ),
+        ("another-region", canary_arn("eu-west-3", account, "absent")),
+        (
+            "another-account",
+            canary_arn(region, "999999999999", "absent"),
+        ),
+    ];
+
+    let mut sentences: BTreeSet<String> = BTreeSet::new();
+    for (row, arn) in &arns {
+        for operation in ["AssociateResource", "ListAssociatedGroups"] {
+            let case = format!("{operation}/{row}");
+            let answer = match operation {
+                "AssociateResource" => {
+                    aws.call(
+                        "PATCH",
+                        &format!("/group/{group_id}/associate"),
+                        Some(json!({ "ResourceArn": arn })),
+                    )
+                    .await
+                }
+                _ => {
+                    aws.call("POST", &format!("/resource/{arn}/groups"), Some(json!({})))
+                        .await
+                }
+            };
+            let message = refusal_message(&case, &answer, 404, "ResourceNotFoundException");
+            assert_eq!(
+                message,
+                canary_not_found_message(arn),
+                "case {case}: expected the missing-canary sentence naming the ARN as supplied, \
+                 got {message:?}"
+            );
+            let sentence = message.strip_suffix(arn.as_str()).unwrap_or_else(|| {
+                panic!("case {case}: expected the message to end with the requested ARN {arn:?}, got {message:?}")
+            });
+            sentences.insert(sentence.to_string());
+        }
+    }
+    assert_eq!(
+        sentences.len(),
+        1,
+        "case one-sentence: expected one sentence around the echoed ARN across every operation \
+         and ARN, got {sentences:?}"
     );
 }
 

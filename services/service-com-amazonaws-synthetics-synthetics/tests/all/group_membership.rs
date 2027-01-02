@@ -42,20 +42,20 @@ use crate::canary_lifecycle::{create_body, poll_until, Answer, Synthetics};
 /// One construction for the whole target, defined beside the group lifecycle suite.
 use crate::group_lifecycle::group_not_found_message as recorded_group_not_found;
 
-/// How `AssociateResource` words a canary lookup that misses
+/// How an operation addressed by a canary ARN words a canary lookup that misses
 /// (`state::canary_not_found`): the recorded service builds the message FROM THE REQUEST,
-/// naming the `ResourceArn` it could not resolve, the same construction it uses for an
+/// naming the `ResourceArn` it could not resolve — the same construction it uses for an
 /// unresolvable `GroupIdentifier` on that same call.
 ///
-/// `pub(crate)` because the suite that asserts this wording as a rule
-/// (`client_error_message_wording`) asserts this one construction.
+/// `pub(crate)` because the suites that assert this wording as a rule assert this one
+/// construction: `client_error_message_wording` over the operations addressed by an ARN,
+/// and `associated_groups` over the ARNs `ListAssociatedGroups` is asked about.
 pub(crate) fn canary_not_found_message(resource_arn: &str) -> String {
     format!("Canary does not exist: {resource_arn}")
 }
 
 /// The fixed sentence a canary lookup whose wording is NOT recorded answers with: the
-/// operations addressed by canary `Name` (`tests/all/missing_resource_errors.rs`) and
-/// `ListAssociatedGroups` (`tests/all/associated_groups.rs`).
+/// operations addressed by canary `Name` (`tests/all/missing_resource_errors.rs`).
 pub(crate) const CANARY_NOT_FOUND: &str = "Canary not found.";
 
 /// "Each group can contain as many as 10 canaries." — `CreateGroup`'s documentation.
