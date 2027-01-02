@@ -351,6 +351,97 @@ const CLOUDWATCH_ROWS: &[PublishedRow] = &[
         description: "The maximum number of PutCompositeAlarm requests that you can make, per \
                       second, in this account in the current region.",
     },
+    // The ALARM DELETION and the LOG-ALARM write, published under their own codes at three
+    // calls a second apiece — the deletion a hard limit — and the METRIC-STREAM write, at the
+    // rate this service publishes for the sourced sibling of its own plane.
+    PublishedRow {
+        quota_code: "L-25E8DC37",
+        quota_name: "Rate of DeleteAlarms requests",
+        value: 3.0,
+        adjustable: false,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("DeleteAlarms"),
+        description: "The maximum number of DeleteAlarms requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-4D6041CE",
+        quota_name: "Rate of PutLogAlarm requests",
+        value: 3.0,
+        adjustable: true,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("PutLogAlarm"),
+        description: "The maximum number of PutLogAlarm requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-A6D89949",
+        quota_name: "Rate of PutMetricStream requests",
+        value: 10.0,
+        adjustable: true,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("PutMetricStream"),
+        description: "The maximum number of PutMetricStream requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    // The four codes whose own operation no source available here names: each carries a rate
+    // of this service's ALARM plane, at the rate published for the sourced sibling of that
+    // plane and with the HARD adjustability the recording states for the code, so the code
+    // answers a row rather than nothing.
+    PublishedRow {
+        quota_code: "L-25ADBC56",
+        quota_name: "Rate of DescribeAlarmHistory requests",
+        value: 9.0,
+        adjustable: false,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("DescribeAlarmHistory"),
+        description: "The maximum number of DescribeAlarmHistory requests that you can make, \
+                      per second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-3C656869",
+        quota_name: "Rate of DescribeAlarms requests",
+        value: 9.0,
+        adjustable: false,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("DescribeAlarms"),
+        description: "The maximum number of DescribeAlarms requests that you can make, per \
+                      second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-3C6EDDAF",
+        quota_name: "Rate of DisableAlarmActions requests",
+        value: 3.0,
+        adjustable: false,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("DisableAlarmActions"),
+        description: "The maximum number of DisableAlarmActions requests that you can make, \
+                      per second, in this account in the current region.",
+    },
+    PublishedRow {
+        quota_code: "L-C5640EA1",
+        quota_name: "Rate of SetAlarmState requests",
+        value: 3.0,
+        adjustable: false,
+        one_second_window: true,
+        counted_resource: None,
+        five_minute_window: false,
+        throttled_api: Some("SetAlarmState"),
+        description: "The maximum number of SetAlarmState requests that you can make, per \
+                      second, in this account in the current region.",
+    },
 ];
 
 /// The whole `ServiceQuota` record the row is published as at `region`, as the default

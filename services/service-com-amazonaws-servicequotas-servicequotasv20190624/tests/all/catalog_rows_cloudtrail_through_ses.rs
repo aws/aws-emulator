@@ -176,11 +176,14 @@ fn rows() -> Vec<PublishedRow> {
             "The maximum number of CreateManagedEndpoint API requests allowed to be processed \
              in one burst in this account in the current Region.",
         ),
+        // The one burst row this service publishes ABOVE the figure the rest of its burst
+        // class carries, so the limit pinned here is the one the recording states under THIS
+        // code rather than the class's.
         published_row(
             "emr-containers",
             "L-E68AE712",
             "DescribeVirtualCluster API throttle burst quota",
-            25.0,
+            100.0,
         )
         .metered(call_count(EMR_CONTAINERS_USAGE, "DescribeVirtualCluster"))
         .describe(

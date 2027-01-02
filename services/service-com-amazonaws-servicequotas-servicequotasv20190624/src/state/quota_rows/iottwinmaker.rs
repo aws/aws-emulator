@@ -72,8 +72,12 @@ fn allowed_per_container_description(counted: &str, container: &str) -> String {
 ///
 /// It states four more: the SCENES of one workspace (`L-8E0F7923`), the resources one
 /// TwinMaker IMPORT job may carry (`L-8537DB8F`), the PROPERTIES of one component type or
-/// component (`L-D8DF6F6C`) — each at the limit it publishes for that code — and the SIZE of
-/// a component type's composition tree (`L-62EFDD1A`), so those rows are published below too.
+/// component (`L-D8DF6F6C`) — each at the limit it publishes for that code — and the COMPONENT
+/// TYPES of a component type's composition tree (`L-62EFDD1A`), at the limit it publishes for
+/// it, so those rows are published below too, each with the sentence that listing states
+/// under its own code. It states one further plane, published below under its own code: the
+/// metadata transfer jobs one account may have IN QUEUE (`L-F123ACD6`), at the limit it
+/// publishes for it.
 ///
 /// This service states a SIZE's unit in the sentence rather than in `Unit`, which is what
 /// the recorded sentence of its import-file row does, so such a row is published counted.
@@ -160,10 +164,12 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
         // one workspace, the resources ONE TwinMaker IMPORT job may carry — the import half of
         // the pair whose export half is published under `L-43909161` above, so it carries that
         // class's sentence — and the PROPERTIES one component type or component may declare.
-        // The sentences of the scene and property planes are not among the data available
-        // here, so each carries the counted class's wording around its own resource and
-        // container, replaced the moment the row's own can be sourced.
-        allowed_per_container("L-8E0F7923", "scenes", "workspace", 100.0),
+        // The scene and property planes carry the sentence that listing states under their own
+        // codes: the scenes are counted as the ones WITHIN a workspace, and the properties as
+        // the ones that may be DEFINED ON a component type or ADDED TO any given component
+        // instance, so neither takes the counted class's "allowed per" wording.
+        allowed_per_container("L-8E0F7923", "scenes", "workspace", 100.0)
+            .describe("The maximum number of scenes within a workspace."),
         quota("Number of TwinMaker import resources per job", 100_000.0)
             .code("L-8537DB8F")
             .describe(&job_resources_description("TwinMaker import resources")),
@@ -172,18 +178,33 @@ pub(in crate::state) fn iottwinmaker_quotas() -> Vec<QuotaRow> {
             "properties",
             "component type or component",
             800.0,
+        )
+        .describe(
+            "The maximum number of properties that can be defined on a component type or \
+             added to any given component instance.",
         ),
-        // The SIZE of one component type's composition tree, published under the code the
-        // recorded listing binds that plane to: the plane beside the composition-tree DEPTH
-        // published under `L-6B0BA854` above, counted the way this service counts its trees.
-        // Neither the limit nor the sentence of this row is among the data available here, so
-        // it carries the limit this service publishes for the component types of one workspace
-        // — the tree's own population — and the voice its sourced composition-tree row is
-        // worded in; both are a choice of this catalog rather than published facts, replaced
-        // the moment the row's own can be sourced.
-        quota("Component type composition tree size", 1_000.0)
+        // The COMPONENT TYPES one component type's composition tree may hold, published under
+        // the code the recorded listing binds that plane to: the plane beside the
+        // composition-tree DEPTH published under `L-6B0BA854` above, at the limit and with the
+        // sentence that listing states under this code — which counts the component types IN
+        // the tree rather than measuring the tree itself.
+        quota("Component type composition tree size", 50.0)
             .code("L-62EFDD1A")
-            .describe("The maximum size of a component type composition tree."),
+            .describe(
+                "The maximum number of component types in a component type composition tree.",
+            ),
+        // The metadata transfer jobs one account may have IN QUEUE, published under the code
+        // and at the limit the recorded listing states for it — a count of the jobs waiting
+        // rather than of what one job carries, so it takes neither the job-resource class's
+        // voice nor a window or metric. Its SENTENCE is not among the data available here, so
+        // it carries the counted form around the plane its own name states, replaced the
+        // moment the row's own can be sourced.
+        quota("Number of metadata transfer jobs in queue", 10.0)
+            .code("L-F123ACD6")
+            .describe(&format!(
+                "{}.",
+                maximum_number_phrase("metadata transfer jobs in queue")
+            )),
     ]
 }
 

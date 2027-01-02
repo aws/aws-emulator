@@ -84,9 +84,17 @@ fn rds_resource_plane(code: &str, quota_name: &str, value: f64, resource: &str) 
 /// the sentence it states) and the SIZE one Data API JSON response string may reach
 /// (`L-C0506D15`, at the limit, in the megabytes and with the sentence it states) — so each
 /// is published below under its own code, beside two more it binds: the DB CLUSTER plane of
-/// the account (`L-952B80B8`, at the limit, over the one-hour window and under its own
-/// `DBClusters` series) and the AUTHORIZATIONS of one DB SECURITY GROUP (`L-AA8B1026`, with
-/// the sentence it states for the code).
+/// the account (`L-952B80B8`, at the limit, over the one-hour window, under its own
+/// `DBClusters` series and with the sentence it states for the code) and the AUTHORIZATIONS of
+/// one DB SECURITY GROUP (`L-AA8B1026`, with the sentence it states for the code).
+///
+/// It states two further resource planes of this service, each published below under the code
+/// it names and metered the way every resource plane here is: the CUSTOM ENGINE VERSIONS of
+/// the account (`L-A399AC0B`, at the limit, under its own `CustomEngineVersions` series) and
+/// the storage ALL the account's DB instances may take together (`L-7ADDB58A`, at the limit,
+/// under its `AllocatedStorage` series). It binds one more code to a resource plane of this
+/// service whose own quota it does not name (`L-732153D0`), published below under the plane
+/// the catalog's sourced rows leave unpublished and marked where it is built.
 pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
     vec![
         // The read-replica plane of ONE primary DB instance, metered like the rows
@@ -352,11 +360,11 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
         // the one-hour window and under the `ResourceCount` series the recorded listing states
         // for it — a resource plane of this service like the instance plane published under
         // `L-7B6409FD` above, so it carries that class's window and metric. Its sentence is
-        // not among the data available here, so it carries the counted-plane wording this
-        // service's sourced per-account planes are published in, replaced the moment the row's
-        // own can be sourced.
+        // that listing's too, which counts the AURORA clusters of the account rather than the
+        // DB clusters of every engine.
         rds_resource_plane("L-952B80B8", "DB clusters", 40.0, "DBClusters").describe(
-            "The maximum number of DB clusters allowed in this account in the current Region",
+            "The maximum number of Aurora clusters allowed in this account in the current \
+             Region",
         ),
         // The AUTHORIZATION plane of one DB SECURITY GROUP, published under the code, with the
         // adjustability — a hard limit — over the one-hour window and under the
@@ -376,6 +384,59 @@ pub(in crate::state) fn rds_quotas() -> Vec<QuotaRow> {
         )
         .fixed()
         .describe("Number of security group authorizations per DB security group"),
+        // The CUSTOM ENGINE VERSION plane of the account, published under the code, at the
+        // limit, over the one-hour window and under the `CustomEngineVersions` series the
+        // recorded listing states for it — a resource plane of this service, so it carries that
+        // class's window and `ResourceCount` metric. Its sentence is not among the data
+        // available here, so it carries the counted-plane wording this service's sourced
+        // per-account planes are published in, replaced the moment the row's own can be
+        // sourced.
+        rds_resource_plane(
+            "L-A399AC0B",
+            "Custom engine versions",
+            40.0,
+            "CustomEngineVersions",
+        )
+        .describe(
+            "The maximum number of custom engine versions allowed in this account in the \
+             current Region",
+        ),
+        // The storage ALL the account's DB instances may take together, published under the
+        // code, at the limit and under the `AllocatedStorage` series the recorded listing
+        // states for it: a plane of the account metered like every other resource plane here,
+        // so it carries the one-hour window and the `ResourceCount` metric of the class. Its
+        // sentence is not among the data available here, so it carries the counted-plane
+        // wording of this service's sourced per-account planes, replaced the moment the row's
+        // own can be sourced.
+        rds_resource_plane(
+            "L-7ADDB58A",
+            "Total storage for all DB instances",
+            100_000.0,
+            "AllocatedStorage",
+        )
+        .describe(
+            "The maximum total storage for all DB instances allowed in this account in the \
+             current Region",
+        ),
+        // UNSOURCED BINDING: no source available here names the quota Amazon RDS publishes
+        // under `L-732153D0`. The DB SECURITY GROUP plane of the account is the one plane this
+        // catalog's sourced rows leave unpublished while publishing what is counted INSIDE it
+        // (the authorizations of one such group, under `L-AA8B1026` above), so the code carries
+        // that plane rather than resolving to nothing. Its limit is the one the "Quotas and
+        // constraints for Amazon RDS" page publishes for the plane and its series the
+        // series-name form this service's metered planes carry; both are a form of this catalog
+        // rather than published facts, and the row is replaced the moment its own can be
+        // sourced.
+        rds_resource_plane(
+            "L-732153D0",
+            "DB security groups",
+            25.0,
+            "DBSecurityGroups",
+        )
+        .describe(
+            "The maximum number of DB security groups allowed in this account in the current \
+             Region",
+        ),
     ]
 }
 

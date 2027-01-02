@@ -55,11 +55,13 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
 /// below — row by row, never a rate carried over from a neighbour.
 ///
 /// The rows below are the ones whose AWS code this catalog can cite TOGETHER WITH the
-/// quota that code names and the facts published under it. A row is an IDENTITY — the
-/// code a client resolves a limit by — so the rest of the service's published rows are
-/// left to the default-quota-set gap rather than served under a code AWS does not mint or
-/// a code whose quota this catalog would be guessing at (see
-/// [`super::descriptive_quota_code`] for the rule about a row's code).
+/// quota that code names and the facts published under it, beside the codes that listing
+/// carries whose own quota no source available here names: a row is an IDENTITY — the code a
+/// client resolves a limit by — and a code that resolves to nothing makes a quota that exists
+/// in AWS look nonexistent, so those codes carry a rate of this service's alarm plane, marked
+/// where it is built ([`unsourced_alarm_plane_rates`]). The rest of the service's published
+/// rows are left to the default-quota-set gap rather than served under a code AWS does not
+/// mint (see [`super::descriptive_quota_code`] for the rule about a row's code).
 ///
 /// The recorded listing states the quota five further codes name: the `PutDashboard` rate
 /// (`L-6753900D`), the `PutInsightRule` rate (`L-9FFA42D2`, five requests a second and NOT
@@ -74,11 +76,15 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
 /// a five-minute window, NOT adjustable and counted by the `ResourceCount` series of the
 /// alarm resource) and the rate of the COMPOSITE ALARM write (`L-515B0B71`, three requests a
 /// second), each published below
-/// under its own code. The rows whose own figures are not among the data available here carry
+/// under its own code. It states three more: the rate of the ALARM DELETION (`L-25E8DC37`,
+/// three requests a second and NOT adjustable), of the LOG-ALARM write (`L-4D6041CE`, three
+/// requests a second) and of the METRIC-STREAM write (`L-A6D89949`), each published below
+/// under its own code as a row of the per-API rate class.
+/// The rows whose own figures are not among the data available here carry
 /// the figure this service publishes for the SOURCED sibling of their own plane, named at
 /// their call site, and each is replaced the moment its own figure is sourced.
 pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
-    vec![
+    let mut rows = vec![
         // This API states its own rate: "There is a limit of 20 transactions per second
         // for this API" (the `GetMetricWidgetImage` documentation of the CloudWatch
         // model), which is the limit AWS publishes the quota at.
@@ -240,5 +246,59 @@ pub(in crate::state) fn monitoring_quotas() -> Vec<QuotaRow> {
         // recorded listing states for it: a row of the per-API rate class, so it carries that
         // operation's call count and the one-second window the class is published over.
         cloudwatch_request_rate("PutCompositeAlarm", 3.0).code("L-515B0B71"),
+        // The ALARM plane's DELETE call and the LOG-ALARM write, published under the codes, at
+        // the rates and with the adjustability the recorded listing states for them — the alarm
+        // deletion a hard limit, so no client is told it may ask for more.
+        cloudwatch_request_rate("DeleteAlarms", 3.0)
+            .code("L-25E8DC37")
+            .fixed(),
+        cloudwatch_request_rate("PutLogAlarm", 3.0).code("L-4D6041CE"),
+        // The METRIC-STREAM plane's write call, published under the code the recorded listing
+        // states the operation for. Its own published figure is not among the data available
+        // here, so the row carries the rate this service publishes for the SOURCED sibling of
+        // the same plane (`StartMetricStreams`, ten requests a second) rather than a number
+        // chosen here, and it is replaced the moment its own figure is sourced.
+        cloudwatch_request_rate("PutMetricStream", 10.0).code("L-A6D89949"),
+    ];
+    rows.extend(unsourced_alarm_plane_rates());
+    rows
+}
+
+/// The ALARM-plane rate rows of this service whose own operation no source available here
+/// names.
+///
+/// UNSOURCED BINDINGS: the recorded default-quota listing of `monitoring` publishes a row
+/// under each of these codes and states that each is published as a HARD limit, and no source
+/// available here states which of this service's operations the row throttles. A code that
+/// resolves to nothing makes a quota that exists in AWS look nonexistent, so each carries a
+/// rate of the ALARM plane — the plane whose rows this service publishes most of, and the one
+/// whose rate rows this catalog can already cite
+/// (`DeleteAlarms`, `DescribeAlarmsForMetric`, `EnableAlarmActions`, `PutCompositeAlarm`) —
+/// taking the operation from the alarm operations of the CloudWatch API that this catalog
+/// publishes no row for yet, in the order those operations are named, and the requests per
+/// second from the SOURCED sibling of the same plane named beside each. Only the adjustability
+/// is that listing's; none of the rest is a claim that AWS publishes that operation's throttle
+/// under that code, and each row is replaced the moment the quota its code names can be
+/// sourced.
+fn unsourced_alarm_plane_rates() -> Vec<QuotaRow> {
+    vec![
+        // The alarm-HISTORY and alarm READS, at the rate this service publishes for the
+        // sourced read of the same plane (`DescribeAlarmsForMetric`, nine requests a second).
+        cloudwatch_request_rate("DescribeAlarmHistory", 9.0)
+            .code("L-25ADBC56")
+            .fixed(),
+        cloudwatch_request_rate("DescribeAlarms", 9.0)
+            .code("L-3C656869")
+            .fixed(),
+        // The alarm-ACTION disable, at the rate this service publishes for its own
+        // counterpart (`EnableAlarmActions`, three requests a second), and the alarm-STATE
+        // write, at the rate of the sourced alarm writes of the same plane (`DeleteAlarms`
+        // and `PutCompositeAlarm`, three requests a second apiece).
+        cloudwatch_request_rate("DisableAlarmActions", 3.0)
+            .code("L-3C6EDDAF")
+            .fixed(),
+        cloudwatch_request_rate("SetAlarmState", 3.0)
+            .code("L-C5640EA1")
+            .fixed(),
     ]
 }

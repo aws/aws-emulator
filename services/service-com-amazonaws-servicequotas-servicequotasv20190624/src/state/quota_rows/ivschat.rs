@@ -59,7 +59,10 @@ fn ivschat_created_plane(counted: &str) -> String {
 /// CONCURRENT CONNECTION plane of the chat service (`L-2D7A45DA`, metered by this service's
 /// `AWS/Usage` resource count). It also publishes the rate of the message SEND operation
 /// (`L-B11841BF`) and the rate of the messaging requests ONE CONNECTION may make
-/// (`L-B96AB553`), each under the code and at the limit that listing states for it. The rest
+/// (`L-B96AB553`), each under the code and at the limit that listing states for it, together
+/// with the sentence published under the per-connection code. It publishes the rate of the
+/// message DELETE operation too (`L-766F0845`), at the limit and over the one-second window
+/// that listing states for it, so that row is published below as well. The rest
 /// of this service's published catalog names no code
 /// this catalog can cite for the quota it publishes, so it is left to the default-quota-set
 /// gap rather than published under a code this catalog would be guessing at.
@@ -113,21 +116,24 @@ pub(in crate::state) fn ivschat_quotas() -> Vec<QuotaRow> {
         // requests to the message-send operation the account may make each second, a row of
         // the per-operation rate class above, and the messaging requests ONE CONNECTION may
         // make each second — a rate counted on the connection rather than on an operation, so
-        // its name states the plane it is counted on and its sentence words that plane the way
-        // the class words its own. Each is published under its own code at the limit that
-        // listing states for it; the sentence published under the per-connection code is not
-        // among the data available here, so that row carries the class's wording and is
-        // replaced the moment its own can be sourced. The per-connection rate is the one row
-        // of this service's rate rows that listing publishes as a HARD limit.
+        // its name states the plane it is counted on and its SENTENCE is the one that listing
+        // states under the code, which words the plane as the requests A CHAT CONNECTION may
+        // make per second rather than as the class's own per-room plane. Each is published
+        // under its own code at the limit that listing states for it. The per-connection rate
+        // is the one row of this service's rate rows that listing publishes as a HARD limit.
         ivschat_request_rate("L-B11841BF", "SendMessage", 1_000.0),
         quota("Rate of messaging requests per connection", 10.0)
             .code("L-B96AB553")
             .fixed()
             .period(1, "SECOND")
             .describe(
-                "The maximum number of messaging requests that can be made per second per \
-                 connection.",
+                "The maximum number of messaging requests that a chat connection can make \
+                 per second.",
             ),
+        // The rate of the message DELETE operation, a row of the per-operation rate class
+        // above: the recorded listing publishes it under this code at the limit, over the
+        // one-second window and with the class's own sentence around that operation's name.
+        ivschat_request_rate("L-766F0845", "DeleteMessage", 100.0),
     ]
 }
 
