@@ -88,14 +88,20 @@ const CATALOG_SIGNING_NAME: &str = "glue";
 const CATALOG_CREATE_TABLE_TARGET: &str = "AWSGlue.CreateTable";
 const CATALOG_UPDATE_TABLE_TARGET: &str = "AWSGlue.UpdateTable";
 
-/// How long ONE call to the catalog is given to answer.
+/// How long the WHOLE registration leg of one run is given to answer — every table of every
+/// destination it registers, together.
 ///
-/// CHOSEN, not documented, and generous: the call is made in this process, so what it stands
-/// for is a catalog that does not answer at all rather than one that is slow. A registration
-/// this elapses on is reported AS a registration the catalog did not make
-/// ([`CATALOG_REFUSED_REGISTRATION`]), which is what keeps a run whose catalog cannot be
-/// reached from standing in a non-terminal status: the run is still the transfer it performed.
-const CATALOG_CALL_BUDGET: ::std::time::Duration = ::std::time::Duration::from_secs(10);
+/// CHOSEN, not documented. It is ONE allowance over the leg rather than one per call, because
+/// what a client waits for is the RUN: a run reports its terminal `executionStatus` only once
+/// the registration leg is over, so a per-call allowance would multiply by the tables a
+/// definition registers and leave the run non-terminal for as long as that product — which is a
+/// run no client can tell from one still going. Every call is made in this process, so what the
+/// allowance stands for is a catalog that does not answer at all rather than one that is slow,
+/// and it sits far above what an in-process call takes. A registration it elapses on is reported
+/// AS a registration the catalog did not make ([`CATALOG_REFUSED_REGISTRATION`]), which is what
+/// keeps a run whose catalog cannot be reached from standing in a non-terminal status: the run
+/// is still the transfer it performed.
+const CATALOG_REGISTRATION_BUDGET: ::std::time::Duration = ::std::time::Duration::from_secs(5);
 
 /// The `TableType` the catalog records for a table whose data stands in an object store rather
 /// than in a store the catalog manages ("Glue will create tables with the `EXTERNAL_TABLE`
@@ -398,13 +404,24 @@ pub async fn register_run_output(
     region: &str,
     registration: &CatalogRegistration<'_>,
 ) -> Vec<MetadataCatalogDetail> {
+    // The allowance the WHOLE leg shares, opened before the first table is registered: from here
+    // the run's terminal status is at most this far away, whatever the catalog does and however
+    // many tables this registration names ([`CATALOG_REGISTRATION_BUDGET`]).
+    let registering_until = ::std::time::Instant::now() + CATALOG_REGISTRATION_BUDGET;
     let mut details = Vec::new();
     for output in &registration.outputs {
         for (table, prefix) in registration.tables(output) {
-            let registered =
-                register_table(callback, region, registration, &table, output, &prefix)
-                    .await
-                    .is_ok();
+            let registered = register_table(
+                callback,
+                region,
+                registration,
+                &table,
+                output,
+                &prefix,
+                registering_until,
+            )
+            .await
+            .is_ok();
             details.push(MetadataCatalogDetail {
                 catalog_type: Some(CATALOG_TYPE_GLUE.to_string()),
                 table_name: Some(table),
@@ -439,6 +456,7 @@ async fn register_table(
     table: &str,
     output: &CatalogedOutput,
     prefix: &str,
+    registering_until: ::std::time::Instant,
 ) -> Result<(), ()> {
     if table.is_empty() || table.len() > MAX_TABLE_NAME {
         return Err(());
@@ -471,25 +489,46 @@ async fn register_table(
         "DatabaseName": registration.catalog.database_name,
         "TableInput": table_input,
     });
-    if catalog_call(callback, region, CATALOG_CREATE_TABLE_TARGET, &payload)
-        .await
-        .is_ok()
+    if catalog_call(
+        callback,
+        region,
+        CATALOG_CREATE_TABLE_TARGET,
+        &payload,
+        registering_until,
+    )
+    .await
+    .is_ok()
     {
         return Ok(());
     }
     // The catalog already holds a table under this name — which is the case on every run after
     // the first for the table that stands for the newest schema version — so the registration
     // brings that table up to what this run wrote.
-    catalog_call(callback, region, CATALOG_UPDATE_TABLE_TARGET, &payload).await
+    catalog_call(
+        callback,
+        region,
+        CATALOG_UPDATE_TABLE_TARGET,
+        &payload,
+        registering_until,
+    )
+    .await
 }
 
 /// Make one call to the Data Catalog, answering whether it was served.
+///
+/// `registering_until` is the instant the whole leg's allowance runs out: the call is given what
+/// is left of it, and a leg whose allowance is already spent makes no further call at all.
 async fn catalog_call(
     callback: &EmbeddedEmulator,
     region: &str,
     target: &str,
     payload: &::serde_json::Value,
+    registering_until: ::std::time::Instant,
 ) -> Result<(), ()> {
+    let left = registering_until.saturating_duration_since(::std::time::Instant::now());
+    if left.is_zero() {
+        return Err(());
+    }
     let host = format!("{CATALOG_SIGNING_NAME}.{region}.amazonaws.com");
     let body = ::serde_json::to_vec(payload).map_err(|_| ())?;
     let mut request = ::http::Request::builder()
@@ -521,14 +560,11 @@ async fn catalog_call(
     ))
     .map_err(|_| ())?;
     let connector = callback.http_connector();
-    // The catalog is another service of this process, so a call that does not answer inside its
-    // allowance is one nothing is going to answer: the registration is reported as refused
-    // rather than awaited for ever.
-    let answered = ::tokio::time::timeout(
-        CATALOG_CALL_BUDGET,
-        HttpConnector::call(&connector, request),
-    )
-    .await
+    // The catalog is another service of this process, so a call that does not answer inside what
+    // is left of the leg's allowance is one nothing is going to answer: the registration is
+    // reported as refused rather than awaited for ever, and the run it belongs to reaches its
+    // terminal status instead of standing in progress behind it.
+    let answered = ::tokio::time::timeout(left, HttpConnector::call(&connector, request)).await
     .map_err(|_| ())?
     .map_err(|_| ())?;
     if (200..300).contains(&answered.status().as_u16()) {
