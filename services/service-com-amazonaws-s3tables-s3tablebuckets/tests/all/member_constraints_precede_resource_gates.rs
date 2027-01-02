@@ -26,7 +26,7 @@
 //! CONSTRAINT class the value broke (a `@range` minimum, an enumerated set), how
 //! deep in the request the member sat (two structures down in a body, one
 //! structure down), which operation carried it, the width the refused number
-//! arrives in on the wire, which of the two layers words the refusal, and — the
+//! arrives in on the wire, and — the
 //! point of this suite — the state of the
 //! resource the call addresses, which is what decides the gate the refusal would
 //! otherwise have reached. The bounds and value sets quoted below are the
@@ -74,11 +74,11 @@ fn at_least(limit: i64) -> String {
     format!("Member must have value greater than or equal to {limit}")
 }
 
-/// The fixed sentence this service states a storage class outside the modelled
-/// enumerated set with (`StorageClass` declares `STANDARD`,
-/// `INTELLIGENT_TIERING`, `smithy_query(query="shape", shape="StorageClass")`),
-/// spelled out here rather than read from the crate.
-const INVALID_STORAGE_CLASS: &str = "The specified storage class is not valid.";
+/// The requirement an enum constraint states over the value set the MODEL
+/// declares for `StorageClass` (`STANDARD`, `INTELLIGENT_TIERING`,
+/// `smithy_query(query="shape", shape="StorageClass")`), stated sorted.
+const STORAGE_CLASS_REQUIREMENT: &str =
+    "Member must satisfy enum value set: [INTELLIGENT_TIERING, STANDARD]";
 
 /// The whole sentence one refused member produces.
 fn expected_message(member_path: &str, requirement: &str) -> String {
@@ -108,29 +108,6 @@ fn assert_parameter_refusal(reply: &Reply, case: &str, member_path: &str, requir
         reply.message(),
         expected_message(member_path, requirement),
         "case {case:?}: expected the validator's envelope, got {actual:?}",
-        actual = reply.message()
-    );
-}
-
-/// Assert that `reply` is a refusal the SERVICE words itself: HTTP 400 under the
-/// one client-input error this model declares, carrying `sentence` whole.
-fn assert_service_refusal(reply: &Reply, case: &str, sentence: &str) {
-    assert_eq!(
-        reply.status, 400,
-        "case {case:?}: expected status 400, got {status} {body}",
-        status = reply.status,
-        body = reply.body
-    );
-    assert_eq!(
-        reply.error_code.as_deref(),
-        Some(SERVICE_REFUSAL),
-        "case {case:?}: expected the service's own code {SERVICE_REFUSAL}, got {actual:?}",
-        actual = reply.error_code
-    );
-    assert_eq!(
-        reply.message(),
-        sentence,
-        "case {case:?}: expected the service's fixed sentence, got {actual:?}",
         actual = reply.message()
     );
 }
@@ -343,13 +320,11 @@ async fn the_read_after_a_refused_put_still_answers_the_tables_own_gate() {
 async fn another_member_class_is_refused_in_front_of_its_own_resource_lookup_too() {
     let emulator = Emulator::new();
 
-    // The rule is not the retention member's, and it is not one layer's either: a
+    // The rule is not the retention member's, and it is not one member's either: a
     // second constraint class, on a member one structure down in another
     // operation's body, is refused just as early — the bucket the call addresses
     // is never looked up, so a bucket that exists and an ARN nothing is stored
-    // under answer alike. This member IS one the service words a sentence for, so
-    // the refusal arrives in the service's own envelope; what it shares with the
-    // rows above is WHEN it happens.
+    // under answer alike.
     // Created naming the class that is NOT the default a bucket falls back to,
     // so the read below distinguishes the class the create named from a class a
     // refused put might have written.
@@ -378,7 +353,12 @@ async fn another_member_class_is_refused_in_front_of_its_own_resource_lookup_too
             let refused = emulator
                 .put_table_bucket_storage_class(REGION, bucket, &json!({ "storageClass": class }))
                 .await;
-            assert_service_refusal(&refused, &case, INVALID_STORAGE_CLASS);
+            assert_parameter_refusal(
+                &refused,
+                &case,
+                "storageClassConfiguration.storageClass",
+                STORAGE_CLASS_REQUIREMENT,
+            );
         }
     }
 

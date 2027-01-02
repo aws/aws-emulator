@@ -1721,11 +1721,11 @@ pub fn stored_encryption(
 /// refused: one of the modeled storage classes, or the request names a class
 /// this service has no storage for.
 ///
-/// The refusal is the one FIXED sentence this service words that member's class
-/// with ([`INVALID_STORAGE_CLASS_MESSAGE`]) — the same sentence the boundary's own
-/// refusal of a value outside the modelled set carries ([`crate::service`]), so
-/// one member is refused one way however the value failed and nothing of the
-/// request comes back.
+/// The member targets a modeled enum, so a value outside that set is refused by
+/// the request validator in front of the service, naming the member path and the
+/// values the type admits ([`crate::service`]) — reaching this refusal would
+/// mean the model changed under us, and a resource is never left stored under a
+/// class this service has no storage for.
 pub fn stored_storage_class(storage_class: &str) -> Result<StorageClass, String> {
     StorageClass::from_wire(storage_class)
         .ok_or_else(|| INVALID_STORAGE_CLASS_MESSAGE.to_string())
@@ -2122,9 +2122,11 @@ pub const CROSS_REGION_KMS_KEY_MESSAGE: &str = "Cross region KMS keys are not su
 
 /// How this service states a storage class it has no storage for — the
 /// `storageClass` member of every `storageClassConfiguration`, which the model
-/// targets at the `StorageClass` enum. FIXED text, as
-/// [`INVALID_SSE_ALGORITHM_MESSAGE`]: it names the CLASS of the failure and
-/// neither echoes the value nor lists the classes this service does store in.
+/// targets at the `StorageClass` enum. The request validator in front of the
+/// service refuses a value outside that enum, so this is the sentence of the
+/// defensive refusal behind it, for a value that enum would have to gain a
+/// stored form for. FIXED text: it names the CLASS of the failure and neither
+/// echoes the value nor lists the classes this service does store in.
 pub const INVALID_STORAGE_CLASS_MESSAGE: &str = "The specified storage class is not valid.";
 
 /// How this service states a create or a rename that names no table at all — a

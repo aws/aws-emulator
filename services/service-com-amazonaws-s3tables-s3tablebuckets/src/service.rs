@@ -269,15 +269,13 @@ fn configuration_sentence(violation: &Violation) -> Option<&'static str> {
         ("strategy", ViolationKind::EnumValue(_)) => {
             Some(crate::state::INVALID_COMPACTION_STRATEGY_MESSAGE)
         }
-        // The storage class a table or a table bucket is stored in: the model
-        // targets this member at the `StorageClass` enum, so a value outside
-        // that set names no storage this service has. Read off the LEAF, so the
-        // one sentence answers every operation carrying a
-        // `storageClassConfiguration` — the two creates and the put that sets a
-        // bucket's default.
-        ("storageClass", ViolationKind::EnumValue(_)) => {
-            Some(crate::state::INVALID_STORAGE_CLASS_MESSAGE)
-        }
+        // The storage class a table or a table bucket is stored in is
+        // deliberately absent: a value outside the `StorageClass` enum is
+        // refused by the parameter validator in FRONT of this service, which
+        // names the member path and the set the type admits
+        // ([`super::parameter_validation`]), at every operation carrying a
+        // `storageClassConfiguration` — the two creates, the migration start
+        // and the put that sets a bucket's default.
         _ => None,
     }
 }
@@ -410,11 +408,12 @@ fn stated_sentence(violation: &Violation) -> Option<String> {
 /// * a class this service validates itself — the names a create gives a
 ///   resource, the ARNs an operation is addressed by, the encryption, format and
 ///   metadata members it will not act on, and the members of a configuration's
-///   value (its status, its storage class, its compaction strategy, the numbers
+///   value (its status, its compaction strategy, the numbers
 ///   a maintenance task counts in) — is
 ///   the service's own refusal: its modelled `BadRequestException`, worded with
 ///   the one sentence it states that class with;
-/// * every other class is refused by the parameter validator in front of the
+/// * every other class — including the storage class a configuration names — is
+///   refused by the parameter validator in front of the
 ///   service, which answers under its own code and envelope — the code is not
 ///   one of this model's shapes precisely because the refusal is not the
 ///   service's. Nothing of that envelope is worded in this crate: see

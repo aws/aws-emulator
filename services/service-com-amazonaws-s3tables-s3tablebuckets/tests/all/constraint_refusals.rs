@@ -7,7 +7,7 @@
 //! — `BadRequestException`, HTTP 400, which every operation declares — and, for
 //! the member classes it words itself (a table bucket name, a table name, a
 //! name a create did not supply at all, a namespace name, a namespace naming
-//! more than one part, a storage class, a table bucket ARN, a taggable
+//! more than one part, a table bucket ARN, a taggable
 //! resource's ARN), with one FIXED sentence that takes nothing from the
 //! request. The same holds of the conflict a resident namespace name answers
 //! with, which is the other refusal this service states as fixed text.
@@ -54,7 +54,6 @@ const INVALID_TABLE_NAME: &str = "The specified table name is not valid.";
 /// The sentence the service states for a table name that was not supplied at all
 /// — a different class from the one above, and it closes with no period.
 const TABLE_NAME_NOT_SPECIFIED: &str = "A table name is not specified";
-const INVALID_STORAGE_CLASS: &str = "The specified storage class is not valid.";
 const MULTIPART_NAMESPACE: &str = "Multipart namespaces are not supported.";
 const INVALID_NAMESPACE_NAME: &str =
     "The specified namespace name isn’t valid. Specify a different namespace name, and then try \
@@ -224,20 +223,6 @@ fn fixed_sentence_cases() -> Vec<RefusalCase> {
             body: Some(json!({ "namespace": ["n".repeat(256)] })),
             message: INVALID_NAMESPACE_NAME,
         },
-        RefusalCase {
-            // The storage class a table is created in: a value outside the
-            // modelled enumerated set is a class this service has no storage
-            // for, and it states so itself.
-            label: "a storage class outside the modelled enumerated set".to_string(),
-            method: "PUT",
-            path: format!("/tables/{}/resident", encode(&arn)),
-            body: Some(json!({
-                "name": "resident",
-                "format": "ICEBERG",
-                "storageClassConfiguration": { "storageClass": "ULTRA" },
-            })),
-            message: INVALID_STORAGE_CLASS,
-        },
     ];
 
     for malformed in &malformed_bucket_arns {
@@ -362,6 +347,21 @@ async fn a_refusal_this_service_states_no_sentence_for_is_the_parameter_validato
             format!("/tables/{}/resident", encode(&arn)),
             Some(json!({ "format": "ICEBERG" })),
             "name",
+        ),
+        (
+            // The storage class a table is created in: the model targets the
+            // member at an enumerated type, and a value outside that type's set
+            // is refused for the SHAPE of the parameter.
+            // `storage_class_enum_refusals.rs` pins the whole clause.
+            "a table create naming a storage class outside the modelled set",
+            "PUT",
+            format!("/tables/{}/resident", encode(&arn)),
+            Some(json!({
+                "name": "resident",
+                "format": "ICEBERG",
+                "storageClassConfiguration": { "storageClass": "ULTRA" },
+            })),
+            "storageClassConfiguration.storageClass",
         ),
     ];
 

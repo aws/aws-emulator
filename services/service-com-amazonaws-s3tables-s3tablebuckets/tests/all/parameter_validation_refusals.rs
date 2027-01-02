@@ -34,8 +34,8 @@
 //! sentence: the bracketed list states the values the type admits SORTED,
 //! whatever order the model declares them in, and the order belongs to the
 //! enumerated TYPE rather than to the member, the operation, the depth or the
-//! request that carried the value. The rows for it carry the one enumerated type
-//! of this model the service words no sentence of its own for — declared in an
+//! request that carried the value. The rows for it carry an enumerated type of
+//! this model — declared in an
 //! order that is NOT its sorted one — on a query member of a listing, in the
 //! spellings a refused value arrives in; a test of its own reads the set off the
 //! service's own message and holds it to the sorted order of the model's
@@ -92,11 +92,11 @@ fn enum_requirement(value_set: &str) -> String {
 }
 
 /// The spellings of a value outside `StorageClass` a caller can send: a name no
-/// storage class carries, an admitted value in the wrong case, a name of another
-/// service's storage tier, and the empty string. The refusal they draw is the
-/// SERVICE's own fixed sentence rather than this validator's envelope (which
-/// `constraint_refusals.rs` and `create_table_parameter_refusals.rs` pin), so
-/// they are here only for the rows that show such a refusal has no effect.
+/// storage class carries, another one, an admitted value in the wrong case, a
+/// name of another service's storage tier, and the empty string. Each draws this
+/// validator's envelope naming `storageClassConfiguration.storageClass`, whose
+/// whole clause `storage_class_enum_refusals.rs` spans; they are here for the
+/// rows that show such a refusal has no effect.
 const REFUSED_STORAGE_CLASSES: [&str; 5] = [
     "ULTRA_FAST_TIER",
     "NOT_A_REAL_STORAGE_CLASS",
@@ -604,6 +604,12 @@ async fn a_refused_class_changes_nothing_and_every_admitted_class_is_served() {
             "case {class:?}: expected status 400, got {status} {body}",
             status = refused.status,
             body = refused.body
+        );
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some(PARAMETER_VALIDATION),
+            "case {class:?}: expected error type {PARAMETER_VALIDATION}, got {actual:?}",
+            actual = refused.error_code
         );
         let after = reported(&emulator, &bucket, class).await;
         assert_eq!(

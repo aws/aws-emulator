@@ -3,10 +3,13 @@
 //! WHEN `CreateTable` refuses a request member, and WHICH refusal a caller is
 //! told about.
 //!
-//! RULE: S3 Tables answers every refusal of a CreateTable request MEMBER with the
-//! one client-input error its model declares — `BadRequestException`, HTTP 400 —
-//! carrying the fixed sentence it words that member's class with, and it answers
-//! from the request alone: the member is judged before the table bucket and the
+//! RULE: S3 Tables answers a refusal of a CreateTable request MEMBER whose class
+//! it words itself with the one client-input error its model declares —
+//! `BadRequestException`, HTTP 400 — carrying that fixed sentence, and a member
+//! whose value a modelled constraint on its SHAPE rules out with the request
+//! validator's own code (`ValidationException`, HTTP 400) and envelope; either
+//! way it answers from the request alone: the member is judged before the table
+//! bucket and the
 //! namespace the request addresses are resolved, so the same request is refused
 //! the same way whether those resources exist or not, and the modelled
 //! `NotFoundException` (HTTP 404) is reserved for a request whose every member is
@@ -15,8 +18,8 @@
 //! `ConflictException`(409), `ForbiddenException`(403), `NotFoundException`(404),
 //! `TooManyRequestsException`(429) and `InternalServerErrorException`(500)
 //! (`smithy_query(query="operation", operation="CreateTable")`) — no validation
-//! shape at all, so a refusal that arrives under one is a refusal no SDK of this
-//! service can dispatch on.
+//! shape at all, which is what tells a client a refusal under that validator's
+//! code is of the request's shape rather than of anything the service decided.
 //!
 //! The classes and the constraints the rows below span are the model's own
 //! (`smithy_query(query="shape", shape="CreateTableRequest,Tags,TagKey,TagValue,
@@ -51,16 +54,19 @@ const REGION: &str = "us-east-1";
 /// The namespace the bucket below holds, and so the one a served create names.
 const NAMESPACE: &str = "ledger";
 
-/// The one client-input error this service's model declares, and the code every
-/// refusal below must carry.
+/// The one client-input error this service's model declares, and the code a
+/// refusal the service words itself must carry.
 const BAD_REQUEST: &str = "BadRequestException";
+
+/// The code the request validator in front of the service answers under, for a
+/// member whose SHAPE a modelled constraint rules out.
+const PARAMETER_VALIDATION: &str = "ValidationException";
 
 /// The fixed sentences, spelled out here rather than read from the crate, so this
 /// suite pins the wording itself. The two tag sentences close with no period, as
 /// the service's own tag sentences do not.
 const TABLE_NAME_NOT_SPECIFIED: &str = "A table name is not specified";
 const INVALID_TABLE_NAME: &str = "The specified table name is not valid.";
-const INVALID_STORAGE_CLASS: &str = "The specified storage class is not valid.";
 const INVALID_TAG_KEY_LENGTH: &str =
     "The provided tags are invalid. Tag key is empty or exceeds max length";
 const INVALID_TAG_VALUE_LENGTH: &str =
@@ -70,6 +76,12 @@ const INVALID_KMS_KEY_ARN: &str = "The specified KMS key ARN is invalid. Only ke
                                    supported.";
 const KMS_KEY_ARN_NOT_FOUND: &str = "The specified KMS key ARN does not exist.";
 const CROSS_REGION_KMS_KEY: &str = "Cross region KMS keys are not supported.";
+
+/// The requirement the validator states over `StorageClass`'s value set: the
+/// values the model declares for the type (`STANDARD`, `INTELLIGENT_TIERING`),
+/// stated sorted.
+const STORAGE_CLASS_REQUIREMENT: &str =
+    "Member must satisfy enum value set: [INTELLIGENT_TIERING, STANDARD]";
 
 /// The modelled bounds the rows are built from, so a row names a bound rather
 /// than a literal.
@@ -102,13 +114,15 @@ impl Addressed {
     }
 }
 
-/// One refused create: what it carries, and the sentence it must be answered
-/// with.
+/// One refused create: what it carries, the code it must be refused under, and
+/// the sentence it must be answered with.
 struct Case {
     label: String,
     /// The members the create's body carries beside `format`.
     body: Value,
-    message: &'static str,
+    /// The error code the refusal must arrive under.
+    code: &'static str,
+    message: String,
 }
 
 /// A create body naming `name`, with whatever `members` adds.
@@ -140,6 +154,14 @@ fn encryption(key: &str) -> Value {
     json!({ "encryptionConfiguration": { "sseAlgorithm": "aws:kms", "kmsKeyArn": key } })
 }
 
+/// The whole sentence the request validator states for one refused member.
+fn validation_message(member_path: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member_path}' failed to satisfy constraint: \
+         {requirement}"
+    )
+}
+
 /// Every member class a create is refused for, with `resident_key` — a key KMS
 /// holds in the Region of the request — for the rows that are about something
 /// other than the key.
@@ -152,33 +174,40 @@ fn cases(resident_key: &str) -> Vec<Case> {
         Case {
             label: "an empty table name".to_string(),
             body: request("", json!({})),
-            message: TABLE_NAME_NOT_SPECIFIED,
+            code: BAD_REQUEST,
+            message: TABLE_NAME_NOT_SPECIFIED.to_string(),
         },
         Case {
             label: "a table name holding an uppercase letter".to_string(),
             body: request("Ledger", json!({})),
-            message: INVALID_TABLE_NAME,
+            code: BAD_REQUEST,
+            message: INVALID_TABLE_NAME.to_string(),
         },
         Case {
             label: "a table name holding a hyphen".to_string(),
             body: request("daily-orders", json!({})),
-            message: INVALID_TABLE_NAME,
+            code: BAD_REQUEST,
+            message: INVALID_TABLE_NAME.to_string(),
         },
         Case {
             label: "a table name holding a space".to_string(),
             body: request("daily orders", json!({})),
-            message: INVALID_TABLE_NAME,
+            code: BAD_REQUEST,
+            message: INVALID_TABLE_NAME.to_string(),
         },
         Case {
             label: "a table name one character over the modelled maximum".to_string(),
             body: request(&"t".repeat(TABLE_NAME_MAX + 1), json!({})),
-            message: INVALID_TABLE_NAME,
+            code: BAD_REQUEST,
+            message: INVALID_TABLE_NAME.to_string(),
         },
     ];
 
     // The storage class: values outside the enumerated set, spelled as a class of
     // another service, an admitted value in the wrong case, a name no class
-    // carries, and nothing at all.
+    // carries, and nothing at all. The member's constraint is on its SHAPE, so
+    // the refusal is the request validator's, naming the member path and the set
+    // the type admits (`storage_class_enum_refusals.rs` spans the rule).
     for class in [
         "GLACIER",
         "standard",
@@ -189,7 +218,11 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: format!("the storage class {class:?}"),
             body: request("storage_class_row", storage_class(class)),
-            message: INVALID_STORAGE_CLASS,
+            code: PARAMETER_VALIDATION,
+            message: validation_message(
+                "storageClassConfiguration.storageClass",
+                STORAGE_CLASS_REQUIREMENT,
+            ),
         });
     }
 
@@ -205,7 +238,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: label.to_string(),
             body: request("tag_key_row", tags(&key, "value")),
-            message: INVALID_TAG_KEY_LENGTH,
+            code: BAD_REQUEST,
+            message: INVALID_TAG_KEY_LENGTH.to_string(),
         });
     }
 
@@ -224,7 +258,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: label.to_string(),
             body: request("tag_value_row", tags("owner", &value)),
-            message: INVALID_TAG_VALUE_LENGTH,
+            code: BAD_REQUEST,
+            message: INVALID_TAG_VALUE_LENGTH.to_string(),
         });
     }
 
@@ -258,7 +293,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: format!("the KMS key ARN: {label}"),
             body: request("kms_form_row", encryption(&key)),
-            message: INVALID_KMS_KEY_ARN,
+            code: BAD_REQUEST,
+            message: INVALID_KMS_KEY_ARN.to_string(),
         });
     }
     for (label, key) in [
@@ -284,7 +320,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: format!("the KMS key ARN in {label}"),
             body: request("kms_region_row", encryption(&key)),
-            message: CROSS_REGION_KMS_KEY,
+            code: BAD_REQUEST,
+            message: CROSS_REGION_KMS_KEY.to_string(),
         });
     }
     for (label, key) in [
@@ -304,7 +341,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
         cases.push(Case {
             label: format!("the KMS key ARN naming {label}"),
             body: request("kms_absent_row", encryption(&key)),
-            message: KMS_KEY_ARN_NOT_FOUND,
+            code: BAD_REQUEST,
+            message: KMS_KEY_ARN_NOT_FOUND.to_string(),
         });
     }
 
@@ -314,7 +352,8 @@ fn cases(resident_key: &str) -> Vec<Case> {
     cases.push(Case {
         label: "a name and a storage class both outside their constraints".to_string(),
         body: request("Mixed_Case", storage_class("GLACIER")),
-        message: INVALID_TABLE_NAME,
+        code: BAD_REQUEST,
+        message: INVALID_TABLE_NAME.to_string(),
     });
     cases
 }
@@ -365,7 +404,7 @@ async fn fixture(emulator: &Emulator, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_member_class_is_refused_with_the_services_own_sentence_whatever_is_addressed() {
+async fn every_member_class_is_refused_with_its_own_sentence_whatever_is_addressed() {
     let emulator = Emulator::new();
     let bucket_arn = fixture(&emulator, "create-table-member-refusals").await;
     // A key KMS itself holds in the Region of these requests, so the rows about a
@@ -391,14 +430,15 @@ async fn every_member_class_is_refused_with_the_services_own_sentence_whatever_i
             );
             assert_eq!(
                 refused.error_code.as_deref(),
-                Some(BAD_REQUEST),
-                "case {label:?}: expected error type {BAD_REQUEST}, got {actual:?}",
+                Some(case.code),
+                "case {label:?}: expected error type {code}, got {actual:?}",
+                code = case.code,
                 actual = refused.error_code
             );
             assert_eq!(
                 refused.message(),
                 case.message,
-                "case {label:?}: expected the service's fixed sentence, got {actual:?}",
+                "case {label:?}: expected the refusal's sentence, got {actual:?}",
                 actual = refused.message()
             );
         }
