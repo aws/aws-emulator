@@ -465,6 +465,10 @@ async fn putting_on_a_file_system_that_is_still_creating_is_a_conflict() {
         "a new file system is reported while still creating, got {:?}",
         created.get("LifeCycleState")
     );
+    // The phase that answer reports is over the instant the create answered
+    // (`state::FILE_SYSTEM_CREATING_FOR`), so it is HELD for the calls below rather than
+    // raced with them.
+    efs.hold_creating(&file_system_id);
 
     // `IncorrectFileSystemLifeCycleState`: "Returned if the file system's lifecycle state
     // is not available."
@@ -503,6 +507,7 @@ async fn putting_on_a_file_system_that_is_still_creating_is_a_conflict() {
     );
 
     // Once the clock has made the transition due, the same put is stored.
+    efs.release_creating(&file_system_id);
     settle().await;
     assert_round_trip(
         &efs,

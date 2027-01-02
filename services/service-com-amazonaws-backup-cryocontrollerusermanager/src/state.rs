@@ -622,15 +622,39 @@ pub const JOB_SETTLE_AFTER: Duration = Duration::from_millis(500);
 /// written, and the answers those states carry — the stop that cancels a running backup,
 /// and the refusal of a delete of a recovery point that is not written yet.
 ///
-/// It is also wide enough for the artefact ANOTHER service mints for a backup whose
-/// recovery point IS that artefact — the Amazon EBS snapshot or the AMI
-/// (`crate::state::ec2_recovery_point`) — to be ready on that service's own clock, so a
-/// job this service reports COMPLETED never names an artefact that service still reports
-/// as pending.
+/// WHY IT IS THE TOP OF THE 250-750 ms BAND this project fixes for a transition the clock
+/// owes, and not a multi-second wait: the backup itself is performed by the call that
+/// accepts it — the protected resource is read and the point's contents captured before the
+/// job is stored (`crate::ops::start_backup_job`) — so what the span stands for is the
+/// transient window alone, and nothing of the work is still outstanding at its end. The top
+/// of the band is wide enough to outlast one client round trip, so the request that
+/// FOLLOWS the start still finds the backup in flight, and far shorter than one round of a
+/// client's poll, so a client that polls the job from the first call observes it settle
+/// instead of spending its whole budget on the pre-settlement record.
+///
+/// The one backup with work still outstanding when this call answers — the one whose
+/// recovery point IS an artefact another service mints — is owed its completion at the
+/// wider span instead ([`NATIVE_ARTEFACT_BACKUP_SETTLE_AFTER`]).
 ///
 /// The due instant is stored on the job and on the point ([`BackupJob::settles_at`],
 /// [`RecoveryPoint::settles_at`]) so no handler ever sleeps for it.
-pub const BACKUP_SETTLE_AFTER: Duration = Duration::from_secs(3);
+pub const BACKUP_SETTLE_AFTER: Duration = Duration::from_millis(750);
+
+/// The same, for a backup whose recovery point IS an artefact ANOTHER service mints — the
+/// Amazon EBS snapshot of a volume, the AMI of an instance ([`ec2_recovery_point`]).
+///
+/// Such a backup is a COMPOSITE: the job cannot have finished before the artefact it names is
+/// ready on the clock of the service that owns it, or a client honouring the job's COMPLETED
+/// would be handed an artefact still being written. That service brings an AMI up through the
+/// snapshot it is made of — two transitions of its own span, one per dependency level — so
+/// this span covers that whole chain and the in-process call that starts it, which is why it
+/// is wider than [`BACKUP_SETTLE_AFTER`]; a backup this service performs itself waits for
+/// nothing of the kind and keeps the shorter window.
+///
+/// `core/router/tests/all/backup_ec2_artefact_is_ready_when_the_job_completes.rs` is what
+/// holds the two services to it: it reads the artefact ONCE, straight after the job's first
+/// COMPLETED.
+pub const NATIVE_ARTEFACT_BACKUP_SETTLE_AFTER: Duration = Duration::from_millis(2_250);
 
 /// How far back a backup-job listing reaches: "Returns a list of existing
 /// backup jobs for an authenticated account for the last 30 days. For a longer
@@ -657,8 +681,11 @@ pub const VAULT_SETTLE_AFTER: Duration = Duration::from_millis(500);
 /// describes, updates or deletes the framework straight after creating it still
 /// observes the transient `*_IN_PROGRESS` deployment status and the refusals
 /// that go with it, and the due instant is stored on the framework
-/// ([`FrameworkRecord::settles_at`]) so no handler ever sleeps for it.
-pub const FRAMEWORK_SETTLE_AFTER: Duration = Duration::from_secs(3);
+/// ([`FrameworkRecord::settles_at`]) so no handler ever sleeps for it. It sits
+/// inside the 250-750 ms band this project fixes for a transition the clock
+/// owes, for the reason given on [`BACKUP_SETTLE_AFTER`]: a client polling the
+/// deployment from the first call has to observe it settle.
+pub const FRAMEWORK_SETTLE_AFTER: Duration = Duration::from_millis(750);
 
 /// How long after a create the legal hold settles from `CREATING` to `ACTIVE`.
 ///
@@ -666,8 +693,11 @@ pub const FRAMEWORK_SETTLE_AFTER: Duration = Duration::from_secs(3);
 /// the recovery points its selection matches needs. It is deliberately non-zero
 /// so a caller that reads the hold straight after creating it still observes the
 /// transient `CREATING` status, and the due instant is stored on the hold
-/// ([`LegalHoldRecord::settles_at`]) so no handler ever sleeps for it.
-pub const LEGAL_HOLD_SETTLE_AFTER: Duration = Duration::from_secs(3);
+/// ([`LegalHoldRecord::settles_at`]) so no handler ever sleeps for it. It sits
+/// inside the 250-750 ms band this project fixes for a transition the clock
+/// owes, for the reason given on [`BACKUP_SETTLE_AFTER`]: a client polling the
+/// hold from the first call has to observe it settle.
+pub const LEGAL_HOLD_SETTLE_AFTER: Duration = Duration::from_millis(750);
 
 /// `LegalHoldStatus` of a legal hold whose creation has not settled yet (model
 /// enum `LegalHoldStatus`: `CREATING | ACTIVE | CANCELING | CANCELED`).

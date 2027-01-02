@@ -312,7 +312,45 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// transition (250-750 ms). It is never zero, so a caller that acts immediately after
 /// a create still observes `creating` and the state errors that go with it; the due
 /// instant is stored on the record and materialised on the next call, never slept for.
+///
+/// A FILE SYSTEM's own create is the one exception, for the reason given on
+/// [`FILE_SYSTEM_CREATING_FOR`].
 pub const CREATING_FOR: Duration = Duration::from_millis(500);
+
+/// How long after the call that creates it a FILE SYSTEM stays in `creating`: NO span at
+/// all, the move to `available` being owed from the instant that call returns.
+///
+/// A file system is provisioned WITHIN the call that creates it. "The CreateFileSystem
+/// call returns while the file system's lifecycle state is still creating" (that
+/// operation's own doc) — that answer is where the transient state is reported, and this
+/// store reports it there too: the description the create answers with carries
+/// [`LIFE_CYCLE_CREATING`], because it is built from the record as the create stored it.
+/// What follows the create is a client WAITING for the file system — "Amazon EFS sets its
+/// lifecycle state to available, at which point you can create one or more mount targets"
+/// — and a client waits by polling `DescribeFileSystems`, so a `creating` phase that
+/// outlasts that client's next request costs it a whole round of its poll for a
+/// transition nothing is still working on. That cost falls on every cross-service
+/// sequence that creates a file system and then uses it — AWS Backup taking a backup of
+/// one, and the restore that creates another — whose own clock-owed transitions the same
+/// client budget has to cover.
+///
+/// That is what makes this a different duration from [`CREATING_FOR`], which spans a wait
+/// a caller genuinely has to sit through: a mount target being placed in a subnet, an
+/// access point being built, a throughput change being applied — waits whose non-terminal
+/// state a second read of those resources does observe. The file system a REPLICATION
+/// creates for its destination keeps that span too, and is not an exception to the rule
+/// above: nobody created it with a call of their own, the work that provisions it is the
+/// replication this service performs, and a client watching it watches that configuration's
+/// own `Destinations` status — so its `creating` is a phase of work really outstanding, and
+/// this store reports it to a later read as AWS does.
+///
+/// Neither is slept for: the due
+/// instant is stored beside the record and [`materialize_due_transitions`] applies the
+/// move, so the create still answers off the record as it stored it.
+///
+/// [`materialize_due_transitions`]:
+/// ComAmazonawsEfsMagnolioapiserviceV20150201State::materialize_due_transitions
+pub const FILE_SYSTEM_CREATING_FOR: Duration = Duration::ZERO;
 
 /// How long a resource a delete has been accepted for stays in `deleting` before the
 /// clock owes its removal. AWS publishes no duration for the transition either, so this
@@ -1648,16 +1686,17 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 /// End the `creating` phase of the file system `file_system_id` at `now`, because the work
 /// that phase stands for has already finished.
 ///
-/// A file system this service creates is `creating` for [`CREATING_FOR`], the span its own
-/// provisioning takes. A file system another service PROVISIONED — the one an AWS Backup
-/// restore of an Amazon EFS recovery point creates — has already been provisioned by the time
-/// that service's own work ends: that work is what reports the file system as the resource it
-/// created, and it reports it only once it is there to use, so the phase is over at the
-/// instant that work ended rather than a span after the create call it made. Nothing is
-/// invented: the transition is the one
+/// A file system this service creates is owed `available` from the instant its create
+/// answered ([`FILE_SYSTEM_CREATING_FOR`]), and a file system another service PROVISIONED —
+/// the one an AWS Backup restore of an Amazon EFS recovery point creates — is owed it from
+/// the instant that service's own work ended: that work is what reports the file system as
+/// the resource it created, and it reports it only once it is there to use. This is what the
+/// caller of that work uses to say so, whichever phase the record is in when it does, so a
+/// file system still held in `creating` — by a replication that has not enabled it yet
+/// ([`CREATING_FOR`]), or by a test that holds the phase open — is reported exactly as one
+/// whose span has elapsed. Nothing is invented: the transition is the one
 /// [`ComAmazonawsEfsMagnolioapiserviceV20150201State::materialize_due_transitions`] applies,
-/// with its due instant brought forward to `now`, so a file system this is called for is
-/// reported exactly as one whose span has elapsed.
+/// with its due instant brought forward to `now`.
 ///
 /// Answers whether a `creating` file system was found and settled: a file system this account
 /// does not hold, one already past that phase, and an engine whose store cannot be reached

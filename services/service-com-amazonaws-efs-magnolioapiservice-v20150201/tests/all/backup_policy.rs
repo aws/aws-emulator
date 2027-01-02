@@ -331,11 +331,9 @@ async fn the_backup_policy_operations_refuse_what_they_cannot_serve() {
 
     // `IncorrectFileSystemLifeCycleState`: "Returned if the file system's lifecycle state
     // is not available" — a file system still `creating` cannot take a set, and the
-    // refusal stores nothing.
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "backup-while-creating" }))
-        .await;
-    let creating_id = creating.string("FileSystemId");
+    // refusal stores nothing. The phase is HELD rather than raced: a create's own phase is
+    // over the instant that call answers (`state::FILE_SYSTEM_CREATING_FOR`).
+    let creating_id = efs.creating_file_system("backup-while-creating").await;
     let refused = efs
         .put_backup_policy(&creating_id, json!({ "BackupPolicy": { "Status": "ENABLED" } }))
         .await;

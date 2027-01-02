@@ -593,8 +593,9 @@ async fn create_replication_configuration_refuses_each_unsatisfiable_request() {
         unknown.get("Message")
     );
 
-    let creating = efs.create_file_system(json!({ "CreationToken": "still-creating" })).await;
-    let creating_id = creating.string("FileSystemId");
+    // Held in `creating` rather than raced: the phase a create leaves behind is over the
+    // instant that call answers (`state::FILE_SYSTEM_CREATING_FOR`).
+    let creating_id = efs.creating_file_system("still-creating").await;
     let too_early = efs
         .create_replication_configuration(&creating_id, json!({ "Destinations": [{}] }))
         .await;

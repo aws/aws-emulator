@@ -473,7 +473,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             owner_id: ::engine::emulator_account_id().to_string(),
             creation_token: input.creation_token.clone(),
             creation_time: now,
-            available_at: now + efs::CREATING_FOR,
+            available_at: now + efs::FILE_SYSTEM_CREATING_FOR,
             // "The file system will have an Amazon EFS assigned ID, and an initial
             // lifecycle state creating"; the clock owes it `available`.
             life_cycle_state: efs::LIFE_CYCLE_CREATING.to_string(),

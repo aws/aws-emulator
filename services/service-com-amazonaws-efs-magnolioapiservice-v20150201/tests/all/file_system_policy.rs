@@ -507,10 +507,11 @@ async fn deleting_the_policy_returns_the_file_system_to_the_default_and_is_idemp
         refused.get("Message")
     );
 
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "policy-delete-while-creating" }))
+    // Held in `creating` rather than raced: the phase a create leaves behind is over the
+    // instant that call answers (`state::FILE_SYSTEM_CREATING_FOR`).
+    let creating_id = efs
+        .creating_file_system("policy-delete-while-creating")
         .await;
-    let creating_id = creating.string("FileSystemId");
     let refused = efs.delete_file_system_policy(&creating_id).await;
     assert_eq!(
         refused.status, 409,
@@ -721,10 +722,7 @@ async fn the_file_system_policy_operations_refuse_what_they_cannot_serve() {
     // `IncorrectFileSystemLifeCycleState`: "Returned if the file system's lifecycle state
     // is not available" — a file system still `creating` takes no policy, and the refusal
     // stores nothing.
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "policy-while-creating" }))
-        .await;
-    let creating_id = creating.string("FileSystemId");
+    let creating_id = efs.creating_file_system("policy-while-creating").await;
     let refused = efs
         .put_file_system_policy(&creating_id, json!({ "Policy": open_policy }))
         .await;

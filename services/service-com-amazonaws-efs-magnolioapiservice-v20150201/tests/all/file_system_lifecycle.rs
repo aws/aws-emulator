@@ -149,7 +149,12 @@ async fn file_system_and_mount_target_lifecycle_round_trips_through_state() {
         unknown.error_type
     );
 
-    // While the file system is still `creating`, a mount target cannot be added.
+    // While the file system is still `creating`, a mount target cannot be added. The phase
+    // the create leaves behind is over the instant that call answers
+    // (`state::FILE_SYSTEM_CREATING_FOR`), so it is HELD here rather than raced: the refusal
+    // below is then the one a file system really in that phase answers with, whatever the
+    // host's speed.
+    efs.hold_creating(&file_system_id);
     let too_early = efs
         .create_mount_target(json!({
             "FileSystemId": file_system_id,
@@ -169,6 +174,7 @@ async fn file_system_and_mount_target_lifecycle_round_trips_through_state() {
     );
 
     // The clock owes the transition; after it, the read reports `available`.
+    efs.release_creating(&file_system_id);
     settle().await;
     let settled = efs
         .describe_file_systems(&format!("FileSystemId={file_system_id}"))
@@ -545,8 +551,11 @@ async fn create_file_system_stores_every_configuration_and_reads_it_back() {
         }
 
         // Every member the create answered with comes back from the store, unchanged
-        // but for the lifecycle the clock moves.
+        // but for the lifecycle the clock moves — which is HELD here, so the two reads
+        // below are compared against the whole description the create answered with and
+        // no case is decided by how fast the host runs.
         let id = created.string("FileSystemId");
+        efs.hold_creating(&id);
         let read_back = efs
             .describe_file_systems(&format!("FileSystemId={id}"))
             .await;

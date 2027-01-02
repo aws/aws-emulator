@@ -864,6 +864,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // The ARN the recovery point is addressed by: the artefact's own where the service that
         // owns the protected resource created one, since the point IS that artefact, and this
         // service's own identifier for every other backup.
+        let names_a_native_artefact = native_recovery_point_arn.is_some();
         let point_arn = native_recovery_point_arn
             .unwrap_or_else(|| crate::state::recovery_point_arn(region, &point_id));
         let resource_type = crate::state::resource_type_of(&input.resource_arn);
@@ -877,8 +878,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> StartBackupJob<En
         // therefore still finds the backup in flight: the stop that cancels it is accepted
         // rather than refused as a job at rest, and the recovery point it is writing is
         // still being written.
+        //
+        // A backup whose point IS an artefact another service mints waits for that artefact's
+        // own clock instead (`crate::state::NATIVE_ARTEFACT_BACKUP_SETTLE_AFTER`), so a job
+        // this service reports COMPLETED never names one that service still reports pending.
         let settles_at = now
-            .checked_add(crate::state::BACKUP_SETTLE_AFTER)
+            .checked_add(if names_a_native_artefact {
+                crate::state::NATIVE_ARTEFACT_BACKUP_SETTLE_AFTER
+            } else {
+                crate::state::BACKUP_SETTLE_AFTER
+            })
             .unwrap_or(now);
         let backup_options: ::std::collections::BTreeMap<String, String> = input
             .backup_options

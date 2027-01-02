@@ -67,14 +67,16 @@ pub const RESTORE_JOB_STATUS_FAILED: &str = "FAILED";
 /// ([`RestoreJobRecord::settles_at`]) so no handler ever sleeps for it. The
 /// same span this service gives the other transitions whose work is not a
 /// single store write ([`super::LEGAL_HOLD_SETTLE_AFTER`],
-/// [`super::FRAMEWORK_SETTLE_AFTER`]).
+/// [`super::FRAMEWORK_SETTLE_AFTER`]), inside the 250-750 ms band this project
+/// fixes for a transition the clock owes ([`super::BACKUP_SETTLE_AFTER`]), so a
+/// client polling the restore from the first call observes it settle.
 ///
 /// It is not what decides WHEN the job ends: the restore is performed by the call that accepts it
 /// (`crate::ops::start_restore_job`), and the instant that work finishes creating the resource is
 /// the instant the job's terminal status falls due — the work is what the span stands for,
 /// so a restore whose work ended sooner owes no further wait, and one whose work created
 /// nothing owes no completion however long ago it started.
-pub const RESTORE_JOB_SETTLE_AFTER: Duration = Duration::from_secs(3);
+pub const RESTORE_JOB_SETTLE_AFTER: Duration = Duration::from_millis(750);
 
 /// `PercentDone` of a restore job that has not ended yet.
 pub const RESTORE_JOB_PERCENT_DONE_NONE: &str = "0.0";

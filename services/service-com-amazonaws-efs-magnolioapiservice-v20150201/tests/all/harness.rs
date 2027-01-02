@@ -512,6 +512,82 @@ impl Emulator {
         id
     }
 
+    /// Create one file system and HOLD it in `creating`, for a suite that needs the state
+    /// errors a file system whose provisioning has not finished answers with.
+    ///
+    /// The phase a create leaves behind is over the instant that call returns
+    /// ([`state::FILE_SYSTEM_CREATING_FOR`]), so a suite that wants to observe it across
+    /// SEVERAL calls pushes the due instant out instead of racing the clock with it: no case
+    /// here is then decided by how fast the host runs, and the refusals asserted against it
+    /// are the ones a file system really in that phase answers with.
+    pub async fn creating_file_system(&self, token: &str) -> String {
+        let created = self
+            .create_file_system(json!({ "CreationToken": token }))
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "creating file system {token}: expected 201, got {} {:?}",
+            created.status, created.body
+        );
+        let id = created.string("FileSystemId");
+        self.hold_creating(&id);
+        id
+    }
+
+    /// The instants the store holds for the file system `file_system_id`: when it was
+    /// created, and when the clock owes it its `available`.
+    ///
+    /// Read off the store rather than timed, so a suite that asserts WHICH instant a phase
+    /// is owed at does not depend on how fast the host runs.
+    pub fn file_system_clock(&self, file_system_id: &str) -> (SystemTime, SystemTime) {
+        let held = state::service_state(&*self.engine).expect("the EFS store of this engine");
+        let store = held.lock();
+        let file_system = store
+            .file_systems
+            .get(file_system_id)
+            .unwrap_or_else(|| panic!("the created file system {file_system_id:?} is stored"));
+        (file_system.creation_time, file_system.available_at)
+    }
+
+    /// When the clock owes the stored mount target `mount_target_id` its `available`, read
+    /// off the store for the same reason.
+    pub fn mount_target_available_at(&self, mount_target_id: &str) -> SystemTime {
+        let held = state::service_state(&*self.engine).expect("the EFS store of this engine");
+        let store = held.lock();
+        store
+            .mount_targets
+            .get(mount_target_id)
+            .unwrap_or_else(|| panic!("the created mount target {mount_target_id:?} is stored"))
+            .available_at
+    }
+
+    /// Hold the stored file system `file_system_id` in the `creating` phase, by putting it
+    /// back in that state and owing its move to `available` at an instant no case of this
+    /// suite reaches.
+    pub fn hold_creating(&self, file_system_id: &str) {
+        let held = state::service_state(&*self.engine).expect("the EFS store of this engine");
+        let mut store = held.lock();
+        let file_system = store
+            .file_systems
+            .get_mut(file_system_id)
+            .unwrap_or_else(|| panic!("the created file system {file_system_id:?} is stored"));
+        file_system.life_cycle_state = state::LIFE_CYCLE_CREATING.to_string();
+        file_system.available_at = SystemTime::now() + HELD_CREATING_FOR;
+    }
+
+    /// End a hold: the clock owes `file_system_id` its `available` from now, so the next
+    /// call that materialises what is due reports it — which is what a file system whose
+    /// create has answered is owed anyway ([`state::FILE_SYSTEM_CREATING_FOR`]).
+    pub fn release_creating(&self, file_system_id: &str) {
+        let held = state::service_state(&*self.engine).expect("the EFS store of this engine");
+        let mut store = held.lock();
+        let file_system = store
+            .file_systems
+            .get_mut(file_system_id)
+            .unwrap_or_else(|| panic!("the created file system {file_system_id:?} is stored"));
+        file_system.available_at = SystemTime::now();
+    }
+
     /// Look again through `DescribeFileSystems` until `file_system_id` reports
     /// `available` — the clock-owed end of the `creating` span ([`state::CREATING_FOR`])
     /// — or until a deadline far longer than that span has passed.
@@ -536,6 +612,11 @@ impl Emulator {
         }
     }
 }
+
+/// How long a file system [`Emulator::hold_creating`] holds stays in `creating`: an hour,
+/// which no case of this crate's suites runs for, so the phase lasts as long as the case
+/// needs it and nothing waits for it.
+const HELD_CREATING_FOR: Duration = Duration::from_secs(3_600);
 
 /// How long a poll loop waits before looking again. It bounds nothing: the loop above
 /// runs until its CONDITION holds or its own generous deadline passes.

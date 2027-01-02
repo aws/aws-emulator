@@ -498,11 +498,10 @@ async fn every_refused_update_is_the_modelled_error_and_stores_nothing() {
         }),
     )
     .await;
-    // Still `creating`: no settle, so this one is used only by the lifecycle-state case.
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "refusals-creating" }))
-        .await;
-    let creating_id = creating.string("FileSystemId");
+    // Held in `creating`, so this one is used only by the lifecycle-state case: the phase a
+    // create leaves behind is over the instant that call answers
+    // (`state::FILE_SYSTEM_CREATING_FOR`), so it is held rather than raced.
+    let creating_id = efs.creating_file_system("refusals-creating").await;
 
     // (case, FileSystemId addressed, body, expected HTTP status, expected error type).
     let cases: Vec<(&str, String, Value, u16, &str)> = vec![

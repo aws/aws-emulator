@@ -529,16 +529,10 @@ async fn create_access_point_refuses_a_file_system_it_cannot_serve() {
     }
 
     // "Returned if the file system's lifecycle state is not available": a file system
-    // still inside its creating span cannot take an access point yet.
-    let created = efs
-        .create_file_system(json!({ "CreationToken": "still-creating" }))
-        .await;
-    assert_eq!(
-        created.status, 201,
-        "CreateFileSystem: expected 201, got {} {:?}",
-        created.status, created.body
-    );
-    let file_system_id = created.string("FileSystemId");
+    // still inside its creating phase cannot take an access point yet. The phase is HELD
+    // rather than raced: a create's own phase is over the instant that call answers
+    // (`state::FILE_SYSTEM_CREATING_FOR`).
+    let file_system_id = efs.creating_file_system("still-creating").await;
     let too_early = efs
         .create_access_point(json!({
             "ClientToken": "too-early",
@@ -559,6 +553,7 @@ async fn create_access_point_refuses_a_file_system_it_cannot_serve() {
 
     // A refused create persisted nothing, and its ClientToken was not consumed: once the
     // file system is available the very same call succeeds.
+    efs.release_creating(&file_system_id);
     settle().await;
     let retried = efs
         .create_access_point(json!({

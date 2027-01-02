@@ -653,17 +653,12 @@ async fn an_endpoint_of_a_session_serves_a_mount_that_presents_its_token() {
 async fn a_mount_session_is_refused_with_the_modelled_error() {
     let emulator = Emulator::new();
     let available = emulator.available_file_system("mount-session-refusals").await;
-    // A file system still in its `creating` span: the span is clock-owed, so this record
-    // reports `creating` to the call that follows it.
+    // A file system HELD in its `creating` phase: the phase a create leaves behind is over
+    // the instant that call answers (`state::FILE_SYSTEM_CREATING_FOR`), so it is held here
+    // rather than raced, and the refusal below is the one such a file system answers with.
     let creating = emulator
-        .create_file_system(json!({ "CreationToken": "mount-session-creating" }))
+        .creating_file_system("mount-session-creating")
         .await;
-    assert_eq!(
-        creating.status, 201,
-        "CreateFileSystem must be served, got {} {:?}",
-        creating.status, creating.body
-    );
-    let creating = creating.string("FileSystemId");
     // The Availability Zone ID of another Region, built the way an AZ ID is built from a
     // zone name ([`state::availability_zone_id`]) — `us-west-2a` is in no Region this
     // emulator's requests are signed in.

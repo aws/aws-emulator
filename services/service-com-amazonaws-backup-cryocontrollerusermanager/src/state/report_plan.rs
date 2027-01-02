@@ -84,8 +84,10 @@ pub const REPORT_PLAN_DEPLOYMENT_STATUS_COMPLETED: &str = "COMPLETED";
 /// so a caller reading the plan straight after the create still observes the
 /// non-terminal status AWS reports for one. The same span this service gives a
 /// framework's deployment ([`super::FRAMEWORK_SETTLE_AFTER`]), which is the
-/// sibling Backup Audit Manager resource.
-pub const REPORT_PLAN_SETTLE_AFTER: Duration = Duration::from_secs(3);
+/// sibling Backup Audit Manager resource, inside the 250-750 ms band this
+/// project fixes for a transition the clock owes
+/// ([`super::BACKUP_SETTLE_AFTER`]).
+pub const REPORT_PLAN_SETTLE_AFTER: Duration = Duration::from_millis(750);
 
 /// The report templates a report may be built from: "RESOURCE_COMPLIANCE_REPORT
 /// | CONTROL_COMPLIANCE_REPORT | BACKUP_JOB_REPORT | COPY_JOB_REPORT |

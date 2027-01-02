@@ -73,14 +73,15 @@ pub const REPORT_JOB_STATUS_COMPLETED: &str = "COMPLETED";
 /// job straight after the start still observes the status AWS reports for a job
 /// that has not begun compiling yet. The same span this service gives a report
 /// plan's deployment ([`super::REPORT_PLAN_SETTLE_AFTER`]), which is the sibling
-/// Backup Audit Manager resource.
-pub const REPORT_JOB_RUNS_AFTER: Duration = Duration::from_secs(3);
+/// Backup Audit Manager resource, inside the 250-750 ms band this project fixes
+/// for a transition the clock owes ([`super::BACKUP_SETTLE_AFTER`]).
+pub const REPORT_JOB_RUNS_AFTER: Duration = Duration::from_millis(750);
 
 /// How long after the run begins the report is published, so a caller polling
 /// the job observes the `RUNNING` status too rather than a job that jumps from
 /// created to completed. The same span again, measured from
 /// [`REPORT_JOB_RUNS_AFTER`].
-pub const REPORT_JOB_COMPILES_FOR: Duration = Duration::from_secs(3);
+pub const REPORT_JOB_COMPILES_FOR: Duration = Duration::from_millis(750);
 
 /// The extension the report of one delivery format is written under: the format
 /// a plan delivers in, lowercased ("CSV, JSON, or both" — model doc for

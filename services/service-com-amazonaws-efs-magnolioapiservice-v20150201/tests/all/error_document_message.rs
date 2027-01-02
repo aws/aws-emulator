@@ -347,12 +347,10 @@ async fn every_error_document_carries_its_message_member() {
         ));
     }
 
-    // `IncorrectFileSystemLifeCycleState`: the file system is still `creating`, because
-    // nothing waited out the clock-owed transition.
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "still-creating" }))
-        .await;
-    let creating_id = creating.string("FileSystemId");
+    // `IncorrectFileSystemLifeCycleState`: the file system is HELD in `creating`, because
+    // the phase a create leaves behind is over the instant that call answers
+    // (`state::FILE_SYSTEM_CREATING_FOR`).
+    let creating_id = efs.creating_file_system("still-creating").await;
     rows.push((
         "CreateAccessPoint while the file system is creating".to_string(),
         efs.create_access_point(json!({
@@ -812,10 +810,7 @@ async fn an_error_document_carries_error_code_only_where_the_refusal_reports_one
         "FileSystemNotFound",
         Code::Named,
     ));
-    let creating = efs
-        .create_file_system(json!({ "CreationToken": "code-member-creating" }))
-        .await;
-    let creating_id = creating.string("FileSystemId");
+    let creating_id = efs.creating_file_system("code-member-creating").await;
     rows.push((
         "PutFileSystemPolicy while the file system is creating".to_string(),
         efs.put_file_system_policy(&creating_id, json!({ "Policy": open_policy }))
