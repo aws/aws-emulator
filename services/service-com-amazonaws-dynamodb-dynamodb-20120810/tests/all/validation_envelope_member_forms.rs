@@ -19,8 +19,10 @@
 //!    operations that answer an unusable selector themselves report by that bound;
 //! 3. a transactional action list outside the `@length` bound the model declares for it
 //!    (`TransactGetItemList` and `TransactWriteItemList`, both `@length{min:1,max:100}`) is
-//!    refused with the member named as the API spells it and the bound it broke stated, with
-//!    nothing of the submitted list quoted — at BOTH ends of that bound;
+//!    refused with the bound it broke stated at the member the refusal names — past the
+//!    MAXIMUM quoting the rejected list at the request validator's member path, and below the
+//!    MINIMUM, where there is no element to quote, naming the member as the API spells it
+//!    with nothing quoted;
 //! 4. the collection a duplicate-set-member refusal names is rendered by the SURFACE that
 //!    carried the set — the members plain where the set is an attribute of an item a request
 //!    WRITES, and each member quoted where the request only reads or compares with it — over
@@ -343,9 +345,10 @@ async fn two_operations_state_the_same_members_in_their_own_orders() {
     }
 }
 
-/// RULE 3: a transactional action list outside its declared bound is refused with the member
-/// named as the API spells it and the bound it broke stated, with nothing of the request
-/// quoted — at BOTH ends of that bound.
+/// RULE 3: a transactional action list outside its declared bound is refused with the bound
+/// it broke stated at the member the refusal names — past the MAXIMUM quoting the rejected
+/// list at the request validator's member path, and below the MINIMUM, where there is no
+/// element to quote, naming the member as the API spells it with nothing quoted.
 #[tokio::test]
 async fn a_transactional_action_list_outside_its_cap_states_its_member_and_bound() {
     let router = seeded().await;
@@ -401,11 +404,10 @@ async fn a_transactional_action_list_outside_its_cap_states_its_member_and_bound
             json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
-        assert_eq!(
-            stated, expected,
-            "case {case:?} ({operation}): expected the member and the bound alone, got \
-             {stated:?}"
+        let expected = crate::transact_items_cap_refusal::states_the_quoted_cap_refusal(&stated);
+        assert!(
+            expected,
+            "case {case:?} ({operation}): expected the quoted-list cap refusal, got {stated:?}"
         );
         // What the emulator COUNTED about the request does not reach the clause: the walk's
         // own summary of the collection above all.

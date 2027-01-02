@@ -14,10 +14,14 @@
 use super::*;
 // The shapes the renderings of the multi-item members walk — one `BatchGetItem`
 // `RequestItems` entry ([`rendered_batch_get_request_items`]), the write requests of a
-// `BatchWriteItem` map ([`rendered_batch_write_request_items`]) and the statements of a
-// PartiQL transaction ([`rendered_parameterized_statements`]);
+// `BatchWriteItem` map ([`rendered_batch_write_request_items`]), the statements of a
+// PartiQL transaction ([`rendered_parameterized_statements`]) and the actions of either
+// transactional surface ([`rendered_transact_write_items`],
+// [`rendered_transact_get_items`]);
 // `super` reaches only the shapes it names itself.
-use crate::ops::types::{KeysAndAttributes, ParameterizedStatement, WriteRequest};
+use crate::ops::types::{
+    KeysAndAttributes, ParameterizedStatement, TransactGetItem, TransactWriteItem, WriteRequest,
+};
 
 /// How many put-or-delete operations one `BatchWriteItem` may carry: "up to 25 item
 /// put or delete operations" (the `BatchWriteItem` doc), which is also the length the
@@ -911,6 +915,299 @@ fn push_rendered_text(out: &mut BoundedText, field: &str, value: Option<&str>) {
         Some(text) => out.push(text),
         None => out.push(NULL_FIELD),
     }
+}
+
+/// One field carrying a map of NAMES: `, <field>={<token>=<name>}`, the entries in name
+/// order for the reason every map of this rendering is, and the unset field for a member the
+/// request left out.
+fn push_rendered_name_map(
+    out: &mut BoundedText,
+    field: &str,
+    entries: Option<&HashMap<String, String>>,
+) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    let Some(entries) = entries else {
+        out.push(NULL_FIELD);
+        return;
+    };
+    out.push("{");
+    for (at, (token, name)) in entries
+        .iter()
+        .collect::<BTreeMap<_, _>>()
+        .into_iter()
+        .enumerate()
+    {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push(token);
+        out.push("=");
+        out.push(name);
+    }
+    out.push("}");
+}
+
+/// One field carrying a map of attribute VALUES: `, <field>={<token>=AttributeValue(…)}`,
+/// each value in the attribute-value frame every value of this rendering is written in, and
+/// the unset field for a member the request left out.
+fn push_rendered_value_map(out: &mut BoundedText, field: &str, entries: Option<&Item>) {
+    out.push(", ");
+    out.push(field);
+    out.push("=");
+    match entries {
+        Some(entries) => push_coral_item(out, entries),
+        None => out.push(NULL_FIELD),
+    }
+}
+
+/// ONE action of a transactional request as this rendering states it: the request structure
+/// the model declares for that action, over the members it carries.
+///
+/// The members are the model's own, in the order it declares them
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#Put,com.amazonaws.dynamodb#Delete,
+/// com.amazonaws.dynamodb#Update,com.amazonaws.dynamodb#ConditionCheck,com.amazonaws.dynamodb#Get")`),
+/// so the four actions of a WRITE and the one of a READ differ in the structure's name, in the
+/// member each addresses its item or key by and in the expression members each declares, and in
+/// nothing else.
+struct TransactAction<'a> {
+    /// The request structure's name.
+    name: &'static str,
+    /// The member this action addresses an item or a key by, and the map the request carried
+    /// under it.
+    addressed: (&'static str, &'a Item),
+    /// The expression member this action declares between that address and the table it
+    /// names, where it declares one — the update's own.
+    expression: Option<(&'static str, &'a str)>,
+    /// The table the action named, as the request spelled it.
+    table_name: &'a str,
+}
+
+/// One of those trailing members: the text, the substitution table or the value table the
+/// request carried under it.
+enum TransactActionMember<'a> {
+    /// A text member, unset where the request carried none.
+    Text(Option<&'a str>),
+    /// A map of substitution tokens to attribute names.
+    Names(Option<&'a HashMap<String, String>>),
+    /// A map of substitution tokens to attribute values.
+    Values(Option<&'a Item>),
+}
+
+/// That action's whole frame: the structure's name, the item or key it addresses, the table
+/// it names and the `trailing` members it carries after it.
+fn push_transact_action(
+    out: &mut BoundedText,
+    action: TransactAction<'_>,
+    trailing: &[(&'static str, TransactActionMember<'_>)],
+) {
+    out.push(action.name);
+    out.push("(");
+    out.push(action.addressed.0);
+    out.push("=");
+    push_coral_item(out, action.addressed.1);
+    if let Some((member, expression)) = action.expression {
+        push_rendered_text(out, member, Some(expression));
+    }
+    push_rendered_text(out, TABLE_NAME_FIELD, Some(action.table_name));
+    for (member, held) in trailing {
+        match held {
+            TransactActionMember::Text(text) => push_rendered_text(out, member, *text),
+            TransactActionMember::Names(names) => push_rendered_name_map(out, member, *names),
+            TransactActionMember::Values(values) => push_rendered_value_map(out, member, *values),
+        }
+    }
+    out.push(", ");
+    out.push(TRAILING_REQUEST_FIELDS);
+    out.push(")");
+}
+
+/// The member every transactional action names its table by, as this rendering spells it.
+const TABLE_NAME_FIELD: &str = "tableName";
+
+/// The expression members a WRITE action carries after the table it names, as this rendering
+/// spells them: the condition it is held to, its two substitution tables and what it reports
+/// when that condition is not met.
+fn write_action_trailing<'a>(
+    condition_expression: Option<&'a str>,
+    names: Option<&'a HashMap<String, String>>,
+    values: Option<&'a Item>,
+    return_values: Option<&'a str>,
+) -> [(&'static str, TransactActionMember<'a>); 4] {
+    [
+        (
+            "conditionExpression",
+            TransactActionMember::Text(condition_expression),
+        ),
+        (
+            "expressionAttributeNames",
+            TransactActionMember::Names(names),
+        ),
+        (
+            "expressionAttributeValues",
+            TransactActionMember::Values(values),
+        ),
+        (
+            "returnValuesOnConditionCheckFailure",
+            TransactActionMember::Text(return_values),
+        ),
+    ]
+}
+
+/// A transactional WRITE's `TransactItems` list as the refusal of that member quotes it.
+///
+/// The same OBJECT rendering [`rendered_batch_write_request_items`] states a refused
+/// structure value in, over the actions this operation carries —
+/// `[TransactWriteItem(conditionCheck=null, put=Put(item={<attribute>=AttributeValue(…)},
+/// tableName=<the table the action named>, conditionExpression=null,
+/// expressionAttributeNames=null, expressionAttributeValues=null,
+/// returnValuesOnConditionCheckFailure=null, workloadProfileName=null), delete=null,
+/// update=null)]`. Every value in it comes from the request; the four members one element may
+/// state and their order are the model's own (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#TransactWriteItem")` gives `ConditionCheck Put Delete
+/// Update`), as are the members of each action ([`TransactAction`]), and a member the request
+/// left out renders as the unset field it is.
+///
+/// Bounded exactly as the renderings above are: every byte goes through one [`BoundedText`],
+/// so what the clause quotes is clamped before it is produced rather than clipped afterwards.
+pub fn rendered_transact_write_items(items: &[TransactWriteItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, element) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactWriteItem(conditionCheck=");
+        match element.condition_check.as_ref() {
+            Some(check) => push_transact_action(
+                &mut out,
+                TransactAction {
+                    name: "ConditionCheck",
+                    addressed: ("key", &check.key),
+                    expression: None,
+                    table_name: &check.table_name,
+                },
+                &write_action_trailing(
+                    Some(&check.condition_expression),
+                    check.expression_attribute_names.as_ref(),
+                    check.expression_attribute_values.as_ref(),
+                    check.return_values_on_condition_check_failure.as_deref(),
+                ),
+            ),
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", put=");
+        match element.put.as_ref() {
+            Some(put) => push_transact_action(
+                &mut out,
+                TransactAction {
+                    name: "Put",
+                    addressed: ("item", &put.item),
+                    expression: None,
+                    table_name: &put.table_name,
+                },
+                &write_action_trailing(
+                    put.condition_expression.as_deref(),
+                    put.expression_attribute_names.as_ref(),
+                    put.expression_attribute_values.as_ref(),
+                    put.return_values_on_condition_check_failure.as_deref(),
+                ),
+            ),
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", delete=");
+        match element.delete.as_ref() {
+            Some(delete) => push_transact_action(
+                &mut out,
+                TransactAction {
+                    name: "Delete",
+                    addressed: ("key", &delete.key),
+                    expression: None,
+                    table_name: &delete.table_name,
+                },
+                &write_action_trailing(
+                    delete.condition_expression.as_deref(),
+                    delete.expression_attribute_names.as_ref(),
+                    delete.expression_attribute_values.as_ref(),
+                    delete.return_values_on_condition_check_failure.as_deref(),
+                ),
+            ),
+            None => out.push(NULL_FIELD),
+        }
+        out.push(", update=");
+        match element.update.as_ref() {
+            Some(update) => push_transact_action(
+                &mut out,
+                TransactAction {
+                    name: "Update",
+                    addressed: ("key", &update.key),
+                    expression: Some(("updateExpression", &update.update_expression)),
+                    table_name: &update.table_name,
+                },
+                &write_action_trailing(
+                    update.condition_expression.as_deref(),
+                    update.expression_attribute_names.as_ref(),
+                    update.expression_attribute_values.as_ref(),
+                    update.return_values_on_condition_check_failure.as_deref(),
+                ),
+            ),
+            None => out.push(NULL_FIELD),
+        }
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
+}
+
+/// A transactional READ's `TransactItems` list as the refusal of that member quotes it.
+///
+/// The same rendering, over the one member an element of THIS list states
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItem")` gives
+/// `Get`, `@required`) and the members that action declares —
+/// `[TransactGetItem(get=Get(key={<attribute>=AttributeValue(…)}, tableName=<the table the
+/// action named>, projectionExpression=null, expressionAttributeNames=null,
+/// workloadProfileName=null))]`.
+pub fn rendered_transact_get_items(items: &[TransactGetItem]) -> String {
+    let mut out = BoundedText::default();
+    out.push("[");
+    for (at, element) in items.iter().enumerate() {
+        if !out.has_room() {
+            break;
+        }
+        if at > 0 {
+            out.push(", ");
+        }
+        out.push("TransactGetItem(get=");
+        push_transact_action(
+            &mut out,
+            TransactAction {
+                name: "Get",
+                addressed: ("key", &element.get.key),
+                expression: None,
+                table_name: &element.get.table_name,
+            },
+            &[
+                (
+                    "projectionExpression",
+                    TransactActionMember::Text(element.get.projection_expression.as_deref()),
+                ),
+                (
+                    "expressionAttributeNames",
+                    TransactActionMember::Names(element.get.expression_attribute_names.as_ref()),
+                ),
+            ],
+        );
+        out.push(")");
+    }
+    out.push("]");
+    out.into_text()
 }
 
 /// A `BatchGetItem`'s `RequestItems` map as the request carried it: the JSON rendering of

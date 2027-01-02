@@ -259,8 +259,8 @@ async fn a_constraint_violation_is_stated_in_the_validation_envelope() {
                 .to_string(),
         ),
         (
-            // Either end of this member's bound states the member and the bound alone
-            // (`tests/all/transact_items_cap_refusal.rs` drives the maximum,
+            // The MAXIMUM of this member's bound quotes the rejected list instead
+            // (`tests/all/transact_items_cap_refusal.rs` drives it,
             // `tests/all/capped_list_refusal_forms.rs` stands the two ends side by side).
             "an empty transaction, one below the member's minimum",
             "TransactGetItems",

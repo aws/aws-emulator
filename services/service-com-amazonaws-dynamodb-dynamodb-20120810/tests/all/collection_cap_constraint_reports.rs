@@ -15,8 +15,9 @@
 //! about the request: not the element count, not a byte total, not the operation
 //! that refused it. What it DOES state of the collection follows the member: the batched
 //! WRITE's own request map is quoted back as the object rendering this service states a
-//! refused structure value in where the refusal is about that map's KEYS, while the two
-//! TRANSACTIONAL action lists, the batched read's key list, the batched write's own cap and
+//! refused structure value in where the refusal is about that map's KEYS, and the two
+//! TRANSACTIONAL action lists quote the rejected list in that same rendering where the list
+//! is past its maximum, while the batched read's key list, the batched write's own cap and
 //! every EMPTY collection state the member and the bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
@@ -52,6 +53,11 @@ use serde_json::{json, Value};
 
 use crate::emulator::{call, emulator, error_code, message};
 use crate::table_items::create_active_table;
+// The rendering a quoted action list takes is the suite that drives it over every shape an
+// action comes in to state, so the two rows about that maximum read it from there.
+use crate::transact_items_cap_refusal::{
+    coral_get_element, coral_put, coral_write_element, quoted_cap_message,
+};
 
 /// The table every row addresses: one hash key, so a `Key` is one attribute.
 const TABLE: &str = "Music";
@@ -87,6 +93,32 @@ fn transact_puts(count: usize) -> Vec<Value> {
     (0..count)
         .map(|index| json!({"Put": {"TableName": TABLE, "Item": key(index)}}))
         .collect()
+}
+
+/// The primary key of item `index` as a quoted action list renders it.
+fn quoted_key(index: usize) -> String {
+    format!(
+        "{{Artist={}}}",
+        crate::partiql_transaction_statement_cap::coral_value("s", &format!("a{index}"))
+    )
+}
+
+/// The whole message `count` of those read actions earn for being past the cap.
+fn quoted_transact_gets(count: usize) -> String {
+    let elements: Vec<String> = (0..count)
+        .map(|index| coral_get_element(&quoted_key(index), TABLE, None, None))
+        .collect();
+    quoted_cap_message(&elements)
+}
+
+/// The whole message `count` of those write actions earn for being past the same cap.
+fn quoted_transact_puts(count: usize) -> String {
+    let elements: Vec<String> = (0..count)
+        .map(|index| {
+            coral_write_element(None, Some(&coral_put(&quoted_key(index), TABLE)), None, None)
+        })
+        .collect();
+    quoted_cap_message(&elements)
 }
 
 /// `count` distinct primary keys for that table.
@@ -155,13 +187,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            report("TransactItems", &at_most(100)),
+            quoted_transact_gets(101),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            report("TransactItems", &at_most(100)),
+            quoted_transact_puts(101),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

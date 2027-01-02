@@ -284,7 +284,7 @@ fn one_of_each_action(index: usize) -> Value {
 type CappedRow = (&'static str, usize, fn(usize) -> Value);
 
 #[tokio::test]
-async fn a_capped_action_list_states_its_member_and_bound() {
+async fn a_capped_action_list_quotes_the_list_it_rejected() {
     let router = seeded().await;
 
     // The rows differ along how far past the cap the list went and along the actions it
@@ -301,7 +301,6 @@ async fn a_capped_action_list_states_its_member_and_bound() {
 
     for (case, count, element) in rows {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         let stated = refused(
             &router,
             case,
@@ -309,9 +308,9 @@ async fn a_capped_action_list_states_its_member_and_bound() {
             json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        assert_eq!(
-            stated, expected,
-            "case {case:?}: expected the member and the bound alone, got {stated:?}"
+        assert!(
+            crate::transact_items_cap_refusal::states_the_quoted_cap_refusal(&stated),
+            "case {case:?}: expected the quoted-list cap refusal, got {stated:?}"
         );
     }
 

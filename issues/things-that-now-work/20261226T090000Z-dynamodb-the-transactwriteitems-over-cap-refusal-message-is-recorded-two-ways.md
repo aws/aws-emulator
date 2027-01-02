@@ -92,3 +92,35 @@ the template.
 5. Regression guards for either choice: a list of exactly 100 actions must still be served and
    applied in full, an empty list must still answer the member-path form of the `@length` MINIMUM,
    and the refused request must still write nothing.
+
+## Resolution
+SETTLED ON THE QUOTED RENDERING, for both transactional arms and at the MAXIMUM only.
+
+A capped list of request STRUCTURES past its `@length` maximum is now refused with the clause the
+request validator words for such a member everywhere in this service: the rejected list quoted in
+the object rendering a refused structure value takes, at the lowerCamel member path that validator
+builds, beside the bound the model declares — `1 validation error detected: Value
+'[TransactWriteItem(conditionCheck=null, put=Put(item={…}, tableName=…, …), delete=null,
+update=null), …]' at 'transactItems' failed to satisfy constraint: Member must have length less
+than or equal to 100`. The PartiQL transaction's statement list already answered that way, so the
+two transactional action lists join the one rule rather than keeping a second form; the suites that
+pinned the member-path form for the maximum are re-pointed at it.
+
+The MINIMUM is unchanged, for a reason about the VALUE rather than about the member: an empty list
+has no element to quote, so it keeps `Value at 'TransactItems' failed to satisfy constraint: Member
+must have length greater than or equal to 1`. The 400, the `ValidationException` code, the
+enforcement before any write and the cap's precedence over the per-action table lookup are
+untouched.
+
+Both wire arms of `dynamodb-batch-caps-and-unprocessed` replay clean: this issue's key
+(`dynamodb|TransactWriteItems|4xx->4xx|$.message`, step task#12) and the sibling
+`dynamodb|TransactGetItems|4xx->4xx|$.message` (step task#11), which the same rule covers.
+
+STILL OPEN on that fixture, carried by its own key rather than by this one:
+`dynamodb|BatchWriteItem|4xx->4xx|$.message` (step task#9). That refusal is a different clause —
+the `RequestItems` MAP's value constraint, which the HANDLER states at the per-entry path
+(`RequestItems.<table>.member`) while the recording quotes the submitted map at `requestItems` with
+the map-value constraint set — so it is not this rule and was diverging before this fix. Its
+recorded evidence is in
+`issues/things-that-now-work/20261228T212315Z-dynamodb-validationexception-refusals-list-the-wrong-violation-set.md`
+(Cause 5).

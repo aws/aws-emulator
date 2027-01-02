@@ -2597,13 +2597,15 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 ///
 /// A COLLECTION member outside its bound is a clause like any other: in the item-request
 /// form the member and the bound, with nothing echoed — which is what the two transactional
-/// `TransactItems` lists state at BOTH ends of their bound, and what the batched read's key
-/// list past the same cap states. For those members AWS states no value clause, so
-/// nothing of the rejected list reaches the message.
-/// The one recorded refusal of a capped list that DOES echo its value is the PartiQL
-/// transaction's `TransactStatements` past its `@length` MAXIMUM, echoing the rejected list
-/// as the service's OWN object rendering of it (`[ParameterizedStatement(statement=…,
-/// parameters=null, returnValuesOnConditionCheckFailure=null)]`).
+/// `TransactItems` lists state BELOW their bound, where the empty list has no element to
+/// echo, and what the batched read's key list past the same cap states. For those members
+/// AWS states no value clause, so nothing of the rejected list reaches the message.
+/// The recorded refusals of a capped list of STRUCTURES past its `@length` MAXIMUM DO echo
+/// the value: the PartiQL transaction's `TransactStatements` and the action list of either
+/// transactional surface, each echoing the rejected list as the service's OWN object
+/// rendering of it (`[ParameterizedStatement(statement=…, parameters=null,
+/// returnValuesOnConditionCheckFailure=null)]`, `[TransactWriteItem(conditionCheck=null,
+/// put=Put(item={…}, …), delete=null, update=null)]`).
 /// That clause is not rendered BY THIS
 /// FUNCTION, for a reason about this seam rather than about the rendering: the framework
 /// hands it a count (`<n> items`) rather than the collection, so there is nothing here to
@@ -2614,8 +2616,8 @@ fn region_refusal<Eng: Send + Sync + 'static>(
 /// (`crate::state::rendered_batch_write_request_items`, the frame that rendering belongs
 /// to).
 /// `tests/all/collection_cap_constraint_reports.rs` pins the no-value form this function
-/// builds over the capped collections of the batched and transactional operations, at both
-/// ends of each bound.
+/// builds over the capped collections of the batched and transactional operations, beside the
+/// quoting form, at both ends of each bound.
 fn violation_clause(
     violation: &Violation,
     forms: ClauseForms,

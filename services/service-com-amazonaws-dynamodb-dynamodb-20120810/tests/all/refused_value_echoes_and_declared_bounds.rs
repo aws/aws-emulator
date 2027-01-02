@@ -19,13 +19,15 @@
 //! both forms.
 //!
 //! RULE 2 — a transactional action list outside the `@length` bound the model declares for
-//! it is reported by the member as the API spells it and the bound it broke, with nothing of
-//! the rejected list beside it, at either end of that bound.
+//! it is reported by the bound it broke at the member the refusal names: past the MAXIMUM the
+//! clause QUOTES the rejected list at the member path the request validator reports it under.
 //! The bound comes from the model
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are `@length{min:1,max:100}`). The rows span both transactional
-//! surfaces, the action their elements state, how far past the cap the list went, and both
-//! ends of the bound, with the bound itself driven as the served call it is.
+//! surfaces, the action their elements state and how far past the cap the list went, with the
+//! bound itself driven as the served call it is. The MINIMUM of the same bound, where there is
+//! no element to quote, is pinned beside the maximum by
+//! `tests/all/transact_items_cap_refusal.rs`.
 //!
 //! RULE 3 — WHICH bound an EMPTY table name is reported against follows the refusal that
 //! states it. The member admits a table's ARN as well as a name
@@ -220,7 +222,7 @@ async fn a_number_the_domain_holds_is_stored_and_read_back() {
 }
 
 // ===========================================================================
-// RULE 2. A capped collection of request objects states its member and bound
+// RULE 2. A capped collection of request objects quotes the list it rejected
 // ===========================================================================
 
 /// One `Get` of element `index`.
@@ -235,7 +237,7 @@ fn put(index: usize) -> Value {
     json!({"Put": {"TableName": TABLE,
                    "Item": {"pk": {"S": format!("k{index}")},
                             "sk": {"N": index.to_string()},
-                            "note": {"S": "leaked"},
+                            "note": {"S": "quoted"},
                             "tags": {"SS": ["a", "b"]}}}})
 }
 
@@ -255,7 +257,7 @@ struct CappedList {
 }
 
 #[tokio::test]
-async fn a_capped_action_list_states_its_member_and_bound_and_nothing_of_the_request() {
+async fn a_capped_action_list_quotes_the_list_it_rejected_and_nothing_it_counted() {
     let router = seeded().await;
 
     // The rows: both surfaces, the action their elements state, and how far past the cap the
@@ -295,7 +297,6 @@ async fn a_capped_action_list_states_its_member_and_bound_and_nothing_of_the_req
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
         let stated = refusal(
             &router,
             case,
@@ -303,13 +304,19 @@ async fn a_capped_action_list_states_its_member_and_bound_and_nothing_of_the_req
             json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        assert_eq!(
-            stated, expected,
-            "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
+        assert!(
+            crate::transact_items_cap_refusal::states_the_quoted_cap_refusal(&stated),
+            "case {case:?} ({operation}): expected the quoted-list cap refusal, got {stated:?}"
         );
-        // Neither what the request CARRIED nor what this emulator COUNTED about it reaches
-        // the caller: no element of the rejected list, and no summary of the collection.
-        for leaked in ["leaked", "101 items", "150 items", " bytes", "emulator"] {
+        // What the clause quotes IS the list the request sent: the key every row's first
+        // element addressed reaches the caller in the frame a value is rendered in.
+        assert!(
+            stated.contains("pk=AttributeValue(s=k0,"),
+            "case {case:?} ({operation}): expected the submitted list quoted, got {stated:?}"
+        );
+        // What the clause quotes is what the request CARRIED; what this emulator COUNTED about
+        // it reaches no caller: no summary of the collection, no byte total.
+        for leaked in ["101 items", "150 items", " bytes", "emulator"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"

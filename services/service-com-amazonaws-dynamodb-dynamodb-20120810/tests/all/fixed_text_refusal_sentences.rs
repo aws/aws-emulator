@@ -26,10 +26,12 @@
 //! level past it.
 //!
 //! RULE 3 — a constraint clause about a transactional action list outside its declared
-//! `@length` bound names the member as the API spells it and states the bound it broke and
-//! nothing else, at either end of that bound. The rows span both transactional
-//! operations, the actions their elements state, how far past the maximum the list went, and
-//! the empty list at the other end of the bound.
+//! `@length` bound states the bound it broke and nothing the emulator counted about the
+//! request, at either end of that bound: past the MAXIMUM it quotes the rejected list at the
+//! member path the request validator reports it under, and below the MINIMUM — where there is
+//! no element to quote — it names the member as the API spells it with nothing beside it. The
+//! rows span both transactional operations, the actions their elements state, how far past the
+//! maximum the list went, and the empty list at the other end of the bound.
 //!
 //! RULE 4 — a value outside the legacy comparator's value set is refused with the constraint
 //! clause BARE on the reads that narrow their result with such a condition map, and inside the
@@ -393,8 +395,8 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
                        "Item": {"pk": {"S": "p"}, "sk": {"N": index.to_string()},
                                 "note": {"S": "written"}}}})
     };
-    // Each row: the case, the operation, the elements, and the whole message they earn — the
-    // member and the bound alone, at either end of that bound.
+    // Each row: the case, the operation, the elements, and the end of the bound they broke —
+    // the MAXIMUM, whose clause quotes the rejected list.
     let rows: Vec<(&str, &str, Vec<Value>)> = vec![
         (
             "a transactional read one past the cap",
@@ -421,10 +423,18 @@ async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_e
             json!({"TransactItems": Value::Array(elements)}),
         )
         .await;
-        let expected = crate::transact_items_cap_refusal::expected_cap_message();
-        assert_eq!(
-            stated, expected,
-            "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"
+        // The FIXED half of that refusal: the envelope and the quoted list, then the member
+        // and the bound it broke — the sentence, whatever the rejected list held.
+        let expected_tail = "' at 'transactItems' failed to satisfy constraint: Member must have \
+                             length less than or equal to 100";
+        assert!(
+            stated.ends_with(expected_tail),
+            "case {case:?} ({operation}): expected the refusal to end in {expected_tail:?}, got \
+             {stated:?}"
+        );
+        assert!(
+            crate::transact_items_cap_refusal::states_the_quoted_cap_refusal(&stated),
+            "case {case:?} ({operation}): expected the quoted-list cap refusal, got {stated:?}"
         );
         // Nothing the emulator counted about the list reaches the clause.
         for leaked in ["101 items", "150 items", " entries", "emulator"] {

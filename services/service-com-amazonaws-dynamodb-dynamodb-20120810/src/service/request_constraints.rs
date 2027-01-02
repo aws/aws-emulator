@@ -333,21 +333,21 @@ pub fn conditional_operator_companion_entries(operation: &str, req: &RtRequest) 
 // framework's OWN deserializer for the served operation's input — the same protocol, the
 // same input schema and the same generated reader the dispatch that follows uses, so this
 // layer cannot disagree with it — and rendered by the renderer this crate states that form
-// with (`crate::state::rendered_parameterized_statements`). The BOUND is read off the same
+// with (`crate::state::rendered_parameterized_statements` and, for the action list of
+// either transactional surface, `crate::state::rendered_transact_write_items` /
+// `crate::state::rendered_transact_get_items`). The BOUND is read off the same
 // generated input schema the walk reads it off, never off a second transcription of the
 // model.
 //
-// Only a member whose clause carries a VALUE half at all is read here. An operation that
-// states its own input's bounds by naming the MEMBER and the bound it broke, with nothing
-// of the request echoed — the two transactional surfaces, whose `TransactItems` list is
-// `Value at 'TransactItems' …` at both ends of its bound (`super`'s "Which form a
-// constraint clause takes") — has no value half to restore, so its capped list is not read
-// and not rendered: the clause that walk reported stands as the served operation words it.
+// Every list of STRUCTURES this service caps is read here: the PartiQL transaction's
+// statements and the action list of either transactional surface, whose recorded refusals
+// all quote the rejected collection back in that object rendering.
 //
-// It is the MAXIMUM alone. The other end of the same bound, and every other capped
-// collection of this service — `RequestItems` and the `Keys` list nested under one of its
-// entries — is refused by naming the member and the bound it broke with nothing of the
-// request echoed, in the clause form the served operation states its own input's bounds in
+// It is the MAXIMUM alone. The other end of the same bound — the EMPTY list, where there is
+// no element to quote — and every other capped collection of this service, `RequestItems`
+// and the `Keys` list nested under one of its entries, is refused by naming the member and
+// the bound it broke with nothing of the request echoed, in the clause form the served
+// operation states its own input's bounds in
 // (`tests/all/transact_items_cap_refusal.rs`,
 // `tests/all/capped_list_refusal_forms.rs` stand the two forms side by side, and
 // `tests/all/collection_cap_constraint_reports.rs` pins both ends of the bound).
@@ -358,6 +358,10 @@ const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
+
+/// The transactional READ, whose own action list is quoted back the same way its write
+/// sibling's is.
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The clause one capped list earns, beside the member path the walk reports that list
 /// under — so the refusal substitutes it for the walk's own clause about THAT member and
@@ -380,11 +384,9 @@ pub struct CappedListClause {
 ///
 /// One rule over every list it answers for: the collection the request sent, rendered in the
 /// object form this service's request validator states a refused structure value in, beside
-/// the bound that member declares — for the members whose clause carries a value at all. An
-/// operation that states its own input's bounds by naming the member and the bound alone
-/// (`super::ClauseForm::WireMemberOnly`, which is the form both transactional surfaces state
-/// their action list in) echoes nothing of the request in any clause, so none of its lists is
-/// read here.
+/// the bound that member declares. The member path, the rendering and the bound are all the
+/// list's own, so one list differs from the next in its schema, its member and its renderer
+/// and in nothing else.
 pub fn capped_list_clause(
     operation: &str,
     protocol: &dyn ServerHttpProtocol,
@@ -399,6 +401,24 @@ pub fn capped_list_clause(
             crate::state::TRANSACT_STATEMENTS_MEMBER_PATH,
             |input: &crate::ops::types::ExecuteTransactionInput| &input.transact_statements,
             crate::state::rendered_parameterized_statements,
+        ),
+        TRANSACT_WRITE_ITEMS => quoted_capped_list(
+            protocol,
+            req,
+            crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA,
+            TRANSACT_ITEMS_MEMBER,
+            crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+            |input: &crate::ops::types::TransactWriteItemsInput| &input.transact_items,
+            crate::state::rendered_transact_write_items,
+        ),
+        TRANSACT_GET_ITEMS => quoted_capped_list(
+            protocol,
+            req,
+            crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA,
+            TRANSACT_ITEMS_MEMBER,
+            crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+            |input: &crate::ops::types::TransactGetItemsInput| &input.transact_items,
+            crate::state::rendered_transact_get_items,
         ),
         _ => None,
     }

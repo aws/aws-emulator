@@ -7,7 +7,8 @@
 //! `@length` maximum the model declares on the list member BEFORE any element's table is
 //! resolved, and EVERY element counts one toward it whichever of the action members it states
 //! — so a list past the cap is refused 400 `ValidationException` with the constraint envelope
-//! over the clause naming that member and the bound it broke, whatever else about the request
+//! over the clause that names that member, quotes the rejected list and states the bound it
+//! broke, whatever else about the request
 //! is wrong, while a list AT the cap is served and answered by what its elements actually
 //! address.
 //!
@@ -48,7 +49,7 @@ use crate::emulator::{call, emulator, error_code, message, ok};
 use crate::table_items::create_active_tables;
 // The wording of the cap's refusal is stated once, by the suite that drives it over every
 // shape an action comes in.
-use crate::transact_items_cap_refusal::expected_cap_message;
+use crate::transact_items_cap_refusal::states_the_quoted_cap_refusal;
 
 /// The table the sound actions address.
 const ORDERS: &str = "TransactCapOrders";
@@ -234,15 +235,17 @@ async fn the_action_cap_outranks_the_per_action_table_lookup() {
                 json!({"TransactItems": Value::Array(over)}),
             )
             .await;
+            let stated = message(&answered);
             assert_eq!(
-                (status, error_code(&answered), message(&answered)),
-                (
-                    400,
-                    "ValidationException".to_string(),
-                    expected_cap_message()
-                ),
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
                 "case {case:?} at {total} actions: expected the cap's refusal to outrank the \
                  table lookup, got {status} with {answered}"
+            );
+            assert!(
+                states_the_quoted_cap_refusal(&stated),
+                "case {case:?} at {total} actions: expected the cap's own refusal, got \
+                 {stated:?}"
             );
         }
     }
@@ -318,15 +321,16 @@ async fn a_condition_check_counts_one_toward_the_cap_like_every_other_action() {
             json!({"TransactItems": Value::Array(over)}),
         )
         .await;
+        let stated = message(&answered);
         assert_eq!(
-            (status, error_code(&answered), message(&answered)),
-            (
-                400,
-                "ValidationException".to_string(),
-                expected_cap_message()
-            ),
+            (status, error_code(&answered).as_str()),
+            (400, "ValidationException"),
             "case {case:?} plus one write: expected the cap's refusal, got {status} with \
              {answered}"
+        );
+        assert!(
+            states_the_quoted_cap_refusal(&stated),
+            "case {case:?} plus one write: expected the cap's own refusal, got {stated:?}"
         );
         let after_the_refusal = stored(&router, ORDERS).await;
         assert_eq!(

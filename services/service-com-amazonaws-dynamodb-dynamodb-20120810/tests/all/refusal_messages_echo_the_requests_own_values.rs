@@ -23,12 +23,12 @@
 //! * a `*ResourcePolicy` `ResourceArn` is classified by what it names: no DynamoDB resource
 //!   at all, a DynamoDB resource a policy does not attach to, or one outside this endpoint.
 //!
-//! A capped LIST past its maximum is not one of them: that refusal states the member and
-//! the bound and echoes nothing of the list
-//! (`tests/all/collection_cap_constraint_reports.rs`,
-//! `tests/all/transact_items_cap_refusal.rs`). The one list whose recorded refusal quotes
-//! the rejected value is the PartiQL transaction's statement list, pinned in
-//! `tests/all/partiql_transaction_statement_cap.rs`.
+//! A capped LIST past its maximum is quoted by the same rule, and is pinned where each of
+//! those lists is driven: the PartiQL transaction's statement list in
+//! `tests/all/partiql_transaction_statement_cap.rs` and either transactional action list in
+//! `tests/all/transact_items_cap_refusal.rs`, with
+//! `tests/all/collection_cap_constraint_reports.rs` standing them beside the capped
+//! collections whose clause quotes nothing.
 //!
 //! Every call goes over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`)
 //! through the same `MultiServiceRouter` the emulator's front doors use.
