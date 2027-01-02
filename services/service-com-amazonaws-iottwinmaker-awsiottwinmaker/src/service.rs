@@ -41,6 +41,9 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+/// The class this endpoint's request validator holds a member to where it is NARROWER than
+/// the `@pattern` the model publishes for it.
+mod applied_patterns;
 /// What the KEYS of this service's request maps have to satisfy — the one constraint class
 /// no walk ahead of a handler reports — and how a request carrying a key outside that set is
 /// refused.

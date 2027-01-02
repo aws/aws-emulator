@@ -346,8 +346,10 @@ async fn both_addressing_forms_admit_the_same_properties() {
         let expected_cell = unit_one_cell(&source);
 
         // Every form a read of one property takes over the same workspace
-        // state: the component-type table, the entity-addressed table, and the
-        // entity-addressed latest-value map.
+        // state: the component-type table, the entity-addressed read carrying
+        // conditions, and the entity-addressed read carrying none — the last two
+        // answered with the latest-value map, since one component is one
+        // instance of its type (`property_value_answer_shape`).
         let forms: Vec<(&str, Value)> = vec![
             (
                 "the componentTypeId table",
@@ -358,7 +360,7 @@ async fn both_addressing_forms_admit_the_same_properties() {
                 }),
             ),
             (
-                "the entity-addressed table",
+                "the entity-addressed read carrying conditions",
                 json!({
                     "entityId": UNIT_ONE,
                     "componentName": COMPONENT,
@@ -391,7 +393,8 @@ async fn both_addressing_forms_admit_the_same_properties() {
                 "case {what:?} through {form}: expected 200, got {read:?}"
             );
             let reported = match form {
-                "the entity-addressed latest-value map" => {
+                "the entity-addressed read carrying conditions"
+                | "the entity-addressed latest-value map" => {
                     let latest = &read.member("propertyValues")[property];
                     assert_eq!(
                         latest["propertyReference"]["propertyName"],

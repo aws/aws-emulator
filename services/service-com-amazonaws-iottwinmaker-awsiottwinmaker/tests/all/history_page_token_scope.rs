@@ -306,7 +306,7 @@ fn resumes() -> Vec<Resume> {
                 "propertyFilters": [
                     lower,
                     upper,
-                    {"propertyName": "Count", "operator": "!=", "value": {"integerValue": 7}},
+                    {"propertyName": "Count", "operator": "<>", "value": {"integerValue": 7}},
                 ],
             }),
             resumes: false,

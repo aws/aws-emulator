@@ -484,9 +484,9 @@ async fn a_component_type_query_is_answered_with_a_filtered_ordered_table() {
             expected_first: Some(("Tag", json!({"stringValue": "alpha"}))),
         },
         TableCase {
-            what: "filtered with !=: every row that did not write it",
+            what: "filtered with <>: every row that did not write it",
             conditions: json!({"propertyFilters": [
-                {"propertyName": "Tag", "operator": "!=", "value": {"stringValue": "alpha"}},
+                {"propertyName": "Tag", "operator": "<>", "value": {"stringValue": "alpha"}},
             ]}),
             expected_rows: 3,
             expected_first: Some(("Tag", json!({"stringValue": "unset-tag"}))),

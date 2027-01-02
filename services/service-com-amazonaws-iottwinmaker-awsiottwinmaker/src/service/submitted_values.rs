@@ -23,7 +23,7 @@
 
 use ::aws_smithy_schema::Schema;
 use ::service_common::quoted_refusals::QuotedRefusals;
-use ::smithy_server_runtime::{ErasedOperation, OperationRoutingTable};
+use ::smithy_server_runtime::OperationRoutingTable;
 use std::sync::Arc;
 
 /// The largest `@length` maximum any member of this model declares: the opaque page token
@@ -92,6 +92,11 @@ const QUOTED_STRUCTURE_SHAPES: &[&Schema] = &[
 /// the routing key `ServerHttpProtocol::routing_key` resolves and the generated table is
 /// keyed by, so this resolves the operation that table would and never re-routes a request.
 ///
+/// In FRONT of that wrapper sits the one class this endpoint's validator applies where the
+/// model publishes a wider expression ([`super::applied_patterns`]), so a value outside it is
+/// refused before the operation runs and every other refusal is answered exactly as the
+/// wrapper below answers it.
+///
 /// [`QuotedRefusals::over_grouping_elements_declaring_members_quoting_up_to`] is the mode
 /// these refusals need:
 /// the clause whose stored text is the framework's ELISION of a value is restored to that
@@ -111,7 +116,9 @@ macro_rules! quoting_submitted_values {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new(
+                super::applied_patterns::applying_the_class_of::<
+                    crate::ops::$module::$operation<Eng>,
+                >(::std::boxed::Box::new(
                     QuotedRefusals::over_grouping_elements_declaring_members_quoting_up_to::<
                         MAX_QUOTED_VALUE,
                         crate::ops::$module::$operation<Eng>,
@@ -122,7 +129,7 @@ macro_rules! quoting_submitted_values {
                         super::stated_refusal::as_stated,
                         QUOTED_STRUCTURE_SHAPES,
                     ),
-                ) as ::std::boxed::Box<dyn ErasedOperation>,
+                )),
             );
         )+
     };

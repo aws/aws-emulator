@@ -284,7 +284,11 @@ fn forged_tokens(minted_elsewhere: &str) -> Vec<(&'static str, String)> {
             "jsonPunctuation",
             "\",\"message\":\"echoed\",\"nextToken\":\"".to_string(),
         ),
-        ("markupAndControlCharacters", "<b>x</b>\n\r\t\u{7}".to_string()),
+        // Markup and control characters, none of them a LINE TERMINATOR: a
+        // token carrying one of those is not a value the member admits at all,
+        // so it is refused by the constraint clause the boundary states for it
+        // rather than by this listing (`open_expression_whole_value`).
+        ("markupAndControlCharacters", "<b>x</b>\t\u{7}".to_string()),
         ("nonAsciiText", "zähler–cursor✓".to_string()),
         // 17880 characters: the maximum the `NextToken` shape's @length admits,
         // so the longest value a caller can get as far as a handler with.

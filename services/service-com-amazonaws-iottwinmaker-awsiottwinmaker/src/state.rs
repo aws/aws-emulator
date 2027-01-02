@@ -3285,26 +3285,69 @@ pub fn default_value_type_violation(
 
 /// The comparison operators a property FILTER may carry.
 ///
-/// `operator` is modelled as a plain string with no value list, so this set is
-/// not read off the model: these are the comparisons this service's own query
-/// language spells in a `WHERE` clause (`crate::ops::execute_query`), asked of
-/// the same stored property values. An operator outside the set is refused by
-/// name rather than ignored, which would answer a filtered question with
-/// unfiltered rows. Shared by every operation that filters on a property's
-/// value, so one filter means one thing wherever it is read.
-pub const COMPARISON_OPERATORS: &[&str] = &["=", "!=", "<", "<=", ">", ">="];
+/// `operator` is modelled as a plain string with no value list, so the set is
+/// not read off the model: it is the one the service PUBLISHES when it refuses
+/// a filter whose operator is none of them, listed in the order that refusal
+/// lists them ([`invalid_filter_operators_message`]) — so inequality is spelled
+/// `<>` and no other spelling of it is a comparison a filter may carry. An
+/// operator outside the set is refused by name rather than ignored, which would
+/// answer a filtered question with unfiltered rows. Shared by every operation
+/// that filters on a property's value, so one filter means one thing wherever
+/// it is read.
+pub const COMPARISON_OPERATORS: &[&str] = &[">", ">=", "<", "<=", "<>", "="];
 
 /// The operator a filter that names none compares with: a filter carries a
 /// value to compare against, and equality is the comparison that value alone
 /// describes.
 pub const COMPARISON_OPERATOR_EQUALS: &str = "=";
 
+/// Every property filter of `filters` whose `operator` is none of the
+/// comparisons a filter may carry ([`COMPARISON_OPERATORS`]), each named by the
+/// property it filters on — empty when every one of them carries a comparison.
+///
+/// A filter that names NO property is none of these: it addresses no property
+/// at all, which is what the writer of the operation it reached refuses it for,
+/// so the list this message is built from holds property names only. A filter
+/// that names no operator carries the comparison its value alone describes
+/// ([`COMPARISON_OPERATOR_EQUALS`]), so it is not one of these either. Shared by
+/// every operation that filters on a property's value, so the same filter is
+/// judged the same way wherever it is carried.
+pub fn filters_with_an_invalid_operator(
+    filters: &[crate::ops::types::PropertyFilter],
+) -> Vec<String> {
+    filters
+        .iter()
+        .filter(|filter| {
+            !COMPARISON_OPERATORS
+                .contains(&filter.operator.as_deref().unwrap_or(COMPARISON_OPERATOR_EQUALS))
+        })
+        .filter_map(|filter| filter.property_name.clone())
+        .collect()
+}
+
+/// The message a refusal carries for the property filters whose `operator` is
+/// none of the comparisons a filter may carry.
+///
+/// ONE refusal states EVERY filter at fault — the refusal is about the filters
+/// the request carried, so it names each offending filter's property and then
+/// the whole set an operator may be drawn from
+/// ([`COMPARISON_OPERATORS`]), rather than stopping at the first one. Shared by
+/// every operation that filters on a property's value, so the same filter is
+/// refused the same way wherever it is carried.
+pub fn invalid_filter_operators_message(property_names: &[String]) -> String {
+    format!(
+        "Following filter properties have invalid operator : [{}]. Valid operator is {}.",
+        property_names.join(", "),
+        COMPARISON_OPERATORS.join(", ")
+    )
+}
+
 /// Whether a comparison that came out `ordering` satisfies `operator`.
 pub fn comparison_satisfies(operator: &str, ordering: ::std::cmp::Ordering) -> bool {
     use ::std::cmp::Ordering;
     match operator {
         "=" => ordering == Ordering::Equal,
-        "!=" => ordering != Ordering::Equal,
+        "<>" => ordering != Ordering::Equal,
         "<" => ordering == Ordering::Less,
         "<=" => ordering != Ordering::Greater,
         ">" => ordering == Ordering::Greater,

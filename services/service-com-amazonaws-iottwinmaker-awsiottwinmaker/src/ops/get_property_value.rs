@@ -22,10 +22,16 @@
 //!
 //! A request addresses either ONE component — `entityId` with `componentName`,
 //! or `componentPath` for a composite component — whose selected properties come
-//! back as the `propertyValues` map keyed by property name, or a component TYPE,
-//! whose instances across the workspace's entities come back as a TABLE, a row
-//! per instance. `tabularConditions` is what asks for that table: its
-//! `propertyFilters` select its rows and its `orderBy` orders them. An unknown
+//! back as the `propertyValues` map keyed by property name, ONE entry per
+//! selected property, or a component TYPE, whose instances across the
+//! workspace's entities come back as a TABLE, a row per instance.
+//! WHAT IS ADDRESSED decides which of the two a read is answered with: one
+//! component is one instance, so it is answered with the map however the
+//! request is conditioned, and only a component-type read is answered with a
+//! table. `tabularConditions` is what SHAPES that table: its `propertyFilters`
+//! select its rows and its `orderBy` orders them — they are held to the same
+//! requirements wherever they are carried, and decide nothing about the map.
+//! An unknown
 //! workspace, entity, component type or property group is a
 //! `ResourceNotFoundException`; a component an EXISTING entity does not have, a
 //! selected property that is none of the
@@ -265,6 +271,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             match &query {
                 Query::LatestValues(component) => {
+                    // The conditions an entity-addressed read carries decide
+                    // nothing about its answer, but they are still the
+                    // request's, so they are held to the requirements a
+                    // table's are held to ([`row_filters`], [`row_orders`]) —
+                    // one this service cannot apply is refused rather than
+                    // accepted here and refused of the same request addressed
+                    // at the component type.
+                    if let Some(conditions) = input.tabular_conditions.as_ref() {
+                        row_filters(workspace, &query, conditions)?;
+                        row_orders(workspace, &query, conditions)?;
+                    }
                     let page = latest_values_page(
                         workspace, component, &selected, page_size, &region, &input,
                     )?;
@@ -380,15 +397,15 @@ struct ScopedComponent<'a> {
 /// What the request's addressing members ask for.
 enum Query<'a> {
     /// The latest value of each selected property of ONE component, addressed
-    /// by `entityId` with `componentName` or `componentPath`.
+    /// by `entityId` with `componentName` or `componentPath` — one value per
+    /// property, which is what a read of one component is answered with
+    /// whatever conditions the request also carries.
     LatestValues(ScopedComponent<'a>),
-    /// A TABLE: a row per component in scope, which is the one addressed
-    /// component for an entity-addressed query and every instance of the named
-    /// component type for a cross-entity one.
+    /// A TABLE: a row per INSTANCE of the named component type, which is what a
+    /// read addressed at a component TYPE is answered with.
     Table {
-        /// The component type a cross-entity query named, absent when the
-        /// query addressed one entity's component.
-        component_type_id: Option<&'a str>,
+        /// The component type the cross-entity query named.
+        component_type_id: &'a str,
         components: Vec<ScopedComponent<'a>>,
         conditions: &'a TabularConditions,
     },
@@ -408,7 +425,7 @@ impl<'a> Query<'a> {
         match self {
             Self::Table {
                 component_type_id, ..
-            } => *component_type_id,
+            } => Some(component_type_id),
             Self::LatestValues(_) => None,
         }
     }
@@ -479,9 +496,9 @@ fn component_at_path<'a>(
 /// What the request addresses, resolved against stored state.
 ///
 /// `entityId` addresses one component of one entity, which is read as the
-/// latest value of each selected property — or as a one-row table when the
-/// request carries `tabularConditions`. `componentTypeId` without an entity
-/// addresses every INSTANCE of that component type in the workspace (a
+/// latest value of each selected property — the `propertyValues` map, whatever
+/// conditions the request carries beside it. `componentTypeId` without an
+/// entity addresses every INSTANCE of that component type in the workspace (a
 /// component whose type is it, or extends it, at any depth), which is why such
 /// a query is answered with a table and not with the `propertyValues` map: the
 /// map is keyed by property name, so it holds one value per property, while a
@@ -530,14 +547,11 @@ fn resolve_query<'a>(
                 )))
             }
         };
-        return Ok(match input.tabular_conditions.as_ref() {
-            Some(conditions) => Query::Table {
-                component_type_id: None,
-                components: vec![component],
-                conditions,
-            },
-            None => Query::LatestValues(component),
-        });
+        // One component is one instance of its type, so its selected
+        // properties are one value each and come back as the `propertyValues`
+        // map however the request is conditioned: `tabularConditions` select
+        // and order ROWS, and this answer has none.
+        return Ok(Query::LatestValues(component));
     }
 
     let Some(component_type_id) = input.component_type_id.as_deref() else {
@@ -584,7 +598,7 @@ fn resolve_query<'a>(
         .map(|(entity_id, component)| scoped_at(entity_id, component))
         .collect();
     Ok(Query::Table {
-        component_type_id: Some(component_type_id),
+        component_type_id,
         components,
         conditions,
     })
@@ -1398,9 +1412,10 @@ impl Table {
 /// The `propertyFilters` of a tabular request, validated and owned.
 ///
 /// A filter carries the property it selects on, a value to compare against and
-/// an operator this service recognises, and names a property of the addressed
-/// scope — the same rule the selection is held to, so a mistyped filter is
-/// refused rather than answered with an empty table.
+/// one of the comparisons a filter may carry
+/// ([`crate::state::COMPARISON_OPERATORS`]), and names a property of the
+/// addressed scope — the same rule the selection is held to, so a mistyped
+/// filter is refused rather than answered with an empty table.
 fn row_filters(
     workspace: &crate::state::Workspace,
     query: &Query<'_>,
@@ -1412,6 +1427,18 @@ fn row_filters(
             "tabularConditions.propertyFilters carries {} filters, more than the {MAX_FILTERS} one \
              request may apply",
             requested.len()
+        )));
+    }
+    // Every filter whose operator is none of the comparisons a filter may carry,
+    // named by the property it filters on: ONE refusal states ALL of them,
+    // because the refusal is about the filters the request carried rather than
+    // about the first one read
+    // ([`crate::state::invalid_filter_operators_message`], the one wording every
+    // operation that filters on a property's value shares).
+    let invalid_operators = crate::state::filters_with_an_invalid_operator(requested);
+    if !invalid_operators.is_empty() {
+        return Err(invalid(crate::state::invalid_filter_operators_message(
+            &invalid_operators,
         )));
     }
     let mut filters = Vec::with_capacity(requested.len());
@@ -1430,12 +1457,6 @@ fn row_filters(
             )));
         };
         let operator = filter.operator.as_deref().unwrap_or(OPERATOR_EQUALS);
-        if !OPERATORS.contains(&operator) {
-            return Err(invalid(format!(
-                "tabularConditions.propertyFilters operator {operator} is not one of {}",
-                OPERATORS.join(" ")
-            )));
-        }
         if !addresses_property(workspace, query, property_name) {
             return Err(invalid(format!(
                 "tabularConditions.propertyFilters {property_name} is not a property of what this \
@@ -1562,13 +1583,10 @@ const MAX_FILTERS: usize = 10;
 /// See [`MAX_FILTERS`].
 const MAX_ORDER_KEYS: usize = 10;
 
-/// The comparison operators a `propertyFilters` entry may carry, and the one a
-/// filter naming none compares with: the service-wide rule
-/// ([`crate::state::COMPARISON_OPERATORS`]), so a filter means the same thing
-/// in every operation that takes one.
-const OPERATORS: &[&str] = crate::state::COMPARISON_OPERATORS;
-
-/// See [`OPERATORS`].
+/// The comparison a `propertyFilters` entry naming no operator compares with:
+/// the service-wide rule ([`crate::state::COMPARISON_OPERATOR_EQUALS`] over
+/// [`crate::state::COMPARISON_OPERATORS`]), so a filter means the same thing in
+/// every operation that takes one.
 const OPERATOR_EQUALS: &str = crate::state::COMPARISON_OPERATOR_EQUALS;
 
 /// The two values of the model's `Order` enum (`super::types::ORDER_VALUES`),

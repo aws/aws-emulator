@@ -293,7 +293,7 @@ fn resumes() -> Vec<Resume> {
                 "orderBy": minting_orders(),
                 "propertyFilters": [
                     threshold_filter,
-                    {"propertyName": "Tag", "operator": "!=", "value": {"stringValue": "zz"}},
+                    {"propertyName": "Tag", "operator": "<>", "value": {"stringValue": "zz"}},
                 ],
             }),
             resumes: false,

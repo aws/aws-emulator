@@ -935,6 +935,16 @@ fn value_filters(
             requested.len()
         )));
     }
+    // Every filter whose operator is none of the comparisons a filter may carry,
+    // named by the property it filters on: ONE refusal states ALL of them,
+    // under the one wording every operation that filters on a property's value
+    // shares ([`crate::state::invalid_filter_operators_message`]).
+    let invalid_operators = crate::state::filters_with_an_invalid_operator(requested);
+    if !invalid_operators.is_empty() {
+        return Err(invalid(crate::state::invalid_filter_operators_message(
+            &invalid_operators,
+        )));
+    }
     let mut filters = Vec::with_capacity(requested.len());
     for filter in requested {
         let Some(property_name) = filter.property_name.as_deref() else {
@@ -953,12 +963,6 @@ fn value_filters(
             .operator
             .as_deref()
             .unwrap_or(crate::state::COMPARISON_OPERATOR_EQUALS);
-        if !crate::state::COMPARISON_OPERATORS.contains(&operator) {
-            return Err(invalid(format!(
-                "propertyFilters operator {operator} is not one of {}",
-                crate::state::COMPARISON_OPERATORS.join(" ")
-            )));
-        }
         if definition_in_scope(workspace, components, input, property_name).is_none()
             && !components
                 .iter()
