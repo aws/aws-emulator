@@ -31,10 +31,11 @@
 //!   behind that operation's [`request_body_door::RequestBodyDoor`], because this API
 //!   validates a body against the model at a layer ahead of its own errors (see "Why this
 //!   file turns a body down" below); and the answers of the two operations that name one
-//!   bot, of `GetSecurityGroup` and of
-//!   `ListTagsForResource` are finished so that the refusal each states for the resource it
-//!   cannot report names no error shape on this API's wire — the security-group one as the
-//!   bare sentence it serves (see "Why some refusals name no error shape" below).
+//!   bot, of `GetSecurityGroup` and of the three operations of the
+//!   `/tags/{arn}` surface are finished so that the refusal each states for the resource it
+//!   cannot report names no error shape of this model on this API's wire — the security-group
+//!   one as the bare sentence it serves (see "Why some refusals name no error shape of this
+//!   model" below).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -99,23 +100,25 @@
 //! `service_common::front_door`, and every operation of this API that binds a member to its
 //! body is served behind one.
 //!
-//! ## Why some refusals name no error shape
+//! ## Why some refusals name no error shape of this model
 //!
 //! `override_operation`'s fourth half. This API names the error shape of most of what it
 //! refuses — a network read of a deleted network is a typed `ForbiddenError`, a refused
 //! member a typed `ValidationError` — but not the refusal the operations that name one bot
 //! state for a bot they cannot report, nor the one a security-group read states for a group it
-//! cannot report:
-//! those carry the status and
+//! cannot report: those carry the status and
 //! the sentence alone, so a client classifies them by status. [`untyped_refusal`] states that
-//! wire form, [`untyped_bot_refusal`] and [`untyped_security_group_refusal`] state the status
-//! each of those two refusals travels at, and the
+//! wire form and [`untyped_bot_refusal`] and [`untyped_security_group_refusal`] state the status
+//! each of those two refusals travels at; the
 //! security-group one is served as the bare SENTENCE its wire carries rather than as a JSON
-//! document ([`sentence_body`]). Each finishing step fronts its own operation
-//! and no other; the status, the sentence and the whole walk stay the framework's and the
+//! document ([`sentence_body`]). The refusal the `/tags/{arn}` surface states for an ARN it
+//! cannot resolve names a code instead, the tag tier's own, which is no error shape of this
+//! model either ([`untyped_tag_refusal`]). It is the REFUSAL that is untyped rather than one
+//! operation's
+//! answers, so each finishing step fronts every operation that states its own refusal and no
+//! other; the status, the sentence and the whole walk stay the framework's and the
 //! handler's. Every OTHER refusal of this service names its shape the way the framework
-//! renders it, the tag surface's resource refusal included
-//! ([`untyped_tag_refusal`] says why that one is not a third).
+//! renders it.
 
 pub mod finished_answer;
 
@@ -218,6 +221,16 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`untyped_security_group_refusal`]) — and served as the bare SENTENCE that one refusal
     /// carries on the wire rather than as a JSON document (see [`sentence_body`]).
     get_security_group: finished_answer::FinishedOperation,
+    /// The finished answer for `ListTagsForResource`: the refusal the `/tags/{arn}` surface
+    /// states for an ARN it cannot resolve names the tag tier's own not-found code, which is no
+    /// error shape of this model either (see [`untyped_tag_refusal`]), and it is the refusal
+    /// rather than one operation that carries it, so every operation of that surface that
+    /// states it is finished the same way. The third, `TagResource`, states it behind its own
+    /// request-body door and is finished there ([`body_doors`]).
+    list_tags_for_resource: finished_answer::FinishedOperation,
+    /// The same answer for `UntagResource`, the removal on the same surface, which takes
+    /// its keys from the query and so carries no body door of its own.
+    untag_resource: finished_answer::FinishedOperation,
     /// The request-body door of every operation that binds a member to its BODY, keyed by the
     /// routing key the protocol resolves — the layer in front of this API's own errors (see
     /// [`request_body_door`]). Each door delegates to the same envelope wrapper every other
@@ -235,6 +248,22 @@ fn serve_behind_the_body_door<Op: Operation>(doors: &mut OperationRoutingTable) 
         Box::new(RequestBodyDoor::serving::<Op>(
             Box::new(ResponseEnvelopeOperation::new()),
             response_envelope::enveloped,
+        )),
+    );
+}
+
+/// The same, for an operation whose answers are FINISHED by more than the response envelope:
+/// `finish` is applied both to what the door itself refuses and to what the operation behind
+/// it answered, so a refusal taken at either place leaves in one form.
+fn serve_behind_the_finished_body_door<Op: Operation>(
+    doors: &mut OperationRoutingTable,
+    finish: finished_answer::Finish,
+) {
+    doors.add_operation(
+        Op::NAME,
+        Box::new(RequestBodyDoor::serving::<Op>(
+            Box::new(finished_answer::FinishedOperation::new(finish)),
+            finish,
         )),
     );
 }
@@ -291,7 +320,13 @@ fn body_doors<Eng: Send + Sync + 'static>() -> OperationRoutingTable {
     serve_behind_the_body_door::<
         crate::ops::stop_data_retention_bot_device::StopDataRetentionBotDevice<Eng>,
     >(&mut doors);
-    serve_behind_the_body_door::<crate::ops::tag_resource::TagResource<Eng>>(&mut doors);
+    // The one door whose operation is finished by more than the envelope: the refusal this
+    // write states for an ARN the tag surface cannot resolve names the tag tier's own not-found
+    // code, exactly as the other two operations of that surface state it.
+    serve_behind_the_finished_body_door::<crate::ops::tag_resource::TagResource<Eng>>(
+        &mut doors,
+        finished_tag_surface_answer,
+    );
     serve_behind_the_body_door::<crate::ops::update_data_retention::UpdateDataRetention<Eng>>(
         &mut doors,
     );
@@ -333,6 +368,17 @@ fn finished_security_group_read(
         status,
         crate::state::SECURITY_GROUP_READ_REFUSED_MESSAGE,
     ))
+}
+
+/// How the answers of the three operations of the `/tags/{arn}` surface are finished: the
+/// refusal each states for an ARN it cannot resolve names the tag tier's own not-found code
+/// rather than the shape the model declares for that status ([`untyped_tag_refusal`]), and then
+/// every answer carries this service's response envelope — in that order, because the
+/// envelope's entity tag is a function of the bytes the client receives.
+fn finished_tag_surface_answer(
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    response_envelope::enveloped(untyped_tag_refusal::tag_surface_refusal(resp))
 }
 
 /// The member a bot operation's path label names the bot by, as a violation of its modelled
@@ -402,6 +448,10 @@ impl EmulatedService<::engine::InMemoryEngine> {
             get_security_group: finished_answer::FinishedOperation::new(
                 finished_security_group_read,
             ),
+            list_tags_for_resource: finished_answer::FinishedOperation::new(
+                finished_tag_surface_answer,
+            ),
+            untag_resource: finished_answer::FinishedOperation::new(finished_tag_surface_answer),
             body_doors: body_doors::<::engine::InMemoryEngine>(),
         }
     }
@@ -481,6 +531,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // either — and that one refusal is served as the bare sentence it carries.
         if key == <crate::ops::get_security_group::GetSecurityGroup<Eng> as Operation>::NAME {
             return Some(&self.get_security_group as _);
+        }
+        // The two operations of the `/tags/{arn}` surface that carry no request body are
+        // served through the finished answer, because the refusal that surface states for an
+        // ARN it cannot resolve names the tag tier's own not-found code on this API's wire
+        // rather than the shape the model declares for that status. The third, `TagResource`,
+        // states the same refusal behind its own request-body door, which is finished the same
+        // way ([`body_doors`]).
+        if key
+            == <crate::ops::list_tags_for_resource::ListTagsForResource<Eng> as Operation>::NAME
+        {
+            return Some(&self.list_tags_for_resource as _);
+        }
+        if key == <crate::ops::untag_resource::UntagResource<Eng> as Operation>::NAME {
+            return Some(&self.untag_resource as _);
         }
         // Every operation that carries a request BODY is served behind this API's
         // request-body layer, which turns down a body the model does not accept before the

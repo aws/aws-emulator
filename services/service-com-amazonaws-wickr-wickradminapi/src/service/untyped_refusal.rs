@@ -34,8 +34,10 @@
 //!
 //! Nothing here decides WHICH refusals a service names: each is a fact of this API's wire,
 //! stated once beside the status it carries
-//! ([`crate::service::untyped_bot_refusal`], [`crate::service::untyped_security_group_refusal`],
-//! [`crate::service::untyped_tag_refusal`]).
+//! ([`crate::service::untyped_bot_refusal`], [`crate::service::untyped_security_group_refusal`]).
+//! The tag surface's own resource refusal is a third fact of the same kind, but of another form
+//! — it NAMES a code, one outside this model — so it is stated and applied on its own
+//! ([`crate::service::untyped_tag_refusal`]) and does not travel through here.
 //!
 //! The status, the sentence, every other member and every other header stay exactly as the
 //! framework rendered them, and the whole success path is untouched. The service's response

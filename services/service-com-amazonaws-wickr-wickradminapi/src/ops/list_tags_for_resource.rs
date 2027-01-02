@@ -189,6 +189,10 @@ fn store_unavailable() -> ListTagsForResourceError {
 /// surface words such a refusal in ([`crate::state::TAG_RESOURCE_GONE_MESSAGE`]) — the
 /// resource it was asked about, not the network behind the ARN. The sentence names no ARN, so
 /// it discloses nothing about what the account holds.
+///
+/// The CODE this refusal leaves under is the tag tier's own rather than this shape's name,
+/// which the service states once for the whole surface
+/// ([`crate::service::untyped_tag_refusal`]); the status and the sentence are this handler's.
 fn network_not_found() -> ListTagsForResourceError {
     ListTagsForResourceErrorModeled::ResourceNotFoundError(ResourceNotFoundError {
         message: Some(crate::state::TAG_RESOURCE_GONE_MESSAGE.to_string()),

@@ -38,9 +38,14 @@ const NOT_FOUND_STATUS: u16 = 404;
 /// field-level refusal a handler returns travels at.
 const VALIDATION_STATUS: u16 = 422;
 
-/// The error shape this API names for a resource it cannot resolve, as the restJson1
-/// discriminator spells it.
-const NOT_FOUND_SHAPE: &str = "ResourceNotFoundError";
+/// The error code this API's `/tags/{arn}` surface names a resource it cannot resolve with, as
+/// the restJson1 discriminator and the `x-amzn-errortype` header spell it.
+///
+/// RECORDED behaviour, transcribed from the recorded wire and stated here independently of the
+/// service's own constant: it is the tag tier's own not-found code, which is no error shape of
+/// this service's Smithy model at all — the model declares `ResourceNotFoundError`
+/// (`@httpError(404)`) for that status.
+const NOT_FOUND_SHAPE: &str = "NotFoundException";
 
 /// The longest a `TagKey` may be: `NetworkTags`'s key targets `TagKey`, `@length(1, 128)`
 /// (`smithy_query(query="shape",shape="NetworkTags")`).
