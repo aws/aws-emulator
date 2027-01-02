@@ -11,8 +11,9 @@
 //! is the name the segment's artifact object carries within the key the listing reports, so a
 //! client that composes the artifact's location out of the reported identifier reads an object
 //! the object store really holds. The model states no composition for the identifier's text
-//! and the service assigns it per run, so what this suite pins is the identifier's form and
-//! those invariants rather than one run's text.
+//! and the service MINTS it per run — nothing the caller supplied determines it, so two runs
+//! over identically named constructs carry identifiers of their own — so what this suite pins
+//! is the identifier's form and those invariants rather than one run's text.
 //!
 //! Every assertion goes through the router's `dispatch`, so it exercises the same restJson1
 //! deserialize → handle → serialize path a client drives, and the object store is MOUNTED
@@ -172,6 +173,113 @@ async fn every_translated_segment_carries_its_own_logical_identifier() {
                 .collect::<Vec<String>>(),
             "case {case:?}: a later read must report the identifiers the run assigned, got \
              {read_again:?}"
+        );
+    }
+}
+
+/// The words of `names` that a fold of those names would have carried and that a minted
+/// identifier could not spell anyway: the runs of two or more letters and digits, in lower
+/// case, less those written in the `[0-9a-f]` alphabet a minted body is written in.
+fn words_of(names: &[&str]) -> Vec<String> {
+    names
+        .iter()
+        .flat_map(|name| name.split(|character: char| !character.is_ascii_alphanumeric()))
+        .filter(|word| word.chars().count() > 1 && !word.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|word| word.to_ascii_lowercase())
+        .collect()
+}
+
+/// RULE: the identifier a run assigns a segment is MINTED per run — nothing the caller
+/// supplied determines it, so two runs over identically named constructs report identifiers
+/// of their own, no reported identifier carries the name of the construct the segment was
+/// translated from, and neither does the artifact key composed from it.
+///
+/// The rows span what the construct's name generalises over: a name already of the
+/// `LogicalID` form, one carrying characters that form does not admit at all, several
+/// constructs named alike, and a name of one character.
+#[tokio::test]
+async fn a_segments_identifier_is_minted_rather_than_folded_out_of_the_constructs_name() {
+    /// One row: the case and the source exports each definition names.
+    type Row = (&'static str, &'static [&'static str]);
+
+    let rows: [Row; 4] = [
+        ("one construct named as the form writes one", &["dvs-edge"]),
+        (
+            "a construct named with characters the form does not admit",
+            &["dvs edge"],
+        ),
+        (
+            "three constructs named alike",
+            &["transit", "transit", "transit"],
+        ),
+        ("a construct named by one character", &["n"]),
+    ];
+
+    for (case, exports) in rows {
+        let emulator = Imports::new().await;
+        // Two definitions naming the SAME constructs: what tells their segments' identifiers
+        // apart can only be the minting, since every value the caller supplied is the same.
+        let first = mapped_run(
+            &emulator,
+            case,
+            &definition_request("mapper-minted-first", exports, &[]),
+        )
+        .await;
+        let second = mapped_run(
+            &emulator,
+            case,
+            &definition_request("mapper-minted-second", exports, &[]),
+        )
+        .await;
+
+        let folded = words_of(exports);
+        let mut reported: Vec<Vec<String>> = Vec::new();
+        for (definition_id, execution_id) in [&first, &second] {
+            let listed = segments(&emulator, case, definition_id, execution_id).await;
+            assert_eq!(
+                listed.len(),
+                exports.len(),
+                "case {case:?}: the run must translate one segment per construct it mapped, \
+                 got {listed:?}"
+            );
+            for item in &listed {
+                let logical = member(case, item, "logicalID").to_string();
+                assert!(
+                    is_logical_id(&logical),
+                    "case {case:?}: expected a logicalID of the modelled form, got {logical:?}"
+                );
+                let key = member(case, &item["outputS3Configuration"], "s3Key").to_string();
+                for word in &folded {
+                    assert!(
+                        !logical.to_ascii_lowercase().contains(word),
+                        "case {case:?}: expected a minted logicalID carrying nothing of the \
+                         construct's name {word:?}, got {logical:?}"
+                    );
+                    assert!(
+                        !key.to_ascii_lowercase().contains(word),
+                        "case {case:?}: expected an artifact key composed of minted values \
+                         alone, carrying nothing of the construct's name {word:?}, got {key:?}"
+                    );
+                }
+            }
+            reported.push(
+                listed
+                    .iter()
+                    .map(|item| member(case, item, "logicalID").to_string())
+                    .collect(),
+            );
+        }
+
+        let shared: Vec<&String> = reported[0]
+            .iter()
+            .filter(|logical| reported[1].contains(logical))
+            .collect();
+        assert!(
+            shared.is_empty(),
+            "case {case:?}: two runs over the same constructs must each report identifiers of \
+             their own, {shared:?} is reported for both {:?} and {:?}",
+            reported[0],
+            reported[1]
         );
     }
 }

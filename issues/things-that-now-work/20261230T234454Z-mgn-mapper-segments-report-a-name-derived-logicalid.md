@@ -14,6 +14,27 @@ Issue-Commit: 384ab490f25b3050b494e2248aacaa64e03911a1
 
 # mgn mapper segments report a name-derived logicalID and artifact key instead of the recorded generated identifier
 
+## Resolution (cause 1 fixed in substance; its residual replay key declined as a per-run value)
+
+A mapper segment's `logicalID` is no longer folded out of the name of the source network
+construct the segment was translated from: the mapping run now MINTS it when it records the
+segment, through the same per-run id minting the crate's other identifiers use, checked
+against every logical name the store holds, and the artifact key the run writes under is
+therefore composed of minted values alone. Nothing a caller supplies determines either member
+any more, which is what the recording requires of them (it asserts their shape, while it
+asserts the `name` and `description` beside them literally).
+
+The recording withholds the minted text, so the replay of this issue's two units still reports
+both keys as diverging; that residual is a difference only in a per-run, server-generated
+identifier of the modelled `LogicalID` form (@length 1..255, @pattern
+`^[a-zA-Z][a-zA-Z0-9-]*$`), minted once per segment and stable across reads, and it is
+DECLINED on that ground. What the emulator must keep is the identifier's form and its
+invariants, and that is pinned by
+`services/service-com-amazonaws-mgn-applicationmigrationservice/tests/all/network_migration_mapper_segment_logical_ids.rs`
+(two runs over identically named constructs share no identifier, and neither an identifier nor
+an artifact key carries any word of the construct's name) and by the unit test beside the
+minting in `src/state/network_migration_mapper_segments.rs`.
+
 > _Note: this issue was identified against the code base at commit `384ab490f25b3050b494e2248aacaa64e03911a1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

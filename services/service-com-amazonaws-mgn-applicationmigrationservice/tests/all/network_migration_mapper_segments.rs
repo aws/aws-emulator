@@ -228,9 +228,12 @@ fn is_reported_instant(reported: &Value) -> bool {
 /// What the mapping run translates a definition naming `environments` into: one grouping per
 /// source configuration, of the kind that source environment gives it, named after the
 /// network construct it was translated from — the source export the definition names for it,
-/// joined to the block that construct covers — and with the logical name that construct's own
-/// name and the segment's place give it.
-fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, String, String)> {
+/// joined to the block that construct covers.
+///
+/// The logical name is no part of this: the service MINTS it per run rather than folding it
+/// out of anything the definition names, so what the test pins for it is the modelled form
+/// (`is_logical_id`) and that no two segments share one.
+fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, String)> {
     environments
         .iter()
         .enumerate()
@@ -245,16 +248,14 @@ fn expected_groupings(environments: &[&str]) -> Vec<(&'static str, String, Strin
                 segment_type,
                 format!("{construct}-{INBOUND_CIDR}"),
                 format!("Generated using: {construct}"),
-                // The construct's own name as one logical name — its words in lower case,
-                // joined by the separator the form admits — closed with the segment's place.
-                format!("source-{index}{}", index + 1),
             )
         })
         .collect()
 }
 
 /// A finished mapping run is reported one segment per source configuration its definition
-/// names, with the kind, the name and the logical name that source gives it.
+/// names, with the kind and the name that source gives it and a logical name of the modelled
+/// form the run minted for it.
 ///
 /// The rows span what the rule generalises over — how many source configurations the
 /// definition names, up to the three the modelled `SourceConfigurationList` allows, and
@@ -286,21 +287,34 @@ async fn the_listing_reports_one_segment_per_source_configuration_the_run_transl
                     member(case, item, "segmentType").to_string(),
                     member(case, item, "name").to_string(),
                     member(case, item, "description").to_string(),
-                    member(case, item, "logicalID").to_string(),
                 ))
                 .collect::<Vec<_>>(),
             expected
                 .iter()
-                .map(|(segment_type, name, description, logical_id)| (
+                .map(|(segment_type, name, description)| (
                     (*segment_type).to_string(),
                     name.clone(),
                     description.clone(),
-                    logical_id.clone()
                 ))
                 .collect::<Vec<_>>(),
             "case {case:?}: the run must translate one grouping per source configuration, named \
              after the construct it was translated from, got {listed:?}"
         );
+
+        let mut logical_names: BTreeSet<String> = BTreeSet::new();
+        for item in &listed {
+            let logical = member(case, item, "logicalID").to_string();
+            assert!(
+                crate::network_migration_mapper_segment_logical_ids::is_logical_id(&logical),
+                "case {case:?}: the run mints every segment a logicalID of the modelled form, \
+                 got {logical:?}"
+            );
+            assert!(
+                logical_names.insert(logical.clone()),
+                "case {case:?}: every translated segment carries its own logicalID, \
+                 {logical:?} repeats in {listed:?}"
+            );
+        }
 
         let mut ids: BTreeSet<String> = BTreeSet::new();
         for item in &listed {

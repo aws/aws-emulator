@@ -72,8 +72,8 @@ pub struct NetworkMigrationMapperSegmentRecord {
     /// ([`mapper_segment_description`]).
     pub description: String,
     /// The name the infrastructure code gives this grouping, in the model's `LogicalID`
-    /// form: the logical name of the construct it was translated from
-    /// ([`mapper_segment_logical_id`]).
+    /// form: the identifier the run that translated it MINTED for it
+    /// ([`mint_mapper_segment_logical_id`]).
     pub logical_id: String,
     /// The artifact the run WROTE for this segment, or `None` while nothing holds one: a
     /// location no object store took an object into, or a hash of bytes nothing holds,
@@ -259,8 +259,7 @@ pub fn mapper_segment_type_of(environment: &str) -> &'static str {
 
 /// The stem of the name of a grouping the definition itself describes, followed by that
 /// source configuration's 1-based place among the definition's — the construct name a source
-/// whose export described none is read as, and the logical name such a grouping falls back
-/// to, in the model's `LogicalID` (`^[a-zA-Z][a-zA-Z0-9-]*$`) form.
+/// whose export described none is read as.
 const WORKLOAD_SEGMENT_STEM: &str = "Workload";
 const APPLIANCE_SEGMENT_STEM: &str = "Appliance";
 
@@ -270,63 +269,30 @@ const LOGICAL_ID_LIMIT: usize = 255;
 /// The one separator the model's `LogicalID` admits beside letters and digits.
 const LOGICAL_ID_SEPARATOR: char = '-';
 
-/// The logical name the infrastructure code gives a segment translated from `construct`,
-/// `place` among the segments of its run: the construct's OWN name, written the way the
-/// model's own example of this member writes one
-/// (`smithy_query(query="operation",operation="ListNetworkMigrationMapperSegments")` carries
-/// it, `logical-id1`) — the words of that name in lower case, joined by the one separator the
-/// `LogicalID` form (@length 1..255, @pattern `^[a-zA-Z][a-zA-Z0-9-]*$`) admits, closed with
-/// the segment's place.
-///
-/// Named after the construct rather than numbered alone, so a client that keys infrastructure
-/// code off `logicalID` reads the name of the network the grouping carries, and the artifact
-/// key composed from it ([`mapper_segment_artifact_key`]) names that network too. The place
-/// is what makes one run's names distinct: two constructs of one source network can be named
-/// the same, and the artifact of each segment is its own.
-///
-/// `stem` is what a construct whose own name the form admits nothing of is named by instead —
-/// the kind of grouping it is, which is a word of that form by construction.
-pub fn mapper_segment_logical_id(
-    construct: &MappedNetworkConstruct,
-    stem: &str,
-    place: usize,
-) -> String {
-    let named = logical_id_words(&construct.name);
-    let named = if named.is_empty() {
-        logical_id_words(stem)
-    } else {
-        named
-    };
-    let place = place.to_string();
-    // Bounded by the model's `LogicalID` (@length 1..255), with the place kept: it is what
-    // tells one segment of a run from another.
-    let room = LOGICAL_ID_LIMIT.saturating_sub(place.chars().count());
-    let named: String = named.chars().take(room).collect();
-    let named = named.trim_end_matches(LOGICAL_ID_SEPARATOR);
-    format!("{named}{place}")
-}
+/// The stem every minted logical name opens with, and how many characters of minted body
+/// follows it: a name of the model's `LogicalID` (@length 1..255, @pattern
+/// `^[a-zA-Z][a-zA-Z0-9-]*$`) form by construction — it opens on a letter and carries
+/// nothing but letters, digits and the one separator that form admits.
+const MAPPER_SEGMENT_LOGICAL_ID_STEM: &str = "segment";
+const MAPPER_SEGMENT_LOGICAL_ID_BODY: usize = 17;
 
-/// The words of `name` as one name of the model's `LogicalID` form: the runs of letters and
-/// digits the characters that form does not admit separate, in lower case and joined by its
-/// one separator, with whatever precedes the first letter dropped — the form starting at one.
-fn logical_id_words(name: &str) -> String {
-    let mut words = String::new();
-    let mut separated = false;
-    for character in name.chars() {
-        if !character.is_ascii_alphanumeric() {
-            separated = true;
-            continue;
-        }
-        if words.is_empty() && !character.is_ascii_alphabetic() {
-            continue;
-        }
-        if separated && !words.is_empty() {
-            words.push(LOGICAL_ID_SEPARATOR);
-        }
-        separated = false;
-        words.push(character.to_ascii_lowercase());
-    }
-    words
+/// The logical name the infrastructure code gives a translated segment: an identifier this
+/// service MINTS for the segment, in the model's `LogicalID` form (@length 1..255, @pattern
+/// `^[a-zA-Z][a-zA-Z0-9-]*$`, "The logical identifier for the segment in the infrastructure
+/// code").
+///
+/// Minted rather than folded out of the name of the construct the segment was translated
+/// from: the service assigns this identifier, nothing a caller supplies determines it, and
+/// two runs over identically named constructs therefore carry identifiers of their own. The
+/// name of the construct is what a segment's `name` and `description` report
+/// ([`mapper_segment_name`], [`mapper_segment_description`]); the logical name is the
+/// service's own handle on the grouping, and the artifact key composed from it
+/// ([`mapper_segment_artifact_key`]) is composed of minted values alone.
+pub fn mint_mapper_segment_logical_id() -> String {
+    let body = mint_id("", MAPPER_SEGMENT_LOGICAL_ID_BODY);
+    let minted = format!("{MAPPER_SEGMENT_LOGICAL_ID_STEM}{LOGICAL_ID_SEPARATOR}{body}");
+    // Bounded by the model's `LogicalID` (@length 1..255), as every name of that form is.
+    minted.chars().take(LOGICAL_ID_LIMIT).collect()
 }
 
 /// The fixed text a segment's description opens with, followed by the construct the segment
@@ -435,10 +401,12 @@ fn source_construct_name(s3_key: &str) -> Option<String> {
 /// The object is named after the segment's `logicalID` rather than its id, so a client that
 /// reads a segment out of the listing composes the location of its artifact from the names
 /// the listing reports; the logical names one run translates are distinct
-/// ([`mapper_segment_logical_id`]), so one run's segments never share a key.
+/// ([`mint_mapper_segment_logical_id`]), so one run's segments never share a key.
 ///
-/// In the model's `S3KeyName` form (`^[^\x00]{1,1024}$`): the ids are minted and the logical
-/// name is in the modelled `LogicalID` form, which carries no separator of its own.
+/// Every component is a value this service MINTED — the definition, the execution and the
+/// job by their ids, the segment by its logical name — so nothing a caller supplied composes
+/// the key. In the model's `S3KeyName` form (`^[^\x00]{1,1024}$`): the ids are minted and the
+/// logical name is in the modelled `LogicalID` form, which carries no separator of its own.
 pub fn mapper_segment_artifact_key(
     definition_id: &str,
     execution_id: &str,
@@ -641,19 +609,20 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         configuration: &NetworkMigrationDefinitionConfiguration,
         exported: &[Vec<MappedNetworkConstruct>],
     ) -> Vec<NetworkMigrationMapperSegmentRecord> {
-        // Every segment id the store already holds, read ONCE: a fresh id is checked against
-        // this set rather than against a walk of every stored run per candidate, so minting
-        // the groupings of one run costs one pass over the store however many it mints.
-        let mut minted: HashSet<String> = self
+        // Every segment id and every logical name the store already holds, read ONCE: a
+        // fresh one is checked against these sets rather than against a walk of every stored
+        // run per candidate, so minting the groupings of one run costs one pass over the
+        // store however many it mints.
+        let mut minted: HashSet<String> = HashSet::new();
+        let mut named: HashSet<String> = HashSet::new();
+        for segment in self
             .network_migration_mapping_jobs
             .values()
             .flat_map(|job| job.segments.iter())
-            .map(|segment| segment.segment_id.clone())
-            .collect();
-        // A segment's logical name closes on its 1-based place among the segments this run
-        // translated, so the names one run translates are distinct — which is what keeps the
-        // artifacts it writes distinct too.
-        let mut place = 0usize;
+        {
+            minted.insert(segment.segment_id.clone());
+            named.insert(segment.logical_id.clone());
+        }
         let mut records: Vec<NetworkMigrationMapperSegmentRecord> = Vec::new();
         for (index, source) in configuration.source_configurations.iter().enumerate() {
             let segment_type = mapper_segment_type_of(&source.source_environment);
@@ -674,13 +643,12 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
                 read
             };
             for construct in constructs {
-                place = place.saturating_add(1);
                 records.push(NetworkMigrationMapperSegmentRecord {
                     segment_id: self.fresh_mapper_segment_id(&mut minted),
                     segment_type: segment_type.to_string(),
                     name: mapper_segment_name(&construct),
                     description: mapper_segment_description(&construct),
-                    logical_id: mapper_segment_logical_id(&construct, stem, place),
+                    logical_id: self.fresh_mapper_segment_logical_id(&mut named),
                     // Set by the run that writes the artifact, and only for an artifact an
                     // object store took.
                     artifact: None,
@@ -704,6 +672,22 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
     fn fresh_mapper_segment_id(&self, held: &mut HashSet<String>) -> String {
         loop {
             let candidate = mint_uuid_shaped_id();
+            if held.contains(&candidate) {
+                continue;
+            }
+            held.insert(candidate.clone());
+            return candidate;
+        }
+    }
+
+    /// A fresh logical name for a segment that neither the store nor this run's own records
+    /// already hold ([`mint_mapper_segment_logical_id`]), so no two segments of one run — and
+    /// no two segments at all — share a logical name, which is what keeps the artifacts the
+    /// runs write distinct too. `held` is every logical name already taken, which this
+    /// minting adds to.
+    fn fresh_mapper_segment_logical_id(&self, held: &mut HashSet<String>) -> String {
+        loop {
+            let candidate = mint_mapper_segment_logical_id();
             if held.contains(&candidate) {
                 continue;
             }
@@ -899,77 +883,74 @@ mod tests {
         }
     }
 
-    /// RULE: a segment's logical name is the logical name of the construct it was translated
-    /// from — the words of that construct's name, in the form the model's own example of this
-    /// member writes one — closed with the segment's place among its run's segments, and the
-    /// kind of grouping it is where the form admits nothing of the construct's name.
+    /// RULE: a segment's logical name is an identifier the service MINTS for it — a name of
+    /// the modelled `LogicalID` form that nothing a caller supplied determines, so no two
+    /// mintings answer the same name and the name of the construct a segment was translated
+    /// from folds into none of them.
     #[test]
-    fn a_segments_logical_name_is_the_constructs_own_name() {
-        // The rows span what the derivation generalises over: a name already in the form, one
-        // carrying the separators a path and an address bring, one opening on characters the
-        // form does not admit at all, one opening on digits, one longer than the modelled
-        // bound, one the form admits nothing of, and the place the segment holds.
-        for (case, construct_name, place, expected) in [
-            ("a name of one word", "edge".to_string(), 1, "edge1".to_string()),
-            ("a name under a path", "/dvs-edge".to_string(), 1, "dvs-edge1".to_string()),
-            (
-                "a name carrying spaces",
-                "edge switch".to_string(),
-                2,
-                "edge-switch2".to_string(),
-            ),
-            ("a name carrying dots", "dvs.edge.v2".to_string(), 3, "dvs-edge-v23".to_string()),
+    fn a_segments_logical_name_is_minted_rather_than_folded_out_of_a_name() {
+        // The rows span what a construct's name generalises over: a name already of the
+        // `LogicalID` form, one carrying the separators a path and an address bring, one
+        // carrying characters the form does not admit at all, one opening on digits, one past
+        // the modelled bound, and the empty name. Each is minted TWICE, because a minting is
+        // the SEGMENT's own rather than the name's.
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for (case, construct_name) in [
+            ("a name of one word", "edge".to_string()),
+            ("a name under a path", "/dvs-edge".to_string()),
+            ("a name carrying spaces", "edge switch".to_string()),
+            ("a name carrying dots", "dvs.edge.v2".to_string()),
             (
                 "runs of characters the form rejects",
                 "dvs//__edge".to_string(),
-                1,
-                "dvs-edge1".to_string(),
             ),
-            (
-                "a name opening on digits",
-                "10-net-core".to_string(),
-                1,
-                "net-core1".to_string(),
-            ),
-            (
-                "a name closing on a separator",
-                "dvs-edge/".to_string(),
-                4,
-                "dvs-edge4".to_string(),
-            ),
+            ("a name opening on digits", "10-net-switch".to_string()),
             (
                 "a name longer than the modelled bound",
                 // Past the modelled `LogicalID` @length 1..255.
-                "n".repeat(300),
-                7,
-                format!("{}7", "n".repeat(LOGICAL_ID_LIMIT - 1)),
+                "transit".repeat(60),
             ),
-            (
-                "a name the form admits nothing of",
-                "///".to_string(),
-                9,
-                "workload9".to_string(),
-            ),
-            ("the empty name", String::new(), 10, "workload10".to_string()),
+            ("a name the form admits nothing of", "///".to_string()),
+            ("the empty name", String::new()),
         ] {
-            let construct = MappedNetworkConstruct {
-                name: construct_name.clone(),
-                cidr: Some("10.0.0.0/16".to_string()),
-            };
-            let logical = mapper_segment_logical_id(&construct, WORKLOAD_SEGMENT_STEM, place);
-            assert_eq!(
-                logical, expected,
-                "case {case:?}: expected the logical name {expected:?} of {construct_name:?}, \
-                 got {logical:?}"
-            );
-            assert!(
-                (1..=LOGICAL_ID_LIMIT).contains(&logical.chars().count())
-                    && logical.starts_with(|character: char| character.is_ascii_alphabetic())
-                    && logical.chars().all(|character| character.is_ascii_alphanumeric()
-                        || character == LOGICAL_ID_SEPARATOR),
-                "case {case:?}: expected a name in the modelled LogicalID form, got {logical:?}"
-            );
+            for minting in 1..=2 {
+                let logical = mint_mapper_segment_logical_id();
+                assert!(
+                    (1..=LOGICAL_ID_LIMIT).contains(&logical.chars().count())
+                        && logical.starts_with(|character: char| character.is_ascii_alphabetic())
+                        && logical.chars().all(|character| character.is_ascii_alphanumeric()
+                            || character == LOGICAL_ID_SEPARATOR),
+                    "case {case:?} minting {minting}: expected a name in the modelled LogicalID \
+                     form, got {logical:?}"
+                );
+                for word in word_of(&construct_name) {
+                    assert!(
+                        !logical.to_ascii_lowercase().contains(&word),
+                        "case {case:?} minting {minting}: expected a minted name carrying \
+                         nothing of {construct_name:?}, got {logical:?}"
+                    );
+                }
+                if let Some((other, _)) = seen.iter().find(|(_, other)| other == &logical) {
+                    panic!(
+                        "case {case:?} minting {minting}: expected a name no other segment \
+                         holds, got the one of {other:?}"
+                    );
+                }
+                seen.push((case.to_string(), logical));
+            }
         }
+    }
+
+    /// The words of `name` a fold of it would have carried and a minted body could not spell
+    /// anyway: its runs of two or more letters and digits, in lower case, less those written
+    /// in the `[0-9a-f]` alphabet a minted body is written in.
+    fn word_of(name: &str) -> Vec<String> {
+        name.split(|character: char| !character.is_ascii_alphanumeric())
+            .filter(|word| {
+                word.chars().count() > 1 && !word.chars().all(|c| c.is_ascii_hexdigit())
+            })
+            .map(|word| word.to_ascii_lowercase())
+            .collect()
     }
 
     /// RULE: a segment's artifact key is the definition, the execution, the mapping STAGE and
@@ -977,22 +958,22 @@ mod tests {
     /// the location of an artifact out of what the listing reports.
     #[test]
     fn an_artifact_key_names_the_stage_the_run_and_the_segments_logical_name() {
-        // The rows span what the composition generalises over: the ids and the logical name
-        // it is given.
+        // The rows span what the composition generalises over: the minted ids and the minted
+        // logical name it is given.
         for (case, definition_id, execution_id, job_id, logical_id) in [
             (
                 "a workload segment",
                 "nmd-123538a386dfe4ab0",
                 "17267f74-4335-cc88-0000-000000000001",
                 "4767b813-cb9a-d1a3-0000-000000000003",
-                "dvs-edge1",
+                "segment-0a1b2c3d4e5f67890",
             ),
             (
                 "another run of another definition",
                 "nmd-db58a2a3378466c80",
                 "367ed181-9c4f-08e3-0000-000000000001",
                 "12575f41-d0bb-6558-0000-000000000003",
-                "workload1",
+                "segment-9f8e7d6c5b4a32100",
             ),
         ] {
             let key =
