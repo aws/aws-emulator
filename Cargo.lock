@@ -17342,6 +17342,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "md-5 0.10.6",
+ "percent-encoding",
  "proptest",
  "regex",
  "rquickjs",

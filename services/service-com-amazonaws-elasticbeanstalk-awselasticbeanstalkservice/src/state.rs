@@ -62,6 +62,9 @@ pub mod configuration_option_descriptions;
 pub mod configuration_option_namespaces;
 pub mod configuration_setting_validation;
 pub mod deployed_application;
+/// The COPY of a deployed application version's source bundle into the account's
+/// Elastic Beanstalk storage bucket.
+pub mod deployed_version_bundle;
 /// What this service reports when a call it makes FOR THE CALLER in another
 /// service is refused there.
 pub mod downstream_refusal;
@@ -143,6 +146,7 @@ pub use configuration_option_descriptions::*;
 pub use configuration_option_namespaces::*;
 pub use configuration_setting_validation::*;
 pub use deployed_application::*;
+pub use deployed_version_bundle::*;
 pub use downstream_refusal::*;
 pub use ebextensions::*;
 pub use ec2_resource_options::*;

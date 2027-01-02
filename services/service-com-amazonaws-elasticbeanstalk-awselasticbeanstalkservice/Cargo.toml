@@ -112,6 +112,11 @@ service-com-amazonaws-elasticloadbalancingv2-elasticloadbalancing-v10 = { worksp
 # `ValidateConfigurationSettings` matches a desired value against it with a
 # regular-expression engine rather than reading the pattern by hand.
 regex = "1"
+# The RFC 3986 percent-encoding the Amazon S3 location a copy reads from travels under
+# ("the value must be URL-encoded", `CopyObjectRequest$CopySource`), so the deploy's copy of a
+# version's source bundle names the object the version points at even where its key carries a
+# character that header substitutes.
+percent-encoding = "2"
 
 # The CONTAINED Python interpreter the application of an environment on a PYTHON platform is
 # run by (`state::python_application`), reached through the Lambda service crate, which is
@@ -181,6 +186,11 @@ service-com-amazonaws-autoscaling-autoscaling-2011-01-01 = { workspace = true }
 # suite drives that whole loop here, in this crate's own test binary, rather than in the
 # router's one target, which links every service crate of the workspace.
 service-com-amazonaws-cloudformation-cloudformation = { workspace = true }
+# The digest a write that SEALS an object with a customer-provided key states beside that
+# key (`x-amz-server-side-encryption-customer-key-MD5`), computed by the sealed-bundle
+# suite so the bundle it stores is one object storage really holds sealed. Test-only: this
+# service presents no key material of its own.
+md-5 = "0.10"
 
 [lints]
 workspace = true

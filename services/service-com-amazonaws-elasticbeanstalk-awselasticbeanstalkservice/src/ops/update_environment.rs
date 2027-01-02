@@ -306,15 +306,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
     ) -> Result<UpdateEnvironmentOutput, UpdateEnvironmentError> {
         let region = region.to_string();
         let updated = self.update(input, &region)?;
+        // "Deploys a new application version to the environment": the version this
+        // update deployed is one Elastic Beanstalk keeps its own copy of the source
+        // bundle of, in the account's storage bucket under this environment's
+        // prefix, exactly as the launch that first deployed one does
+        // ([`crate::state::copy_deployed_version_bundle`]). It reaches object
+        // storage, so it happens with this service's store given back.
+        crate::state::copy_deployed_version_bundle(
+            &*self.engine,
+            ctx,
+            &region,
+            &updated.environment_id,
+        )
+        .await;
         // The process this update starts is given the credential of the role the
         // environment's instances run as, exactly as the one a launch starts is
         // (`crate::state::application_identity`). Resolved with no store guard
         // held, since minting a session takes other stores.
-        let environment_id = updated
-            .deployed
-            .as_ref()
-            .map(|deployed| deployed.process.environment_id.clone())
-            .unwrap_or_default();
+        let environment_id = updated.environment_id;
         let deployed = updated.deployed.map(|deployed| {
             deployed.running_as(crate::state::application_aws_access(
                 &*self.engine,
@@ -347,6 +356,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
 /// deploys — the two the delivery needs, read while the store was held.
 struct Updated {
     output: UpdateEnvironmentOutput,
+    /// The `EnvironmentId` the update deployed to, which the copy of the deployed
+    /// version's source bundle lands under the prefix of.
+    environment_id: String,
     /// `None` for an environment whose configuration streams no instance log.
     streaming: Option<crate::state::InstanceLogStreaming>,
     /// `None` for an environment running no application this emulator starts.
@@ -827,6 +839,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateEnvironment
 
         Ok(Updated {
             output,
+            environment_id,
             streaming,
             deployed,
         })

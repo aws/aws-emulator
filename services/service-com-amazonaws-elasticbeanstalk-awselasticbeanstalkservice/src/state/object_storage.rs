@@ -262,12 +262,35 @@ pub(super) const ABSENT_ARCHIVE_CODES: &[&str] = &["NoSuchBucket", "NoSuchKey", 
 
 /// The HTTP status Amazon S3 answers a read of an object that IS NOT THERE with —
 /// an absent bucket and an absent key are both a 404 — and the status it answers a
-/// read it does not PERMIT with. These two are what the service can conclude
-/// something about the caller's archive from; every other answer says nothing about
-/// it (see [`archive_download_refusal`]).
+/// read it does not PERMIT with. These, with [`ARCHIVE_UNREADABLE_STATUS`], are what
+/// the service can conclude something about the caller's archive from; every other
+/// answer says nothing about it (see [`archive_download_refusal`]).
 pub(super) const ARCHIVE_ABSENT_STATUS: u16 = 404;
 /// See [`ARCHIVE_ABSENT_STATUS`].
 pub(super) const ARCHIVE_DENIED_STATUS: u16 = 403;
+
+/// The HTTP status Amazon S3 answers a read it CANNOT CARRY OUT against the object
+/// the request named with: the third status that says something about the caller's
+/// archive rather than about the request's signer or the transport.
+///
+/// A read whose parameters do not carry what that object's bytes can be handed over
+/// under — an object sealed with a customer-provided key, read without the key
+/// material, being the one such read this service makes, since it names an object
+/// and nothing else — is answered with this status and
+/// [`UNREADABLE_ARCHIVE_CODES`]. The archive cannot be read at all, which is a
+/// verdict about the object: the service builds a resource FROM it, so the create
+/// is refused here rather than accepted against an archive nothing can read.
+pub(super) const ARCHIVE_UNREADABLE_STATUS: u16 = 400;
+
+/// The Amazon S3 error code that says the read could not be CARRIED OUT against the
+/// object the request named, from Amazon S3's published REST error-code list
+/// ("InvalidRequest", answered with HTTP 400 — see [`ARCHIVE_UNREADABLE_STATUS`]).
+///
+/// A 400 is only about the archive when it carries this code: a code about the
+/// REQUEST's own form says nothing about the caller's object, so it falls to the
+/// logged branch in [`archive_download_refusal`] rather than telling a client its
+/// archive is unreadable.
+pub(super) const UNREADABLE_ARCHIVE_CODES: &[&str] = &["InvalidRequest"];
 
 /// The Amazon S3 error codes that say the read of the OBJECT was not PERMITTED, from
 /// Amazon S3's published REST error-code list (both are answered with HTTP 403).
@@ -312,24 +335,39 @@ pub fn unable_to_download_message(bucket: &str, key: &str, reason: &str) -> Stri
     format!("Unable to download from S3 location (Bucket: {bucket}  Key: {key}). Reason: {reason}")
 }
 
-/// The message Elastic Beanstalk refuses a create whose Amazon S3 archive the read
-/// was NOT PERMITTED to fetch with, built from the request:
+/// The message Elastic Beanstalk refuses a create whose Amazon S3 archive object
+/// storage would not HAND OVER with, built from the request:
 ///
 /// ```text
-/// Unable to download from S3 location (Bucket: <bucket>  Key: <key>). Reason: Forbidden: S3Bucket=<bucket>, S3Key=<key>
+/// Unable to download from S3 location (Bucket: <bucket>  Key: <key>). Reason: <reason phrase>: S3Bucket=<bucket>, S3Key=<key>
 /// ```
 ///
 /// The same sentence [`unable_to_download_message`] builds, with the reason phrase
-/// of the 403 such a read answers, and the Amazon S3 location the refused read
-/// named stated after it — as the recorded refusal of a forbidden archive read
-/// carries it, which is what tells a client WHICH object it may not read. Both
-/// members are the request's own (`S3Location$S3Bucket`, `S3Location$S3Key`), so
-/// nothing of any one run is written into it.
-pub fn unable_to_read_archive_message(bucket: &str, key: &str) -> String {
+/// of the status the read answered ([`archive_reason`]) and the Amazon S3 location
+/// the read named stated after it — as the recorded refusals of an archive read
+/// that was not permitted (`Forbidden`) and of one that could not be carried out
+/// against the object at all (`Bad Request`) both carry it, which is what tells a
+/// client WHICH object was withheld. An archive that is simply NOT THERE names no
+/// location after the phrase: there is no object to name.
+///
+/// Both members are the request's own (`S3Location$S3Bucket`, `S3Location$S3Key`),
+/// so nothing of any one run is written into it.
+pub fn withheld_archive_message(bucket: &str, key: &str, status: Option<u16>) -> String {
     format!(
         "{}: S3Bucket={bucket}, S3Key={key}",
-        unable_to_download_message(bucket, key, archive_reason(Some(ARCHIVE_DENIED_STATUS)))
+        unable_to_download_message(bucket, key, archive_reason(status))
     )
+}
+
+/// The message Elastic Beanstalk refuses a create whose Amazon S3 archive the read
+/// was NOT PERMITTED to fetch with: [`withheld_archive_message`] under the reason
+/// phrase of the 403 such a read answers.
+///
+/// Worded here as well as there because this refusal is also reached WITHOUT a read
+/// having been made — the caller's own policies settle it — and a read nothing made
+/// answered no status.
+pub fn unable_to_read_archive_message(bucket: &str, key: &str) -> String {
+    withheld_archive_message(bucket, key, Some(ARCHIVE_DENIED_STATUS))
 }
 
 /// The Amazon S3 client an operation reads a caller-named archive's metadata through,
@@ -370,9 +408,11 @@ pub(super) fn s3_client(
 }
 
 /// Whether an Amazon S3 answer to a read of a caller-named object says anything
-/// about that OBJECT: a 404 (the bucket or the key is not there) and a 403
-/// carrying one of [`DENIED_ARCHIVE_CODES`] do; anything else says nothing about
-/// it — an emulator assembled without object storage answers the router's own
+/// about that OBJECT: a 404 (the bucket or the key is not there), a 403
+/// carrying one of [`DENIED_ARCHIVE_CODES`] and a 400 carrying one of
+/// [`UNREADABLE_ARCHIVE_CODES`] (the read cannot be carried out against that
+/// object at all) do; anything else says nothing about it — an emulator
+/// assembled without object storage answers the router's own
 /// `UnknownService`, an authentication refusal is about the signer, and a
 /// transport failure answers nothing at all.
 ///
@@ -384,6 +424,7 @@ pub(crate) fn answer_is_about_the_object(status: Option<u16>, code: &str) -> boo
     match status {
         Some(ARCHIVE_ABSENT_STATUS) => ABSENT_ARCHIVE_CODES.contains(&code),
         Some(ARCHIVE_DENIED_STATUS) => DENIED_ARCHIVE_CODES.contains(&code),
+        Some(ARCHIVE_UNREADABLE_STATUS) => UNREADABLE_ARCHIVE_CODES.contains(&code),
         _ => false,
     }
 }
@@ -410,8 +451,11 @@ pub(crate) fn answer_is_about_the_object(status: Option<u16>, code: &str) -> boo
 /// store or in object storage.
 ///
 /// A refusal is only ever grounded in an answer about the OBJECT, which is what the
-/// two statuses below are: 404 (the bucket or the key is not there) and 403 carrying
-/// one of [`DENIED_ARCHIVE_CODES`]. Anything else says nothing about the caller's
+/// three statuses below are: 404 (the bucket or the key is not there), 403 carrying
+/// one of [`DENIED_ARCHIVE_CODES`], and 400 carrying one of
+/// [`UNREADABLE_ARCHIVE_CODES`] — the read cannot be carried out against that object
+/// at all, which is what an archive sealed with a customer-provided key answers a
+/// read holding no key material. Anything else says nothing about the caller's
 /// archive — an emulator assembled without object storage answers the router's own
 /// `UnknownService`, an authentication refusal is about the signer, and a transport
 /// failure answers nothing at all — so it is logged and the create proceeds.
@@ -493,13 +537,15 @@ pub async fn archive_download_refusal<Eng: Send + Sync + 'static>(
         );
         return None;
     }
-    // ONE sentence per condition: a read object storage would not permit is the
-    // same refusal whether the caller's own policies settled it above or object
-    // storage answered the 403 itself, and every other answer about the object
-    // carries the reason phrase of the status it answered (404 -> `Not Found`),
-    // read off that status rather than written out per error code.
-    if status == Some(ARCHIVE_DENIED_STATUS) {
-        return Some(unable_to_read_archive_message(bucket, key));
+    // ONE sentence per condition: an answer that says the object was WITHHELD from
+    // this read — one object storage would not permit (403), whether the caller's own
+    // policies settled it above or object storage answered the 403 itself, and one it
+    // could not carry out against that object at all (400) — names the Amazon S3
+    // location that was withheld, while an answer that says the object is not THERE
+    // names no location: it carries the reason phrase of the status it answered (404
+    // -> `Not Found`), read off that status rather than written out per error code.
+    if status == Some(ARCHIVE_DENIED_STATUS) || status == Some(ARCHIVE_UNREADABLE_STATUS) {
+        return Some(withheld_archive_message(bucket, key, status));
     }
     Some(unable_to_download_message(
         bucket,

@@ -394,6 +394,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // (`crate::state::environment_capacity`). It calls other services, so it
         // happens with this service's store given back.
         self.provision_capacity(ctx, &launched.environment_id).await;
+        // "Launches an environment for the specified application using the
+        // specified configuration": the launch DEPLOYS the version it names, and
+        // Elastic Beanstalk keeps its own copy of that version's source bundle in
+        // the account's storage bucket, under this environment's prefix — so the
+        // bundle the environment runs can be read out of the bucket Elastic
+        // Beanstalk owns ([`crate::state::copy_deployed_version_bundle`]). It
+        // reaches object storage, so it happens with this service's store given
+        // back.
+        crate::state::copy_deployed_version_bundle(
+            &*self.engine,
+            ctx,
+            &region,
+            &launched.environment_id,
+        )
+        .await;
         // The socket THIS environment's own traffic is answered on, opened now
         // that the launch has minted the id it serves: a client holding only this
         // emulator's authority reaches the environment there, and so does one that
