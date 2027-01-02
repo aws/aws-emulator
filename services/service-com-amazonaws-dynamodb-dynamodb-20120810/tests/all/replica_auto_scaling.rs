@@ -10,8 +10,8 @@
 //! > the replication group, and the READ capacity a `ReplicaUpdates` entry states to the
 //! > Region that entry names, with the same split for each global secondary index — a
 //! > member it leaves out keeps the setting it had, and the describing operation reports
-//! > exactly what is stored for every replica of the group, reporting no settings at all
-//! > for a capacity nothing has configured.
+//! > exactly what is stored for every replica of the group, reporting a capacity nothing
+//! > has configured as scaling turned off with no policies.
 //!
 //! The rows of each table below differ along what the rule generalises over: which
 //! capacity an update names (the table's read or write, an index's read or write), the
@@ -172,6 +172,12 @@ const REPLICA_READ: &str = "ReplicaProvisionedReadCapacityAutoScalingSettings";
 const REPLICA_WRITE: &str = "ReplicaProvisionedWriteCapacityAutoScalingSettings";
 const INDEX_READ: &str = "ProvisionedReadCapacityAutoScalingSettings";
 const INDEX_WRITE: &str = "ProvisionedWriteCapacityAutoScalingSettings";
+
+/// What the report states for a capacity NOTHING has configured: scaling is off for it and
+/// no policy steers it.
+fn unscaled() -> Value {
+    json!({"AutoScalingDisabled": true, "ScalingPolicies": []})
+}
 
 /// One capacity an update names, as a row of the table below: the request that scales it,
 /// where the report carries it back (Region, index, member), whether the settings reach
@@ -470,13 +476,14 @@ async fn an_update_modifies_only_the_members_it_names() {
 }
 
 #[tokio::test]
-async fn a_capacity_nothing_scales_is_reported_with_no_settings() {
+async fn a_capacity_nothing_scales_is_reported_as_turned_off() {
     let router = emulator();
     let name = "Scaled.unconfigured";
     create_global_table(&router, name).await;
 
-    // A group nothing has scaled reports every replica it holds with no capacity
-    // configured, each one's index listed and no settings on it either.
+    // A group nothing has scaled reports every replica it holds, each capacity of it
+    // answered as scaling turned off with no policies, and each one's index listed with the
+    // same answer on it.
     let report = described(&router, name).await;
     let replica = replica_in(&report, REGION);
     assert_eq!(
@@ -495,16 +502,15 @@ async fn a_capacity_nothing_scales_is_reported_with_no_settings() {
             json!("ACTIVE"),
             Some(2),
             json!("ACTIVE"),
-            Value::Null,
-            Value::Null,
+            unscaled(),
+            unscaled(),
             json!(INDEX),
-            Value::Null,
+            unscaled(),
         ),
-        "case a group nothing scales: every capacity is reported as configured by nothing, got \
-         {report}"
+        "case a group nothing scales: every capacity is reported as turned off, got {report}"
     );
 
-    // Configuring ONE capacity leaves the others reported by nothing still.
+    // Configuring ONE capacity leaves the others reported as turned off still.
     ok_in(
         &router,
         REGION,
@@ -527,8 +533,8 @@ async fn a_capacity_nothing_scales_is_reported_with_no_settings() {
             replica[REPLICA_WRITE].clone(),
             replica["GlobalSecondaryIndexes"][0][INDEX_READ].clone(),
         ),
-        (json!(11), Value::Null, Value::Null),
-        "case one capacity configured: the others are still configured by nothing, got {report}"
+        (json!(11), unscaled(), unscaled()),
+        "case one capacity configured: the others are still reported as turned off, got {report}"
     );
 }
 
@@ -652,7 +658,7 @@ async fn the_replica_auto_scaling_surface_refuses_what_it_cannot_address() {
             reported_settings(&report, REGION, None, REPLICA_WRITE),
             reported_settings(&report, REPLICA_REGION, None, REPLICA_READ),
         ),
-        (Value::Null, Value::Null),
+        (unscaled(), unscaled()),
         "case refusals leave the settings alone: no refused update configured a capacity, got \
          {report}"
     );

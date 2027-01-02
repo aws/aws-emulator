@@ -484,7 +484,8 @@ async fn an_update_stating_no_scaling_policy_is_refused_before_the_global_table_
     }
 
     // A refused update configured nothing: the group reports the settings only the served
-    // rows wrote, under the capacity they named.
+    // rows wrote, under the capacity they named, and scaling turned off for every capacity
+    // nothing configured.
     let described = ok_in(
         &router,
         REGION,
@@ -512,7 +513,7 @@ async fn an_update_stating_no_scaling_policy_is_refused_before_the_global_table_
             json!(1),
             json!(10),
             json!("steers-the-capacity"),
-            Value::Null,
+            json!({"AutoScalingDisabled": true, "ScalingPolicies": []}),
         ),
         "case \"the refused updates configured nothing\": expected only the served rows' \
          settings, got {described}"

@@ -266,7 +266,8 @@ async fn a_role_the_replication_role_cannot_pass_is_refused_with_the_relayed_den
     }
 
     // A refused pass configures nothing: every capacity the refused requests named is still
-    // unconfigured, because the settings are what a caller configured and no caller did.
+    // reported as scaling turned off with no policies, because the window and the policy a
+    // report states are what a caller configured and no caller did.
     let described = ok_in(
         &router,
         REGION,
@@ -281,8 +282,12 @@ async fn a_role_the_replication_role_cannot_pass_is_refused_with_the_relayed_den
                 replica["ReplicaProvisionedWriteCapacityAutoScalingSettings"].clone(),
                 replica["ReplicaProvisionedReadCapacityAutoScalingSettings"].clone(),
             ),
-            (Value::Null, Value::Null),
-            "case a refused pass writes nothing: expected no settings on {}, got {replica}",
+            (
+                json!({"AutoScalingDisabled": true, "ScalingPolicies": []}),
+                json!({"AutoScalingDisabled": true, "ScalingPolicies": []}),
+            ),
+            "case a refused pass writes nothing: expected scaling still turned off on {}, got \
+             {replica}",
             replica["RegionName"]
         );
     }

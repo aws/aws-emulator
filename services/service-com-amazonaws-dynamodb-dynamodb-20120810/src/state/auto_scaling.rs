@@ -14,9 +14,11 @@
 //! ([`super::Table::auto_scaling`]), so it is created, copied into a new replica and
 //! removed with the table itself.
 //!
-//! A capacity nothing has configured has NO record, which is what the describing operation
-//! reports by leaving that capacity's settings out: the settings are what a caller
-//! configured, never a default this emulator invents.
+//! A capacity nothing has configured has NO record, but the describing operation still
+//! REPORTS it: what it reports for such a capacity is that scaling is off and that no
+//! policy steers it ([`unscaled_auto_scaling_settings`]), because the report answers the
+//! question "is this capacity scaled, and by what" for every capacity of every replica —
+//! an absent record is an answer to it, not the absence of one.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -407,6 +409,9 @@ impl AutoScalingSettings {
     /// `ScalingPolicies` is the policy steering this capacity, and an EMPTY list for a
     /// capacity configured with a window but no policy: "information about the scaling
     /// policies" of a capacity that has none is the fact that there are none.
+    ///
+    /// A capacity NOTHING has configured has no record to describe, and is reported through
+    /// [`unscaled_auto_scaling_settings`] instead.
     pub fn describe(&self) -> AutoScalingSettingsDescription {
         AutoScalingSettingsDescription {
             minimum_units: self.minimum_units,
@@ -473,6 +478,37 @@ impl TableAutoScaling {
     }
 }
 
+/// What one capacity NOTHING has configured is reported as: scaling is off for it, and no
+/// policy steers it.
+///
+/// "Disabled auto scaling for this global table or global secondary index"
+/// (`AutoScalingSettingsDescription$AutoScalingDisabled`) is exactly the state of a capacity
+/// no update has ever configured, and "information about the scaling policies"
+/// (`$ScalingPolicies`) of such a capacity is the empty list — there are none. No window is
+/// reported, because none is in force, and no `AutoScalingRoleArn`, because nothing is being
+/// scaled for a role to be performing.
+fn unscaled_auto_scaling_settings() -> AutoScalingSettingsDescription {
+    AutoScalingSettingsDescription {
+        auto_scaling_disabled: Some(true),
+        scaling_policies: Some(Vec::new()),
+        ..AutoScalingSettingsDescription::default()
+    }
+}
+
+impl TableAutoScaling {
+    /// One capacity's settings AS REPORTED: the record a caller configured, or the
+    /// off-with-no-policies answer for a capacity nothing has configured
+    /// ([`unscaled_auto_scaling_settings`]).
+    ///
+    /// Every capacity of the report goes through this one projection — the table's two and
+    /// each global secondary index's — so no capacity of a replica is reported as the
+    /// absence of an answer.
+    fn described_settings(&self, target: &AutoScalingTarget) -> AutoScalingSettingsDescription {
+        self.settings(target)
+            .map_or_else(unscaled_auto_scaling_settings, AutoScalingSettings::describe)
+    }
+}
+
 impl Table {
     /// This replica's auto scaling settings as `ReplicaAutoScalingDescription` reports
     /// them: its own read and write capacity records, and one entry per global secondary
@@ -491,36 +527,37 @@ impl Table {
             .map(|index| ReplicaGlobalSecondaryIndexAutoScalingDescription {
                 index_name: Some(index.name.clone()),
                 index_status: Some(index.status(now).as_str().to_string()),
-                provisioned_read_capacity_auto_scaling_settings: self
-                    .auto_scaling
-                    .settings(&AutoScalingTarget::new(
-                        AutoScalingCapacity::Read,
-                        Some(&index.name),
-                    ))
-                    .map(AutoScalingSettings::describe),
-                provisioned_write_capacity_auto_scaling_settings: self
-                    .auto_scaling
-                    .settings(&AutoScalingTarget::new(
-                        AutoScalingCapacity::Write,
-                        Some(&index.name),
-                    ))
-                    .map(AutoScalingSettings::describe),
+                provisioned_read_capacity_auto_scaling_settings: Some(
+                    self.auto_scaling
+                        .described_settings(&AutoScalingTarget::new(
+                            AutoScalingCapacity::Read,
+                            Some(&index.name),
+                        )),
+                ),
+                provisioned_write_capacity_auto_scaling_settings: Some(
+                    self.auto_scaling
+                        .described_settings(&AutoScalingTarget::new(
+                            AutoScalingCapacity::Write,
+                            Some(&index.name),
+                        )),
+                ),
             })
             .collect();
         ReplicaAutoScalingDescription {
             region_name: Some(self.region.clone()),
-            // "Replica-specific global secondary index auto scaling settings": no list at
-            // all for a table that carries no global secondary index, exactly as its
-            // description reports no index list.
-            global_secondary_indexes: (!indexes.is_empty()).then_some(indexes),
-            replica_provisioned_read_capacity_auto_scaling_settings: self
-                .auto_scaling
-                .settings(&AutoScalingTarget::new(AutoScalingCapacity::Read, None))
-                .map(AutoScalingSettings::describe),
-            replica_provisioned_write_capacity_auto_scaling_settings: self
-                .auto_scaling
-                .settings(&AutoScalingTarget::new(AutoScalingCapacity::Write, None))
-                .map(AutoScalingSettings::describe),
+            // "Replica-specific global secondary index auto scaling settings": the indexes
+            // this replica carries, and the EMPTY list for a replica that carries none —
+            // the list answers how many indexes of this replica are scaled, so a replica
+            // without indexes answers it with none rather than with no list.
+            global_secondary_indexes: Some(indexes),
+            replica_provisioned_read_capacity_auto_scaling_settings: Some(
+                self.auto_scaling
+                    .described_settings(&AutoScalingTarget::new(AutoScalingCapacity::Read, None)),
+            ),
+            replica_provisioned_write_capacity_auto_scaling_settings: Some(
+                self.auto_scaling
+                    .described_settings(&AutoScalingTarget::new(AutoScalingCapacity::Write, None)),
+            ),
             replica_status: Some(status.to_string()),
         }
     }
