@@ -102,10 +102,10 @@ fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
 /// so a row this catalog cannot cite is not published at all.
 ///
 /// The capacity planes whose stream class and location a source available here states are
-/// published in code order below: the `Gen4n` GPUs of `eu-north-1`, the `Gen5n` GPUs of
-/// `ap-northeast-1`, `eu-central-1`, `eu-west-1` and `us-west-2`, the `Gen6n` GPUs of
-/// `ap-northeast-2`, `ap-south-1` and `us-east-1`, and the `Gen6e` GPUs of `eu-central-1`
-/// and `us-east-1`.
+/// published in code order below: the `Gen4n` GPUs of `eu-north-1` and `us-east-2`, the
+/// `Gen5n` GPUs of `ap-northeast-1`, `eu-central-1`, `eu-west-1`, `us-east-2` and
+/// `us-west-2`, the `Gen6n` GPUs of `ap-northeast-2`, `ap-south-1`, `ap-southeast-2`,
+/// `eu-central-1` and `us-east-1`, and the `Gen6e` GPUs of `eu-central-1` and `us-east-1`.
 pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
     vec![
         // The capacity planes whose stream class and location a source available here
@@ -132,19 +132,22 @@ pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
         gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D525546C", "Gen6e", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-D8F36457", "Gen6e", "us-east-1", NEW_LOCATION_GPUS),
-        // Two more locations of the same capacity class, each published under the code, for
+        // Four more locations of the same capacity class, each published under the code, for
         // the stream class and the location a source available here states for it.
         gpu_capacity("L-76A9DAF1", "Gen4n", "us-east-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-6A5970BF", "Gen6n", "ap-southeast-2", NEW_LOCATION_GPUS),
+        gpu_capacity("L-CBD42650", "Gen6n", "eu-central-1", NEW_LOCATION_GPUS),
+        gpu_capacity("L-E29DEEE7", "Gen5n", "us-east-2", NEW_LOCATION_GPUS),
         // The FILES one application may hold: a count of what the application contains rather
-        // than a capacity plane, published under the code and at the limit a source available
-        // here states for it. Its own sentence is not among that data, so it carries the form
-        // this service words its SOURCED application plane with (`L-3E4E3BE1`, the size one
-        // application may take) around what this one counts, and it is replaced the moment its
-        // own sentence can be sourced (see the module header).
+        // than a capacity plane, published under the code, at the limit and with the sentence a
+        // source available here states for it — which words the files as the ones a caller may
+        // HAVE in an application, the form this service words its application planes in.
         quota("Files per application", 30_000.0)
             .code("L-0597376F")
-            .describe("The maximum number of files in an application, in this account."),
+            .describe(
+                "The maximum number of files that you can have in an application, in this \
+                 account.",
+            ),
     ]
 }
 

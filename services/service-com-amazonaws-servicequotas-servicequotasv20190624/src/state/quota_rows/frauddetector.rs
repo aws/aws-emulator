@@ -119,10 +119,16 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
             "Kilobytes",
         ),
         // The DEPLOYED model versions and the account's EVENT TYPE plane: two more rows of
-        // the counted class, each published under the code, with the name and at the limit a
-        // source available here states for it.
-        counted_plane("L-2A06444E", "Deployed model versions", 5.0),
-        counted_plane("L-6952AC52", "EventType per account", 100.0),
+        // the counted class, each published under the code, with the name, at the limit and
+        // with the sentence a source available here states for it. The deployed-version row's
+        // sentence names the ACCOUNT its versions are counted on, which its own name does not,
+        // and the event-type row's states the plane in the CASE its name spells it and carries
+        // no closing stop, so each row carries the sentence stated under its own code rather
+        // than the counted class's form around its name.
+        counted_plane("L-2A06444E", "Deployed model versions", 5.0)
+            .describe("Maximum number of deployed model versions per account."),
+        counted_plane("L-6952AC52", "EventType per account", ACCOUNT_ENTITY_LIMIT)
+            .describe("Maximum number of EventType per account"),
         // The Event Type statistics updates that run at once: a TOTAL concurrency of the
         // account like the training-job row above, so it carries that class's sentence — the
         // total worded before what is counted and the account named at the end — rather than
@@ -136,19 +142,22 @@ pub(in crate::state) fn frauddetector_quotas() -> Vec<QuotaRow> {
             "Maximum total number of concurrent Event Type statistics update operations per \
              account.",
         ),
-        // The account's LIST plane, one more row of the counted class, published under the
-        // code and with the name a source available here states for it. Its own limit is not
-        // among that data, so it carries the figure this service publishes its other
-        // account-wide ENTITY plane at ([`ACCOUNT_ENTITY_LIMIT`], the sourced figure of the
-        // model plane above) rather than a number chosen here, and it is replaced the moment
-        // its own figure can be sourced (see the module header).
+        // The account's LIST, LABEL and ENTITY TYPE planes, three more rows of the counted
+        // class, each published under the code, with the name and at the limit a source
+        // available here states for it — the figure this service publishes its account-wide
+        // entity planes at ([`ACCOUNT_ENTITY_LIMIT`]). Neither the label plane's nor the
+        // entity-type plane's own sentence is among that data, so each carries the counted
+        // class's form around the plane its own name states, and each is replaced the moment
+        // its own sentence can be sourced (see the module header).
         counted_plane("L-889822E1", "Lists per account", ACCOUNT_ENTITY_LIMIT),
+        counted_plane("L-CE9FFC2E", "EntityType per account", ACCOUNT_ENTITY_LIMIT),
+        counted_plane("L-D3D8860F", "Labels per account", ACCOUNT_ENTITY_LIMIT),
     ]
 }
 
 /// The resources of ONE of this service's account-wide entity planes an account may hold.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which states this figure
-/// for the MODEL plane of the account, so it is the limit that class is published at rather
-/// than one row's own.
-const ACCOUNT_ENTITY_LIMIT: f64 = 50.0;
+/// SOURCE: the recorded default-quota listing of this service code, which states this same
+/// figure for the event-type, list, label and entity-type planes of the account, so it is the
+/// limit that class is published at rather than one row's own.
+const ACCOUNT_ENTITY_LIMIT: f64 = 100.0;

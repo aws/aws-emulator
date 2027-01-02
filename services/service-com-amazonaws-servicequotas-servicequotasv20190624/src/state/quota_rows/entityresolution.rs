@@ -186,6 +186,13 @@ pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
         quota("Rate of GetMatchId API requests", 50.0)
             .code("L-1E6F8596")
             .describe(&api_rate_description("GetMatchId")),
+        // The rate of the MATCH-ID MINT, one more row of that class, published under the code
+        // and at the per-second allowance a source available here states for it, as adjustable
+        // like the read above. Its own sentence and window are not among that data either, so
+        // it carries the same class form and publishes no window.
+        quota("Rate of GenerateMatchId API requests", 10.0)
+            .code("L-B2BB98E6")
+            .describe(&api_rate_description("GenerateMatchId")),
         // The account's three RESOURCE planes, published as adjustable: the matching
         // workflows, the ID mapping workflows and the ID namespaces.
         created_plane(
@@ -210,6 +217,17 @@ pub(in crate::state) fn entityresolution_quotas() -> Vec<QuotaRow> {
             "ID namespaces",
             "ID namespaces",
             ACCOUNT_RESOURCE_LIMIT,
+        ),
+        // The records ONE RULE-BASED ID MAPPING workflow may take in: one more row of the
+        // record-volume class, published under the code, with the workflow and at the limit a
+        // source available here states for it. The Region plane its own sentence closes on is
+        // not among that data, so it carries the current Region this service's sourced
+        // rule-based row closes on rather than a list chosen here (see the module header).
+        records_per_workflow(
+            "L-6FC653B7",
+            "rule-based ID mapping workflow",
+            1_000_000_000.0,
+            CURRENT_REGION,
         ),
     ]
 }

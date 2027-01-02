@@ -85,7 +85,8 @@ fn rows() -> Vec<PublishedRow> {
         .metered(call_count(EMR_USAGE, "DeleteSecurityConfiguration"))
         .describe(
             "The maximum number of DeleteSecurityConfiguration requests per second that you can \
-             perform in this account in the current Region.",
+             perform in this account in the current Region. DeleteSecurityConfiguration deletes \
+             a security configuration.",
         ),
         // elemental-inference — the SUSTAINED rate class, published in this service's rate unit
         // as a hard limit with the per-second allowance worded before the sending, beside the
@@ -123,8 +124,8 @@ fn rows() -> Vec<PublishedRow> {
         )
         .unit("Count")
         .describe(
-            "The maximum number of active feeds that you can create in this account in the \
-             current AWS Region.",
+            "The maximum number of feeds that can be actively running simultaneously in this \
+             account in the current AWS Region.",
         ),
         // entityresolution — the RECORD VOLUME class, whose sentence scopes the volume to this
         // account and to the Region plane the workflow is offered on, beside the rate of the
@@ -161,7 +162,11 @@ fn rows() -> Vec<PublishedRow> {
         ),
         published_row("frauddetector", "L-2A06444E", "Deployed model versions", 5.0)
             .fixed()
-            .describe("Maximum number of deployed model versions."),
+            .describe("Maximum number of deployed model versions per account."),
+        // One more row of the same class, whose own published sentence no source available
+        // here states, so nothing about its text is pinned: the LABELS of the account, at the
+        // figure this service publishes its account-wide entity planes at.
+        published_row("frauddetector", "L-D3D8860F", "Labels per account", 100.0).fixed(),
         // gameliftstreams — two more locations of the per-location GPU capacity class, each
         // metered by that location's own `AWS/Usage` resource count, published over the window
         // those counts are reported on and described by the class's two sentences.
@@ -189,9 +194,9 @@ fn rows() -> Vec<PublishedRow> {
              GPU.",
         ),
         // healthlake — the CSV planes of one transformation job, one measured in megabytes and
-        // one counted, beside one more row of the rate class worded by the plane the calls are
-        // counted on. The counted plane's own sentence is not stated by any source available
-        // here, so nothing about its text is pinned.
+        // one counted as a hard limit, both described as the CSV source files of a bulk
+        // transformation job, beside one more row of the rate class worded by the plane the
+        // calls are counted on, which its own name states.
         published_row(
             "healthlake",
             "L-6E92BF8D",
@@ -199,17 +204,21 @@ fn rows() -> Vec<PublishedRow> {
             50.0,
         )
         .unit("Megabytes")
-        .describe("The maximum size of a single source file in a bulk transformation job."),
+        .describe(
+            "The maximum size of an individual CSV source file in a bulk transformation job.",
+        ),
         published_row(
             "healthlake",
             "L-D5D18989",
             "CSV files per transformation job",
             20.0,
-        ),
+        )
+        .fixed()
+        .describe("The maximum number of CSV source files in a single bulk transformation job."),
         published_row(
             "healthlake",
             "L-65C26560",
-            "Rate of GetDataTransformationProfile requests",
+            "Rate of GetDataTransformationProfile requests per account",
             1.0,
         )
         .describe(
@@ -236,7 +245,7 @@ fn rows() -> Vec<PublishedRow> {
             5.0,
         )
         .fixed()
-        .describe("The maximum number of connections per test endpoint."),
+        .describe("The maximum number of connections to an account-specific test endpoint."),
         // iotevents — the actions of one alarm model and the detector model versions of the
         // account, beside the alarm MESSAGE rate, which this service publishes as a hard limit:
         // `Adjustable` is the member a client decides whether an increase can be asked for at
@@ -250,7 +259,7 @@ fn rows() -> Vec<PublishedRow> {
         )
         .describe("The maximum number of actions allowed in an alarm model."),
         published_row("iotevents", "L-1B3BA3EE", "Detector model versions", 500.0)
-            .describe("The maximum number of Detector model versions for this account."),
+            .describe("The maximum number of versions of a single detector model for this account."),
         published_row(
             "iotevents",
             "L-C4A5E0B8",

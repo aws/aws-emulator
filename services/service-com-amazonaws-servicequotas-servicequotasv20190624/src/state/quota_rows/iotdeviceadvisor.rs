@@ -116,31 +116,57 @@ pub(in crate::state) fn iotdeviceadvisor_quotas() -> Vec<QuotaRow> {
         // per-second allowance its run-starting path carries.
         iotdeviceadvisor_api_rate("L-D95868BC", "StartSuiteRun", 1.0),
         iotdeviceadvisor_api_rate("L-E1EAD877", "GetSuiteRunReport", PUBLISHED_API_RATE),
-        // Three more operations of the per-API rate class, each published under the code a
+        // Six more operations of the per-API rate class, each published under the code a
         // source available here names its operation for: the suite-definition create, the
-        // suite-run read and the tag removal. The create is published at the lower per-second
-        // allowance this service publishes its suite-definition and suite-run WRITE paths at
-        // (the sourced `StartSuiteRun` figure) rather than at the class's read allowance.
+        // suite-run read, the tag removal, the suite-definition listing, the suite-definition
+        // update and the suite-definition delete. The create is published at the lower
+        // per-second allowance this service publishes its suite-definition and suite-run WRITE
+        // paths at (the sourced `StartSuiteRun` figure) rather than at the class's read
+        // allowance; the listing, the update and the delete are published at the class's
+        // allowance, which is what that source states for each of the three.
         iotdeviceadvisor_api_rate("L-72BB0AC2", "CreateSuiteDefinition", 1.0),
         iotdeviceadvisor_api_rate("L-78EB42FA", "GetSuiteRun", PUBLISHED_API_RATE),
+        iotdeviceadvisor_api_rate("L-A9BBB1E8", "UpdateSuiteDefinition", PUBLISHED_API_RATE),
+        iotdeviceadvisor_api_rate("L-C0257F24", "DeleteSuiteDefinition", PUBLISHED_API_RATE),
+        iotdeviceadvisor_api_rate("L-D87936C6", "ListSuiteDefinitions", PUBLISHED_API_RATE),
         iotdeviceadvisor_api_rate("L-F1F720AA", "UntagResource", PUBLISHED_API_RATE),
+        // The SUITES one account may have running at the same time: a concurrency plane of the
+        // account rather than a rate, published under the code and for the plane a source
+        // available here states for it. Its own limit and sentence are not among that data, so
+        // it carries the concurrency this service publishes a plane of a running suite at
+        // ([`CONCURRENT_PLANE_LIMIT`]) and the counted-plane sentence around the plane its own
+        // name states, each replaced the moment the row's own fact can be sourced (see the
+        // module header of [`super`]).
+        quota("Concurrent suites per account", CONCURRENT_PLANE_LIMIT)
+            .code("L-3A1E53E8")
+            .fixed()
+            .describe("The maximum number of concurrent suites per account."),
         // The two planes this service COUNTS rather than rates: the test cases one test suite
         // may hold, and the connections one test endpoint may take. Each is published under
-        // the code and at the limit a source available here states for it, as a quota that
-        // cannot be raised like every other row of this catalog. Neither plane's own sentence
-        // is among that data, so each carries the counted-plane sentence around the plane its
-        // own name states, and each is replaced the moment its own sentence can be sourced
-        // (see the module header of [`super`]).
+        // the code, at the limit and with the sentence a source available here states for it,
+        // as a quota that cannot be raised like every other row of this catalog — the test
+        // cases counted in ONE test suite, and the connections counted to an ACCOUNT-SPECIFIC
+        // test endpoint.
         quota("Test cases per test suite", 50.0)
             .code("L-5DB0F1ED")
             .fixed()
-            .describe("The maximum number of test cases per test suite."),
+            .describe("The maximum number of test cases in one test suite."),
         quota("Connections per test endpoint", 5.0)
             .code("L-F9A7549C")
             .fixed()
-            .describe("The maximum number of connections per test endpoint."),
+            .describe(
+                "The maximum number of connections to an account-specific test endpoint.",
+            ),
     ]
 }
+
+/// The resources of ONE of this service's concurrency planes that may be running at once.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this figure
+/// for the devices one test suite run may have connected at the same time (`L-814F086E`), so
+/// it is the figure this service publishes a concurrency plane of a running suite at rather
+/// than one row's own limit.
+const CONCURRENT_PLANE_LIMIT: f64 = 1.0;
 
 /// The requests of one operation of this API that may be made per second.
 ///

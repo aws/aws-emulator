@@ -184,11 +184,41 @@ pub(in crate::state) fn elemental_inference_quotas() -> Vec<QuotaRow> {
         // The ACTIVE FEEDS of the account: a count published in this service's count unit, at
         // the limit a source available here states under its code, and as adjustable — which
         // is what this service publishes a counted plane of the ACCOUNT as (the dictionary
-        // plane above). Its sentence is the counted class's around what its own name counts.
+        // plane above). Its sentence is the one a source available here states under its own
+        // code, which words the plane as the feeds that may be RUNNING at the same time rather
+        // than as the feeds a caller may create, so the row carries that sentence rather than
+        // the counted class's form around its name.
         quota("Active feeds per account", 2.0)
             .code("L-EB1E4A1B")
             .unit(ELEMENTAL_INFERENCE_COUNT_UNIT)
-            .describe(&resource_count_description("active feeds", NO_INNER_PLANE)),
+            .describe(
+                "The maximum number of feeds that can be actively running simultaneously in \
+                 this account in the current AWS Region.",
+            ),
+        // Four more operations of the SUSTAINED rate class, each published under the code a
+        // source available here names its operation and this service's rate unit for: the
+        // media put, counted on the feed, input and stream combination its burst row above is
+        // counted on, and the feed read, the feed disassociation and the feed update, counted
+        // for the account like the rest of this service's feed-lifecycle rows. None of their
+        // own per-second allowances is among that data, so each carries the rate this service
+        // publishes the class at FOR THE PLANE it is counted on — the account-wide figure
+        // ([`SUSTAINED_RATE`]) for the three account rows and the combination figure
+        // ([`COMBINATION_RATE`]) for the media put — rather than a number chosen here, and each
+        // is replaced the moment its own figure can be sourced (see the module header).
+        sustained_request_rate(
+            "L-1F2F58F1",
+            "PutMedia",
+            FEED_INPUT_STREAM_PLANE,
+            COMBINATION_RATE,
+        ),
+        sustained_request_rate("L-66CC40A4", "GetFeed", ACCOUNT_PLANE, SUSTAINED_RATE),
+        sustained_request_rate(
+            "L-A8CD6D4A",
+            "DisassociateFeed",
+            ACCOUNT_PLANE,
+            SUSTAINED_RATE,
+        ),
+        sustained_request_rate("L-DF377F72", "UpdateFeed", ACCOUNT_PLANE, SUSTAINED_RATE),
     ]
 }
 
@@ -200,3 +230,13 @@ pub(in crate::state) fn elemental_inference_quotas() -> Vec<QuotaRow> {
 /// and the feed creation's alike — so it is the figure the CLASS is published at rather than
 /// one row's own limit.
 const SUSTAINED_RATE: f64 = 5.0;
+
+/// The requests of one of this service's operations counted on a COMBINATION of a feed a
+/// caller may keep up per second.
+///
+/// SOURCE: the recorded default-quota listing of this service code, which states this
+/// per-second allowance for the metadata read — the one row it cites that is counted on a
+/// combination of a feed rather than on the account — so it is the figure the rows of THAT
+/// plane are published at, as against the higher figure the account-wide rows carry
+/// ([`SUSTAINED_RATE`]).
+const COMBINATION_RATE: f64 = 2.0;

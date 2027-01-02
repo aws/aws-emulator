@@ -99,7 +99,8 @@ fn rows() -> Vec<PublishedRow> {
         .metered(call_count(EMR_USAGE, "DescribeStep"))
         .describe(
             "The maximum number of DescribeStep requests per second that you can perform in this \
-             account in the current Region.",
+             account in the current Region. DescribeStep provides more detail about the cluster \
+             step.",
         ),
         published_row(
             "elasticmapreduce",
@@ -112,7 +113,8 @@ fn rows() -> Vec<PublishedRow> {
         .metered(call_count(EMR_USAGE, "DeleteSecurityConfiguration"))
         .describe(
             "The maximum number of DeleteSecurityConfiguration requests per second that you can \
-             perform in this account in the current Region.",
+             perform in this account in the current Region. DeleteSecurityConfiguration deletes \
+             a security configuration.",
         ),
         published_row("elasticmapreduce", "ActiveClusters", "Active clusters", 100.0),
         // elemental-inference — the SUSTAINED request rates, published in this service's

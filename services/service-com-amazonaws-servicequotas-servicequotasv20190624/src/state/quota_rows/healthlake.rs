@@ -118,36 +118,45 @@ pub(in crate::state) fn healthlake_quotas() -> Vec<QuotaRow> {
         ),
         // The transformation-profile READ and the transformation-job listing, two more rows
         // of the rate class, each published under the code and with the name a source
-        // available here states for it; neither names a plane of its own, so each is counted
-        // on the account and carries the account-wide class's figure and sentence.
+        // available here states for it — a name that states the ACCOUNT the calls are counted
+        // on, which is the plane each row is therefore described by, and each carries that
+        // plane's figure.
         healthlake_rate(
             "L-65C26560",
-            "Rate of GetDataTransformationProfile requests",
+            "Rate of GetDataTransformationProfile requests per account",
             "GetDataTransformationProfile",
             ACCOUNT_PLANE,
             ACCOUNT_RATE,
         ),
         healthlake_rate(
             "L-DD07DA73",
-            "Rate of ListDataTransformationJobs requests",
+            "Rate of ListDataTransformationJobs requests per account",
             "ListDataTransformationJobs",
             ACCOUNT_PLANE,
             ACCOUNT_RATE,
         ),
         // The CSV planes of one transformation job: the size of one file it takes in, which
         // this service publishes measured in megabytes, and the files that job may carry —
-        // each published under the code, with the name, in the unit and at the limit a source
-        // available here states for it. Neither plane's own sentence is among that data, and
-        // this service's sourced counted sentence is an account plane's rather than a job's,
-        // so the size row carries the form this service words its SOURCED size row with
-        // (`L-037097B2`, the combined size one job takes in) around what this one measures and
-        // the count row publishes none, each replaced the moment its own sentence can be
-        // sourced (see the module header).
+        // each published under the code, with the name, in the unit, at the limit and with the
+        // sentence a source available here states for it. Both sentences name what is counted
+        // or measured as a CSV source file of a bulk transformation job: the size row measures
+        // an INDIVIDUAL such file, and the count row counts the files of a SINGLE job. The
+        // count row is published as a HARD limit — `Adjustable` is the member a client decides
+        // whether an increase can be asked for at all by, so it is published as that source
+        // states it rather than as the adjustable most rows of this catalog are.
         quota("Size per CSV file in a transformation job", 50.0)
             .code("L-6E92BF8D")
             .unit("Megabytes")
-            .describe("The maximum size of a single source file in a bulk transformation job."),
-        quota("CSV files per transformation job", 20.0).code("L-D5D18989"),
+            .describe(
+                "The maximum size of an individual CSV source file in a bulk transformation \
+                 job.",
+            ),
+        quota("CSV files per transformation job", 20.0)
+            .code("L-D5D18989")
+            .fixed()
+            .describe(
+                "The maximum number of CSV source files in a single bulk transformation job.",
+            ),
     ]
 }
 

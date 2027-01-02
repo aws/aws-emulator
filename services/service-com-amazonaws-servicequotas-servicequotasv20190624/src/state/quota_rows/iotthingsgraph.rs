@@ -66,6 +66,14 @@ pub(in crate::state) fn iotthingsgraph_quotas() -> Vec<QuotaRow> {
         tps_limit("L-833ED17B", "DeployConfigurationToTarget"),
         tps_limit("L-E935AE5C", "SearchFlowTemplates"),
         tps_limit("L-2AA3EB03", "DeleteSystemInstance"),
+        // Five more operations of the same class, each published under the code a source
+        // available here names its operation for: the namespace read and the namespace
+        // delete, the entity read and the entity upload, and the system-template search.
+        tps_limit("L-0B5ED49C", "SearchSystemTemplates"),
+        tps_limit("L-6C64452B", "DeleteNamespace"),
+        tps_limit("L-A7AA5340", "UploadEntityDefinitions"),
+        tps_limit("L-E59F5B29", "DescribeNamespace"),
+        tps_limit("L-FA04A690", "GetEntities"),
         // The SIZE one upload request may carry, which this service publishes measured in
         // megabytes rather than counted, at the limit, as the HARD limit and with the
         // sentence a source available here states for its code: `Adjustable` is the member a

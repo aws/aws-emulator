@@ -24,8 +24,10 @@ use super::*;
 /// featured-results set (`L-2BF8365C`), the SORT configurations of a query (`L-543AB3EE`), the
 /// DATA SOURCES of a developer-edition index (`L-7BC65C3F`), the FEATURED RESULTS SETS of one
 /// index (`L-22D37218`), the QUERY CAPACITY units of the account (`L-332A3A1A`), the FILE SIZE
-/// one ingested file may have (`L-C108EA1B`, published in `Megabytes`) and the string LIST SIZE
-/// one ingestion attribute may carry (`L-5D790B76`). The rest of this service's
+/// one ingested file may have (`L-C108EA1B`, published in `Megabytes`), the string LIST SIZE
+/// one ingestion attribute may carry (`L-5D790B76`), the FAQs of the account (`L-522F5A9C`),
+/// the SYNONYM RULES of one thesaurus (`L-6BFC06E7`) and the ENTERPRISE EDITION indexes an
+/// account may hold (`L-4704867A`). The rest of this service's
 /// published catalog names no code this catalog can cite for the quota it publishes, so it is
 /// left to the default-quota-set gap rather than published under a code this catalog would be
 /// guessing at — the index plane this catalog once published under a descriptive stand-in
@@ -145,19 +147,47 @@ pub(in crate::state) fn kendra_quotas() -> Vec<QuotaRow> {
             "featured results sets per index",
             50.0,
         ),
-        described("L-332A3A1A", "Query capacity units", "query capacity units", 100.0),
+        // The QUERY CAPACITY units of the account, at the name, limit and sentence the
+        // recorded listing states for its code: the units counted PER INDEX, which the row's
+        // own name does not state.
+        quota("Query capacity units", 100.0)
+            .code("L-332A3A1A")
+            .describe("The maximum number of query capacity units per index."),
         // The FILE SIZE one ingested file may have: a size like the thesaurus file and the
-        // extracted text above, so it is published in megabytes and carries the sentence this
-        // service publishes a measured FILE SIZE with — `The maximum <what is measured> in MB.`
+        // extracted text above, so it is published in megabytes, with the sentence the
+        // recorded listing states under its code — which names the unit mid-sentence and
+        // closes on what the file may be INGESTED into.
         quota("File size", 50.0)
             .code("L-C108EA1B")
             .unit("Megabytes")
-            .describe("The maximum file size in MB."),
+            .describe("The maximum file size, in MB, that can be ingested."),
         // The string LIST SIZE one ingestion attribute may carry, counted rather than measured,
-        // which carries the sentence this service publishes a measured LIST SIZE with — the
-        // form of the user-group list plane above, around this row's own plane.
+        // with the sentence the recorded listing states under its code: the list size counted
+        // PER ingestion attribute, the form this service words its user-group list plane above
+        // with, around this row's own plane.
         quota("Ingestion attributes string list size", 10.0)
             .code("L-5D790B76")
-            .describe("The maximum ingestion attributes string list size."),
+            .describe("The maximum string list size per ingestion attribute."),
+        // The FAQs and the SYNONYM RULES of a thesaurus, and the ENTERPRISE EDITION indexes an
+        // account may hold: three more rows of this catalog, each published under the code,
+        // with the name and at the limit a source available here states for it. None of their
+        // own sentences is among that data, so the FAQ and synonym planes carry this service's
+        // counted-plane wording around the plane each name states and the enterprise-index row
+        // carries the form this service words its SOURCED index plane with (`L-51C776DF`, the
+        // developer edition indexes an account may create), each replaced the moment its own
+        // sentence can be sourced (see the module header).
+        described("L-522F5A9C", "FAQs", "FAQs", 30.0),
+        described(
+            "L-6BFC06E7",
+            "Synonym rules per thesaurus",
+            "synonym rules per thesaurus",
+            10_000.0,
+        ),
+        quota("Enterprise edition indexes", 10.0)
+            .code("L-4704867A")
+            .describe(
+                "The maximum number of enterprise edition indexes that can be created per \
+                 account.",
+            ),
     ]
 }

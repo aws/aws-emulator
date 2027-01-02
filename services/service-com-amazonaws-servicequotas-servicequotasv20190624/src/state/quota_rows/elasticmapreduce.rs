@@ -29,6 +29,18 @@ fn emr_rate_description(api_name: &str) -> String {
     )
 }
 
+/// The WHOLE `Description` this service publishes for a per-API request-rate quota: the
+/// class's opening sentence ([`emr_rate_description`]) followed by the sentence that states
+/// what the throttled operation DOES.
+///
+/// SOURCE: the recorded default-quota listing of this service code, whose rate rows carry
+/// those two sentences, in that order, separated by one space — the second stating the
+/// operation's own behaviour. Joining them here is what keeps one construction of the class's
+/// text, so a row cannot drift from the opening the rest of the class carries.
+fn emr_rate_sentence(api_name: &str, api_behaviour: &str) -> String {
+    format!("{} {api_behaviour}", emr_rate_description(api_name))
+}
+
 /// One per-API REQUEST-RATE quota of this service: the requests of one EMR operation that
 /// may be made per second.
 ///
@@ -78,24 +90,46 @@ pub(in crate::state) fn elasticmapreduce_quotas() -> Vec<QuotaRow> {
         quota("Active clusters", 100.0),
         // The per-API rates whose `QuotaCode`, throttled operation and requests per second a
         // source available here states. The step read is published at the higher per-second
-        // allowance that source states for it; the security-configuration deletion's own
-        // figure is not among that data, so it carries the allowance this service publishes
-        // its non-read paths at — the figure of the sourced `ListReleaseLabels` row — rather
-        // than a number chosen here, and it is replaced the moment its own figure can be
-        // sourced (see the module header of [`super`]).
-        // The release-label listing closes its published sentence on a SECOND one, which
-        // states what the operation retrieves: the recorded listing states that sentence under
-        // this code, so the row carries it after the class's own opening. The other two rows
-        // publish the class's sentence alone — their own closing sentence is not among the
-        // data available here, so none is worded for them (see the module header of
-        // [`super`]).
-        emr_api_rate("L-27ABC861", "ListReleaseLabels", API_RATE).describe(&format!(
-            "{} ListReleaseLabels retrieves release labels of Amazon EMR services in the \
-             region.",
-            emr_rate_description("ListReleaseLabels")
+        // allowance that source states for it; the security-configuration deletion's and the
+        // instance-fleet listing's own figures are not among that data, so each carries the
+        // allowance this service publishes its other paths at — the figure of the sourced
+        // `ListReleaseLabels` row — rather than a number chosen here, and each is replaced the
+        // moment its own figure can be sourced (see the module header of [`super`]).
+        //
+        // Every row of the class closes its published sentence on a SECOND one, which states
+        // what the operation the row throttles DOES: the recorded listing states that closing
+        // sentence under the release-label listing's code, under the step read's and under the
+        // security-configuration deletion's, so each of those rows carries it after the class's
+        // own opening. The instance-fleet listing's own closing sentence is not among the data
+        // available here, so it publishes the class's opening alone rather than a sentence
+        // worded for it here (see the module header of [`super`]).
+        emr_api_rate("L-27ABC861", "ListReleaseLabels", API_RATE).describe(&emr_rate_sentence(
+            "ListReleaseLabels",
+            "ListReleaseLabels retrieves release labels of Amazon EMR services in the region.",
         )),
-        emr_api_rate("L-B810434D", "DescribeStep", 10.0),
-        emr_api_rate("L-F0B1A0AC", "DeleteSecurityConfiguration", API_RATE),
+        emr_api_rate("L-85BA8360", "ListInstanceFleets", API_RATE),
+        emr_api_rate("L-B810434D", "DescribeStep", 10.0).describe(&emr_rate_sentence(
+            "DescribeStep",
+            "DescribeStep provides more detail about the cluster step.",
+        )),
+        // The REPLENISHMENT rate of the instance-fleet listing: the rate at which this
+        // service refills the calls of one operation, which it publishes as a terse
+        // `Replenishment rate of <Api> calls` name at a fractional per-second figure rather
+        // than as the sentence its request-rate class is named with. The code, that name, the
+        // figure and its adjustability are what a source available here states for the row;
+        // its own sentence and window are not among that data, so it carries the sentence this
+        // service words the THROTTLE of the same operation with ([`emr_rate_description`]) and
+        // publishes no window, each replaced the moment the row's own fact can be sourced (see
+        // the module header of [`super`]).
+        quota("Replenishment rate of ListInstanceFleets calls", 0.5)
+            .code("L-C0B235E1")
+            .describe(&emr_rate_description("ListInstanceFleets")),
+        emr_api_rate("L-F0B1A0AC", "DeleteSecurityConfiguration", API_RATE).describe(
+            &emr_rate_sentence(
+                "DeleteSecurityConfiguration",
+                "DeleteSecurityConfiguration deletes a security configuration.",
+            ),
+        ),
     ]
 }
 

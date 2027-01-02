@@ -93,34 +93,52 @@ pub(in crate::state) fn iotevents_quotas() -> Vec<QuotaRow> {
                 "The smallest duration a detector model timer can be set (in seconds).",
             ),
         // The detector model VERSIONS of the account, one more plane of the account at the
-        // limit a source available here states under its code, described by the form this
-        // service words an account plane with.
+        // limit and with the sentence a source available here states under its code, which
+        // words the versions as those of a SINGLE detector model held for this account.
         quota("Detector model versions", 500.0)
             .code("L-1B3BA3EE")
-            .describe("The maximum number of Detector model versions for this account."),
+            .describe(
+                "The maximum number of versions of a single detector model for this account.",
+            ),
         // The ACTIONS one alarm model may take, and the detector models counted on ONE INPUT:
-        // two planes of a resource rather than of the account, each published under the code
-        // and with the name a source available here states for it; the detector-model plane is
-        // published as a HARD limit, which is what that source states for it. Neither plane's
-        // own sentence is among that data, so each carries the form this service words a plane
-        // of one MODEL with (`L-0B548925`, what is allowed IN a detector model) around what its
-        // own name counts; the detector-model plane's own limit is not among that data either,
-        // so it carries the figure this service publishes its detector-model plane at
-        // ([`DETECTOR_MODELS`]) rather than a number chosen here, and each is replaced the
-        // moment its own fact can be sourced (see the module header).
+        // two planes of a resource rather than of the account, each published under the code,
+        // with the name and at the limit a source available here states for it; the
+        // detector-model plane is published as a HARD limit, which is what that source states
+        // for it, and its sentence names the SINGLE INPUT its models are associated with. The
+        // action plane's own sentence is not among that data, so it carries the form this
+        // service words a plane of one MODEL with (`L-0B548925`, what is allowed IN a detector
+        // model) around what its own name counts, replaced the moment its own sentence can be
+        // sourced (see the module header).
         quota("Maximum actions per alarm model", 10.0)
             .code("L-EB687A61")
             .describe("The maximum number of actions allowed in an alarm model."),
-        quota("Detector models per input", DETECTOR_MODELS)
+        quota("Detector models per input", 10.0)
             .code("L-17157277")
             .fixed()
-            .describe("The maximum number of Detector models allowed per input."),
+            .describe("The maximum number of Detector models associated with a single input."),
+        // Three more planes of one STATE and one ALARM MODEL, each published under the code,
+        // with the name and at the limit a source available here states for it. None of their
+        // own sentences is among that data, so the two per-state planes carry the form this
+        // service words a plane of one STATE with (`L-BE1D061A`, the trigger expressions of a
+        // state, whose sentence carries no closing stop) and the alarm plane the form it words
+        // a plane of one MODEL with, each around what its own name counts and each replaced the
+        // moment its own sentence can be sourced (see the module header).
+        quota("Maximum alarms per alarm model", 100_000.0)
+            .code("L-52F0DBB4")
+            .describe("The maximum number of alarms allowed in an alarm model."),
+        quota("Maximum events per state", EVENTS_PER_STATE)
+            .code("L-C0F716CA")
+            .describe("The maximum number of events per state"),
+        quota("Maximum transition events per state", EVENTS_PER_STATE)
+            .code("L-FCDB3431")
+            .describe("The maximum number of transition events per state"),
     ]
 }
 
-/// The detector models one plane of this service may hold.
+/// The events of one kind one STATE of a detector model may carry.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, which states this figure
-/// for the detector-model plane of the ACCOUNT (`L-279A67DA`), so it is the figure this
-/// service publishes a detector-model plane at rather than one row's own limit.
-const DETECTOR_MODELS: f64 = 50.0;
+/// SOURCE: the recorded default-quota listing of this service code, which states this same
+/// figure for the events and the transition events of a state, and for the trigger
+/// expressions of one (`L-BE1D061A`), so it is the figure this service publishes a per-state
+/// plane at rather than one row's own limit.
+const EVENTS_PER_STATE: f64 = 20.0;
