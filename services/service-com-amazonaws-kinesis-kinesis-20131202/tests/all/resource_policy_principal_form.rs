@@ -1,29 +1,31 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The form a Kinesis resource policy's PRINCIPAL is stored and reported in, end to end over
-//! the wire: `PutResourcePolicy` -> `GetResourcePolicy`.
+//! The form a Kinesis resource policy's string-or-array ELEMENTS are stored and reported in, end
+//! to end over the wire: `PutResourcePolicy` -> `GetResourcePolicy`.
 //!
-//! RULE: the IAM JSON policy language types each entry of a statement's
-//! `Principal`/`NotPrincipal` map ("the identity of the principal",
-//! `PutResourcePolicyInput$Policy`) as "String or Array of strings", so a list holding one
-//! principal and that principal alone say the same thing — and Kinesis keeps ONE of the two
-//! forms: a one-element principal list is stored, and read back, as the principal it names.
+//! RULE: the IAM JSON policy language types a statement's `Action`/`NotAction`,
+//! `Resource`/`NotResource` and each entry of its `Principal`/`NotPrincipal` map ("the identity
+//! of the principal and the actions allowed on this resource",
+//! `PutResourcePolicyInput$Policy`) as "String or Array of strings", so a list holding exactly
+//! one of them and that one alone say the same thing — and Kinesis keeps ONE of the two forms: a
+//! one-element list of any of those elements is stored, and read back, as the string it holds.
 //! The rest of the submitted document is the caller's own text and round-trips unchanged: the
-//! whitespace between its tokens, its member order, its statement count, a principal list of
-//! several or of none, and the list form of every element outside a principal (`Action`,
-//! `Resource` and their complement spellings included). The stored form is a FIXED POINT, so a
-//! client that reads the policy back to compare it with what it intends to set finds no
-//! difference, and putting back what it read stores the same document again.
+//! whitespace between its tokens, its member order, its statement count (so a lone statement
+//! keeps its one-element `Statement` array), a list of several values or of none, and the list
+//! form of every element the language does not type that way (a `Condition` key's values
+//! included). The stored form is a FIXED POINT, so a client that reads the policy back to
+//! compare it with what it intends to set finds no difference, and putting back what it read
+//! stores the same document again.
 //!
-//! The recorded flow this was derived from attaches ONE document whose `Principal.AWS` is a
-//! one-element array holding a role ARN to a stream and to a registered consumer, and reads it
-//! back — one row of the table below. The rows differ along what the rule generalises over:
-//! WHICH entry of the principal map carries the list (`AWS`, `Service`, `Federated`,
-//! `CanonicalUser`), whether it sits under `Principal` or `NotPrincipal`, how many principals
-//! the list holds (one collapses; none and several do not), the form the principal is written
+//! The recorded flows this was derived from attach ONE document whose `Principal.AWS`, or whose
+//! `Action`, is a one-element array to a stream and to a registered consumer, and read it back —
+//! each one row of the table below. The rows differ along what the rule generalises over: WHICH
+//! element carries the list (`Action`, `Resource`, `NotResource`, and the `AWS`, `Service`,
+//! `Federated` and `CanonicalUser` entries of `Principal`/`NotPrincipal`), how many
+//! values the list holds (one collapses; none and several do not), the form the value is written
 //! in (a role ARN, an account id, an account root ARN, the wildcard), the whitespace the
-//! document carries, the statement count, and whether an element outside the principal carries
-//! a one-element list of its own. The resource KIND the ARN names is its own case.
+//! document carries, the statement count, and whether an element the language types otherwise
+//! carries a one-element list of its own. The resource KIND the ARN names is its own case.
 //!
 //! The wire harness, the stream builders and the policy helpers are [`crate::stream_tags`]',
 //! [`crate::channel_lifecycle`]' and [`crate::resource_policies`]', reused rather than copied.
@@ -90,7 +92,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a one-element list under NotPrincipal",
             submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"NotPrincipal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"Action":["kinesis:DescribeStream"],"Resource":"<RESOURCE-ARN>"}]}"#,
-            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"NotPrincipal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":["kinesis:DescribeStream"],"Resource":"<RESOURCE-ARN>"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"NotPrincipal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":"kinesis:DescribeStream","Resource":"<RESOURCE-ARN>"}]}"#,
         },
         // A list of SEVERAL principals says something a bare string cannot, so it keeps its
         // list form.
@@ -99,19 +101,34 @@ fn rows() -> Vec<Row> {
             submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","arn:aws:iam::444455556666:root"]},"Action":"kinesis:GetRecords","Resource":"<RESOURCE-ARN>"}]}"#,
             stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","arn:aws:iam::444455556666:root"]},"Action":"kinesis:GetRecords","Resource":"<RESOURCE-ARN>"}]}"#,
         },
-        // A principal already written as the string, and one written as the bare wildcard: both
-        // are the stored form already, so the document round-trips untouched.
+        // A principal already written as the string, beside an `Action` list of one that
+        // collapses, and a statement whose every element is already the stored form.
         Row {
-            case: "a principal written as the string is already the stored form",
+            case: "a one-element Action list beside a principal already written as the string",
             submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["kinesis:GetRecords"],"Resource":"<RESOURCE-ARN>"},{"Effect":"Deny","Principal":"*","Action":"kinesis:DeleteStream","Resource":"<RESOURCE-ARN>"}]}"#,
-            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["kinesis:GetRecords"],"Resource":"<RESOURCE-ARN>"},{"Effect":"Deny","Principal":"*","Action":"kinesis:DeleteStream","Resource":"<RESOURCE-ARN>"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"kinesis:GetRecords","Resource":"<RESOURCE-ARN>"},{"Effect":"Deny","Principal":"*","Action":"kinesis:DeleteStream","Resource":"<RESOURCE-ARN>"}]}"#,
         },
-        // An element OUTSIDE the principal keeps the list form the caller wrote, in the very
-        // document whose principal collapses.
+        // The recorded shape of this issue's flow: a lone `Action` array with the principal and
+        // the resource already written as strings.
         Row {
-            case: "one-element Action, Resource and Condition lists keep their list form",
+            case: "a one-element Action list alone in the document",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":["kinesis:DescribeStreamSummary"],"Resource":"<RESOURCE-ARN>"}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"},"Action":"kinesis:DescribeStreamSummary","Resource":"<RESOURCE-ARN>"}]}"#,
+        },
+        // Every other element the language types as "String or Array of strings" collapses the
+        // same way — the resource lists and the complement spellings of both.
+        Row {
+            case: "a one-element Resource list",
             submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:role/reader"]},"Action":["kinesis:GetRecords"],"Resource":["<RESOURCE-ARN>"],"Condition":{"StringEquals":{"aws:SourceVpce":["vpce-0a1b2c3d"]}}}]}"#,
-            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":["kinesis:GetRecords"],"Resource":["<RESOURCE-ARN>"],"Condition":{"StringEquals":{"aws:SourceVpce":["vpce-0a1b2c3d"]}}}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/reader"},"Action":"kinesis:GetRecords","Resource":"<RESOURCE-ARN>","Condition":{"StringEquals":{"aws:SourceVpce":["vpce-0a1b2c3d"]}}}]}"#,
+        },
+        // The complement spelling of the resource collapses the same way. (`NotAction` has no
+        // row: a resource policy of this service may not carry it at all, which is
+        // [`crate::resource_policy_statement_validation`]'s rule.)
+        Row {
+            case: "a one-element NotResource list",
+            submitted: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["kinesis:GetRecords","kinesis:ListShards"],"Resource":"<RESOURCE-ARN>","NotResource":["<RESOURCE-ARN>"]}]}"#,
+            stored: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["kinesis:GetRecords","kinesis:ListShards"],"Resource":"<RESOURCE-ARN>","NotResource":"<RESOURCE-ARN>"}]}"#,
         },
         // Two statements, each carrying its own principal form: a collapse in one leaves the
         // other alone, and the statement count never changes.
@@ -125,7 +142,7 @@ fn rows() -> Vec<Row> {
         Row {
             case: "pretty-printed text keeps its whitespace and still collapses",
             submitted: "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\n        \"AWS\": [\n          \"arn:aws:iam::111122223333:role/reader\"\n        ]\n      },\n      \"Action\": [\n        \"kinesis:ListShards\"\n      ],\n      \"Resource\": \"<RESOURCE-ARN>\"\n    }\n  ]\n}\n",
-            stored: "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\n        \"AWS\": \"arn:aws:iam::111122223333:role/reader\"\n      },\n      \"Action\": [\n        \"kinesis:ListShards\"\n      ],\n      \"Resource\": \"<RESOURCE-ARN>\"\n    }\n  ]\n}\n",
+            stored: "{\n  \"Version\": \"2012-10-17\",\n  \"Statement\": [\n    {\n      \"Effect\": \"Allow\",\n      \"Principal\": {\n        \"AWS\": \"arn:aws:iam::111122223333:role/reader\"\n      },\n      \"Action\": \"kinesis:ListShards\",\n      \"Resource\": \"<RESOURCE-ARN>\"\n    }\n  ]\n}\n",
         },
         // A principal whose own text carries something that LOOKS like a list: it is a string
         // value, so nothing inside it is read as a principal list.

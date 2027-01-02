@@ -298,10 +298,10 @@ async fn a_document_this_service_can_enforce_is_attached_to_every_resource_kind(
         // (case, the document sent, the document a read then reports). The rows differ along the
         // policy version declared, how the elements are written (one value or a list of them),
         // the case the effect is written in, the statement count, and the whitespace the document
-        // carries. A document is reported BYTE FOR BYTE apart from the two elements this service
-        // keeps in one form of its own — a lone principal, and the effect, whose spelling is the
-        // one the policy language defines ([`crate::resource_policy_principal_form`] walks the
-        // principal half).
+        // carries. A document is reported BYTE FOR BYTE apart from what this service keeps in one
+        // form of its own — a one-element list of a string-or-array element, and the effect, whose
+        // spelling is the one the policy language defines
+        // ([`crate::resource_policy_principal_form`] walks the collapse).
         let documents: Vec<(&str, String, String)> = vec![
             (
                 "the document as written",
@@ -340,15 +340,14 @@ async fn a_document_this_service_can_enforce_is_attached_to_every_resource_kind(
                 document["Statement"][0]["Effect"] = json!("Deny");
                 document.to_string()
             }),
+            // A list of ONE value of an element the policy language types as "String or Array
+            // of strings" is reported as that string, which is
+            // [`crate::resource_policy_principal_form`]'s rule.
             ("the resource written as a list of one", {
                 let mut document = well_formed(arn);
                 document["Statement"][0]["Resource"] = json!([arn]);
                 document.to_string()
-            }, {
-                let mut document = well_formed(arn);
-                document["Statement"][0]["Resource"] = json!([arn]);
-                document.to_string()
-            }),
+            }, well_formed(arn).to_string()),
             ("two statements, each about this resource", {
                 let mut document = well_formed(arn);
                 let mut second = document["Statement"][0].clone();
