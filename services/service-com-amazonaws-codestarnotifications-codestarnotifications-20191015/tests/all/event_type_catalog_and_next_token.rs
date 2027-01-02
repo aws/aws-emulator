@@ -268,7 +268,8 @@ async fn describe_resolves_a_stored_id_to_the_same_published_values() {
 }
 
 /// Every paginated operation of this service, by the path a request reaches it at.
-const PAGINATED_PATHS: &[&str] = &["/listEventTypes", "/listNotificationRules", "/listTargets"];
+pub(crate) const PAGINATED_PATHS: &[&str] =
+    &["/listEventTypes", "/listNotificationRules", "/listTargets"];
 
 /// RULE: a `NextToken` a listing cannot decode is refused with HTTP 400
 /// `InvalidNextTokenException` whose message names the rejected input member and echoes

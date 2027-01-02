@@ -23,7 +23,11 @@
 //!   calling operation states — the reporting path by the rule ID the ARN carries plus
 //!   the sentence telling the caller to check it, the mutating paths as
 //!   `A notification rule with the Id <identifier> was not found.` — so the message is
-//!   per-operation rather than one string for every call.
+//!   per-operation rather than one string for every call;
+//! * every refusal this service words itself, including the refusal of a page token on each
+//!   paginated operation, holds what it quotes of a value the request carried to the ONE
+//!   ceiling this tree quotes a submitted value under, so a member the model leaves
+//!   unbounded cannot size a response body.
 //!
 //! The harness (`Emulator`, `error_code`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -32,6 +36,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
+use crate::event_type_catalog_and_next_token::PAGINATED_PATHS;
 use crate::notification_rule_lifecycle::{error_code, message, string, Emulator};
 use crate::rule_arn_authorization::permissions_refusal;
 use crate::tag_resource::over_tag_limit_message;
@@ -1715,5 +1720,97 @@ async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_clas
              bytes",
             stated.len()
         );
+    }
+}
+
+/// RULE: the refusal of a page token is one more refusal this service words itself, so what
+/// it quotes of the `NextToken` the request carried is held to the same ceiling as every
+/// other value a refusal of this service quotes — the token is named while it fits, and past
+/// the ceiling only a prefix of it plus the whole value's byte count.
+///
+/// `NextToken` declares a `@pattern` and no `@length`
+/// (`smithy_query(query="shape",shape="NextToken")`), so nothing ahead of a handler bounds
+/// the value a caller puts there. The rows differ along what the rule generalises over: the
+/// SIZE of the token (short, exactly at the ceiling, one byte past it, far past it) and the
+/// characters it is built from (hexadecimal, and the `/+=` characters the pattern admits),
+/// crossed with every paginated operation, all of which decode a token through the one
+/// function that words this refusal.
+#[tokio::test]
+async fn a_refused_page_token_is_quoted_under_the_one_ceiling_on_every_paginated_operation() {
+    let ceiling = service_common::validation::MAX_RESTORED_ECHO;
+
+    // (case, the token the request submits) — every one satisfies `^[\w/+=]+$`, so it
+    // reaches the handler, and none of them decodes to a position this service minted.
+    let tokens: Vec<(&str, String)> = vec![
+        ("a short token", "notarealtoken".to_string()),
+        ("a token exactly at the ceiling", "a".repeat(ceiling)),
+        ("a token one byte past the ceiling", "a".repeat(ceiling + 1)),
+        ("a token far past the ceiling", "a".repeat(8 * ceiling)),
+        (
+            "a long token of the padding characters the pattern admits",
+            "a/b+c=".repeat(ceiling),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    // Something for the rule and target listings to page over, so the refusal is the
+    // token's and not an empty store's.
+    emulator
+        .ok(
+            "seed",
+            "/createNotificationRule",
+            &json!({
+                "Name": "page-token-ceiling-rule",
+                "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                "DetailType": "BASIC",
+                "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+                "Targets": [{
+                    "TargetType": "SNS",
+                    "TargetAddress": "arn:aws:sns:us-east-1:123456789012:page-token-ceiling",
+                }],
+            }),
+        )
+        .await;
+
+    for path in PAGINATED_PATHS {
+        for (token_case, token) in &tokens {
+            let case = format!("{token_case} on {path}");
+            let expected = format!("Invalid nextToken parameter {}.", quoted(token));
+            let (status, body) = emulator.post(path, &json!({ "NextToken": token })).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} with a {} byte body",
+                body.to_string().len()
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidNextTokenException",
+                "case {case:?}: expected InvalidNextTokenException, got {}",
+                error_code(&body)
+            );
+            let stated = message(&body);
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected a message of {} bytes quoting the token under the \
+                 ceiling, got one of {} bytes",
+                expected.len(),
+                stated.len()
+            );
+            if token.len() > ceiling {
+                assert!(
+                    !stated.contains(token.as_str()),
+                    "case {case:?}: the message must not carry the whole token, got {} bytes \
+                     for a token of {} bytes",
+                    stated.len(),
+                    token.len()
+                );
+                assert!(
+                    stated.contains("... ["),
+                    "case {case:?}: expected the quote to be marked as an elision, got a \
+                     message of {} bytes",
+                    stated.len()
+                );
+            }
+        }
     }
 }
