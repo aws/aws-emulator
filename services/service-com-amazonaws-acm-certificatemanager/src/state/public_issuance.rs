@@ -498,14 +498,18 @@ mod tests {
                 (not_before, not_after),
                 "case {key_algorithm}: the leaf must carry the window the record reports"
             );
-            let subject = parsed.tbs_certificate.subject.to_string();
+            let subject = ::service_com_amazonaws_acmpca_acmprivateca::state::name_text(
+                &parsed.tbs_certificate.subject,
+            );
             assert!(
                 subject.contains(&format!("CN={}", names[0])),
                 "case {key_algorithm}: expected the common name {:?} in the subject, got \
                  {subject}",
                 names[0]
             );
-            let issuer = parsed.tbs_certificate.issuer.to_string();
+            let issuer = ::service_com_amazonaws_acmpca_acmprivateca::state::name_text(
+                &parsed.tbs_certificate.issuer,
+            );
             assert!(
                 issuer.contains(&format!("CN={ISSUER_AMAZON}")),
                 "case {key_algorithm}: expected {ISSUER_AMAZON} as the issuer, got {issuer}"
@@ -540,7 +544,10 @@ mod tests {
 
     /// The X.509 certificate `pem` frames, parsed by the reader this tree reads a
     /// certificate's DER with.
-    fn parsed_leaf(case: &str, pem: &str) -> ::x509_cert::Certificate {
+    fn parsed_leaf(
+        case: &str,
+        pem: &str,
+    ) -> ::service_com_amazonaws_acmpca_acmprivateca::state::Certificate {
         let der = ::service_com_amazonaws_acmpca_acmprivateca::state::parse_pem_block(
             pem,
             ::service_com_amazonaws_acmpca_acmprivateca::state::PEM_LABEL_CERTIFICATE,

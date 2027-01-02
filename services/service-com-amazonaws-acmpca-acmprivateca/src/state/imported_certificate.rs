@@ -173,23 +173,16 @@ impl CertificateAuthorityRecord {
 /// The same comparison answers whether one certificate names another's subject as its
 /// issuer ([`super::chains_up_to`]), which is the other place one name of this service's is
 /// matched against a name another writer wrote.
-pub fn same_distinguished_name(left: &Name, right: &Name) -> bool {
+pub fn same_distinguished_name(left: &EncodedName, right: &EncodedName) -> bool {
     comparable_name(left) == comparable_name(right)
 }
 
 /// A name as the set of attributes it carries, each attribute type with its prepared value,
 /// in an order that is the same for every writing of one name.
-fn comparable_name(name: &Name) -> Vec<(String, String)> {
-    let mut attributes: Vec<(String, String)> = name
-        .0
-        .iter()
-        .flat_map(|rdn| rdn.0.iter())
-        .map(|attribute| {
-            (
-                attribute.oid.to_string(),
-                comparable_value(attribute.value.value()),
-            )
-        })
+fn comparable_name(name: &EncodedName) -> Vec<(String, String)> {
+    let mut attributes: Vec<(String, String)> = name_attributes(name)
+        .into_iter()
+        .map(|(attribute, value)| (attribute, comparable_value(value.as_bytes())))
         .collect();
     attributes.sort();
     attributes

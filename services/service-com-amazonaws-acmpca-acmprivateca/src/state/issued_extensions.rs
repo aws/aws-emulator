@@ -77,7 +77,7 @@ pub struct IssuedCertificateContent<'a> {
 pub fn issued_certificate_subject(
     request: &CertificationRequestInfo,
     passthrough: Option<&ApiPassthrough>,
-) -> Option<Name> {
+) -> Option<EncodedName> {
     match passthrough
         .and_then(|passthrough| passthrough.subject.as_ref())
         .filter(|subject| !subject_is_empty(subject))
@@ -301,7 +301,12 @@ pub(crate) fn general_name(name: &ApiGeneralName) -> Option<GeneralName> {
         return Some(GeneralName::DnsName(ia5(dns)?));
     }
     if let Some(directory) = name.directory_name.as_ref() {
-        return Some(GeneralName::DirectoryName(subject_name(directory)?));
+        // The one member of this model that is itself a name, and the shape this general name is
+        // built as types it by the maintained decoder, so the name is handed over through it
+        // ([`super::typed_name`]).
+        return Some(GeneralName::DirectoryName(typed_name(&subject_name(
+            directory,
+        )?)?));
     }
     if let Some(uri) = stated(name.uniform_resource_identifier.as_deref()) {
         return Some(GeneralName::UniformResourceIdentifier(ia5(uri)?));

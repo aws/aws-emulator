@@ -261,14 +261,15 @@ async fn a_subject_cannot_state_standard_and_custom_attributes_together() {
     );
 }
 
-/// Every object identifier a caller may name is ANSWERED: a value this service's X.509
-/// encoder can carry is accepted, and one it cannot is refused with a modelled client error
-/// — never a server fault, and never an unanswered request.
+/// Every object identifier a caller may name is ANSWERED: a value the `CustomObjectIdentifier`
+/// shape admits names an attribute type this service's X.509 encoder carries, and a value that
+/// names no object identifier at all is refused with a modelled client error — never a server
+/// fault, and never an unanswered request.
 ///
 /// The rows span the `CustomObjectIdentifier` shape the subject's attribute types are held to
 /// (`@length 0..64`, pattern `([0-2])\.([0-9]|([0-3][0-9]))((\.([0-9]+)){0,126})`, from
 /// `smithy_query(query="shape",shape="CustomAttribute")`): the arcs the pattern admits, a
-/// second arc at its published ceiling, an arc wider than a 32-bit arc, an identifier at the
+/// second arc at its published ceiling, an arc wider than a machine word, an identifier at the
 /// length bound, and the depth the pattern allows. The same values are named as the object
 /// identifier of a passthrough custom extension, so one rule covers every member of this
 /// service that takes one.
@@ -278,7 +279,7 @@ async fn an_object_identifier_a_caller_names_is_always_answered() {
     let (ca_arn, _certificate) = active_ca(&emulator, "object-identifiers").await;
     let csr = csr_pem("object-identifiers.example.test");
 
-    // (case, the identifier, whether this service's encoder can carry it)
+    // (case, the identifier, whether it names an attribute type a subject is encoded with)
     let rows: Vec<(&str, String, bool)> = vec![
         ("an attribute type of the X.500 arc", "2.5.4.3".to_string(), true),
         (
@@ -296,16 +297,20 @@ async fn an_object_identifier_a_caller_names_is_always_answered() {
         // pattern spells as `[0-9]|[0-3][0-9]`.
         ("the second arc at its ceiling", "1.39.1".to_string(), true),
         ("a zero arc", "2.5.0".to_string(), true),
-        // Wider than the 32-bit arc the X.509 encoder this service links represents, so the
-        // request is refused rather than served.
+        // An arc's magnitude is not bounded: the arcs under the UUID arc are 128-bit values,
+        // which the name carries as the base-128 subidentifiers X.690 section 8.19 defines.
         (
-            "an arc wider than the encoder's",
+            "an arc wider than a machine word",
             "2.5.4.99999999999999999999".to_string(),
-            false,
+            true,
         ),
         (
-            // 63 characters, inside the member's `@length 0..64`, with every arc inside the
-            // arc width the encoder represents.
+            "a 128-bit arc under the UUID arc",
+            "2.25.193442198623176124724948186584614102219".to_string(),
+            true,
+        ),
+        (
+            // 63 characters, inside the member's `@length 0..64`.
             "an identifier at the length bound",
             format!("2.5{}", ".99999".repeat(10)),
             true,

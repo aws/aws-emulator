@@ -423,7 +423,7 @@ fn certificate_mismatch(
 /// The one X.509 certificate `bytes` carries, decoded, or `MalformedCertificateException`.
 fn pem_certificate(
     bytes: &[u8],
-) -> Result<::x509_cert::Certificate, ImportCertificateAuthorityCertificateError> {
+) -> Result<crate::state::Certificate, ImportCertificateAuthorityCertificateError> {
     ::std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| crate::state::parse_pem_block(text, crate::state::PEM_LABEL_CERTIFICATE))
@@ -435,7 +435,7 @@ fn pem_certificate(
 /// `MalformedCertificateException`.
 fn pem_certificate_chain(
     bytes: &[u8],
-) -> Result<Vec<::x509_cert::Certificate>, ImportCertificateAuthorityCertificateError> {
+) -> Result<Vec<crate::state::Certificate>, ImportCertificateAuthorityCertificateError> {
     ::std::str::from_utf8(bytes)
         .ok()
         .and_then(|text| crate::state::parse_pem_blocks(text, crate::state::PEM_LABEL_CERTIFICATE))
@@ -443,7 +443,7 @@ fn pem_certificate_chain(
             blocks
                 .iter()
                 .map(|der| crate::state::parse_x509_certificate(der))
-                .collect::<Option<Vec<::x509_cert::Certificate>>>()
+                .collect::<Option<Vec<crate::state::Certificate>>>()
         })
         .ok_or_else(malformed_certificate)
 }
@@ -451,7 +451,7 @@ fn pem_certificate_chain(
 /// The chain as this service stores and hands it back: the certificates it carries,
 /// re-encoded canonically, or `None` for a chain carrying none.
 fn encode_chain(
-    chain: &[::x509_cert::Certificate],
+    chain: &[crate::state::Certificate],
 ) -> Result<Option<String>, ImportCertificateAuthorityCertificateError> {
     if chain.is_empty() {
         return Ok(None);

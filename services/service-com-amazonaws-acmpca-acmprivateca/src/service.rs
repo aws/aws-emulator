@@ -85,6 +85,9 @@ use std::sync::Arc;
 
 mod clause_order;
 
+/// What the layer that READS an `rpcv2Cbor` request refuses, and how.
+pub mod cbor_protocol_refusal;
+
 /// The record CloudTrail reports for every call this front door serves.
 pub mod management_events;
 

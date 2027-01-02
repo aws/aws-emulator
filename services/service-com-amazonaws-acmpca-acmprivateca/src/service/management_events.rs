@@ -353,7 +353,8 @@ pub(super) fn records_submitted_material(operation: &str) -> bool {
     )
 }
 
-/// One audited operation, served in the WIRE FORM the request addressed it in.
+/// One audited operation, served in the WIRE FORM the request addressed it in, and refused by
+/// the layer that READS a request before the sequence that serves it runs.
 ///
 /// A row of an audited table drives the framework's own deserialize -> validate -> handle ->
 /// serialize sequence itself, and that sequence takes the envelope its framework-level failures
@@ -363,6 +364,12 @@ pub(super) fn records_submitted_material(operation: &str) -> bool {
 /// media type. This wrapper takes the envelope off the definition the request is being served
 /// through — the same reading the generated per-operation shim makes — so recording a call cannot
 /// change the form its answer is stated in.
+///
+/// It is also where a request the READING layer cannot turn into this operation's input is
+/// refused ([`super::cbor_protocol_refusal`]): that question is asked of the body against the
+/// operation's own input schema, which is what this wrapper holds for every operation of this
+/// service at once. Such a request reached no handler and was never dispatched, so it leaves no
+/// record, exactly as the module docs above state for a request refused before any handler ran.
 ///
 /// Nothing else about the call changes: the audited operation INSIDE is what the sequence calls,
 /// so the record is still built from that operation's own input and outcome, and nothing is
@@ -387,6 +394,12 @@ impl<O: Operation + ErasedOperation> ErasedOperation for InTheFormAddressed<O> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, ::aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
+            if let Some(refusal) = super::cbor_protocol_refusal::unreadable_request(
+                req,
+                <O as Operation>::INPUT_SCHEMA,
+            ) {
+                return refusal;
+            }
             let envelope = svc.definition().wire_protocol(req).envelope();
             smithy_server_runtime::run_operation_http(&self.operation, svc, req, ctx, envelope)
                 .await

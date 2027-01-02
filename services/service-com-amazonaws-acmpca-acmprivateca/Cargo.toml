@@ -33,6 +33,14 @@ num-bigint = "0.4"
 # service accepts (ImportCertificateAuthorityCertificate, IssueCertificate) and hands
 # out (GetCertificateAuthorityCsr, GetCertificate).
 x509-cert = "0.2"
+# Writes the CBOR error envelope the layer that READS an `rpcv2Cbor` request answers a body it
+# cannot read into an operation's input with (`service::cbor_protocol_refusal`) — the same CBOR
+# implementation the framework's own codec is built on, so this service holds no second one.
+aws-smithy-cbor = "0.62.2"
+# The ASN.1 DER layer under that crate, named directly because this service declares the
+# documents it writes with the same `Sequence` derive (`state::x509_documents`): a distinguished
+# name travels as the DER value it is, so it carries any object identifier a caller may name.
+der = { version = "0.7", features = ["alloc", "derive", "oid"] }
 # Mints the key pair a private CA signs with (CreateCertificateAuthority) and makes the
 # signatures its certification request, its issued certificates and its CRLs carry, and
 # computes the key-identifier digest those certificates publish. Already linked into this

@@ -268,10 +268,13 @@ fn audited_certificate(
         .collect()
 }
 
-/// The subject of an issued certificate, as the X.500 distinguished name it carries.
+/// The subject of an issued certificate, as the X.500 distinguished name it carries
+/// ([`super::name_text`]).
 fn certificate_subject(certificate: &IssuedCertificate) -> Option<String> {
     let der = parse_pem_block(&certificate.certificate_pem, PEM_LABEL_CERTIFICATE)?;
-    Some(Certificate::from_der(&der).ok()?.tbs_certificate.subject.to_string())
+    Some(name_text(
+        &Certificate::from_der(&der).ok()?.tbs_certificate.subject,
+    ))
 }
 
 /// The CSV rendering: the column names, then one line per entry, each value quoted so a

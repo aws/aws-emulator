@@ -23,6 +23,11 @@
 //! service-affiliated CA is associated with ([`service_affiliation`]), the issuance a
 //! certificate manager asks the CA for ([`managed_issuance`]) and what the CA does for a
 //! registration authority enrolling a device on its behalf ([`managed_enrolment`]).
+//!
+//! The X.509 half of the store is three more of them: the object identifier a request names and
+//! the DER it is carried as ([`object_identifiers`]), the X.500 distinguished name a subject
+//! states ([`distinguished_names`]), and the certificate, certification request and revocation
+//! list those names travel in ([`x509_documents`]).
 
 mod audit_report_encryption;
 mod audit_reports;
@@ -31,6 +36,7 @@ mod bucket_permissions;
 mod certificate_chain;
 mod certificate_templates;
 mod csr_extensions;
+mod distinguished_names;
 mod import_requirements;
 mod imported_certificate;
 mod issuance_metrics;
@@ -39,8 +45,11 @@ mod key_material;
 mod managed_enrolment;
 mod managed_issuance;
 mod multi_region;
+mod object_identifiers;
 mod passthrough_extensions;
 mod service_affiliation;
+mod x509_documents;
+pub use x509_documents::*;
 mod paging;
 pub use paging::*;
 
@@ -50,6 +59,7 @@ pub use bucket_permissions::*;
 pub use certificate_chain::*;
 pub use certificate_templates::*;
 pub use csr_extensions::*;
+pub use distinguished_names::*;
 pub use import_requirements::*;
 pub use imported_certificate::*;
 pub use issuance_metrics::*;
@@ -58,6 +68,7 @@ pub use key_material::*;
 pub use managed_enrolment::*;
 pub use managed_issuance::*;
 pub use multi_region::*;
+pub use object_identifiers::*;
 pub use passthrough_extensions::*;
 pub use service_affiliation::*;
 
@@ -66,17 +77,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
-use x509_cert::attr::AttributeTypeAndValue;
-use x509_cert::crl::{CertificateList, RevokedCert, TbsCertList};
+use x509_cert::crl::RevokedCert;
 use x509_cert::der::asn1::{Any, BitString, OctetString, SetOfVec};
 use x509_cert::der::{Decode, Encode, Tag as DerTag};
 use x509_cert::ext::{Extension, Extensions};
-use x509_cert::name::{Name, RdnSequence, RelativeDistinguishedName};
-use x509_cert::request::{CertReq, CertReqInfo};
 use x509_cert::serial_number::SerialNumber;
 use x509_cert::spki::{AlgorithmIdentifierOwned, ObjectIdentifier, SubjectPublicKeyInfoOwned};
 use x509_cert::time::{Time, Validity as CertificateValidity};
-use x509_cert::{Certificate, TbsCertificate, Version};
+use x509_cert::Version;
 
 use crate::ops::types::{
     ApiPassthrough, ASN1Subject, Association, CertificateAuthority,
@@ -3553,51 +3561,17 @@ mod oid {
         ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
 }
 
-/// The object identifier `text` names, or `None` when it names none.
-///
-/// The ONE place this service turns caller-supplied text into an object identifier: every
-/// member that carries one — a subject's custom attribute type, a certificate policy, a key
-/// purpose, a general name's type, a custom extension, an access method — is read through
-/// here, so one rule decides what a caller may name.
-///
-/// An object identifier is a sequence of arcs, each a non-negative integer, written with a
-/// full stop between them. Two shapes of the text are refused HERE rather than by the decoder
-/// the identifier is built with, because that decoder's arcs are 32-bit and it computes with
-/// them unchecked: an arc too large to be one, and a first pair whose single encoded
-/// subidentifier (`40 * first + second`, X.690 section 8.19.4) would be. A value refused here
-/// names no attribute, policy, purpose or extension, which is what the caller that read it is
-/// answered for.
-pub fn parse_object_identifier(text: &str) -> Option<ObjectIdentifier> {
-    let mut arcs = text.split('.');
-    let root = arcs.next().and_then(arc_value)?;
-    let second = arcs.next().and_then(arc_value)?;
-    // "The number of subidentifiers […] shall be one less than the number of object
-    // identifier components", the first of which is `40 * first + second`: the root arcs the
-    // encoding admits are 0, 1 and 2, and the arc under 0 or 1 is one of the forty that
-    // subidentifier leaves room for.
-    if root > 2 || (root < 2 && second >= 40) {
-        return None;
-    }
-    u32::try_from(u64::from(root) * 40 + u64::from(second)).ok()?;
-    for arc in arcs {
-        arc_value(arc)?;
-    }
-    ObjectIdentifier::new(text).ok()
-}
-
-/// One dotted component of an object identifier as the arc it names: decimal digits that fit
-/// an arc, and nothing else — no sign, no spacing, and no empty component.
-fn arc_value(arc: &str) -> Option<u32> {
-    if arc.is_empty() || !arc.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    arc.parse::<u32>().ok()
-}
-
 /// The X.509 certificate `der` carries (RFC 5280 section 4.1), or `None` when it is not one
 /// — what `MalformedCertificateException` answers.
+///
+/// A certificate whose issuer or subject is no name this service reads
+/// ([`reads_as_a_name`]) is not one either: every name it holds has to be readable for the
+/// certificate to be compared, rendered and handed back at all.
 pub fn parse_x509_certificate(der: &[u8]) -> Option<Certificate> {
-    Certificate::from_der(der).ok()
+    let certificate = Certificate::from_der(der).ok()?;
+    (reads_as_a_name(&certificate.tbs_certificate.issuer)
+        && reads_as_a_name(&certificate.tbs_certificate.subject))
+    .then_some(certificate)
 }
 
 /// `certificate` as the PEM block this service hands a certificate out in, which is the
@@ -3611,8 +3585,11 @@ pub fn encode_certificate_pem(certificate: &Certificate) -> Option<String> {
 
 /// The PKCS#10 certification request `der` carries (RFC 2986 section 4), or `None` when
 /// it is not one — what `MalformedCSRException` answers.
+///
+/// As above, a request whose subject is no name this service reads is not one.
 pub fn parse_certification_request(der: &[u8]) -> Option<CertificationRequest> {
-    CertReq::from_der(der).ok()
+    let request = CertReq::from_der(der).ok()?;
+    reads_as_a_name(&request.info.subject).then_some(request)
 }
 
 /// The validity window `certificate` carries (RFC 5280 section 4.1.2.5), as the two
@@ -3921,40 +3898,6 @@ pub fn distinguished_name(subject: &ASN1Subject) -> String {
         ));
     }
     rdns.join(",")
-}
-
-/// The subject as the DER `Name` a certificate or certification request carries: one
-/// relative distinguished name per attribute the subject supplies, in the order
-/// [`subject_attributes`] reads them, each a `SET OF` one `AttributeTypeAndValue` whose
-/// value is a UTF8String (RFC 5280 section 4.1.2.4).
-///
-/// `None` when an attribute cannot be encoded — a `CustomAttribute` whose
-/// `ObjectIdentifier` is not an object identifier, or a value the DER string type refuses.
-fn subject_name(subject: &ASN1Subject) -> Option<Name> {
-    let mut rdns: Vec<RelativeDistinguishedName> = Vec::new();
-    for (attribute, _, value) in subject_attributes(subject) {
-        rdns.push(relative_distinguished_name(attribute, value)?);
-    }
-    for attribute in subject.custom_attributes.iter().flatten() {
-        let custom = parse_object_identifier(&attribute.object_identifier)?;
-        rdns.push(relative_distinguished_name(custom, &attribute.value)?);
-    }
-    Some(Name::from(RdnSequence(rdns)))
-}
-
-/// One relative distinguished name: the `SET OF` holding the single attribute type and
-/// its UTF8String value.
-fn relative_distinguished_name(
-    attribute: ObjectIdentifier,
-    value: &str,
-) -> Option<RelativeDistinguishedName> {
-    let pair = AttributeTypeAndValue {
-        oid: attribute,
-        value: Any::new(DerTag::Utf8String, value.as_bytes()).ok()?,
-    };
-    Some(RelativeDistinguishedName::from(
-        SetOfVec::try_from(vec![pair]).ok()?,
-    ))
 }
 
 /// Whether `subject` carries at least one relative distinguished name.
