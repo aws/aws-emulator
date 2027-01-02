@@ -444,6 +444,70 @@ pub fn baseline_run_rejection(
         .then(|| baseline_run_not_completed_message(baseline_run_id))
 }
 
+/// How many runs one `ListExperimentRuns` page reports when the request names no
+/// `maxResults`.
+///
+/// `ListExperimentRunsInput$maxResults`' model doc: "The maximum number of runs to return in
+/// one page, from 1 to 100. Defaults to 50", which is also the member's `@default`.
+pub const DEFAULT_EXPERIMENT_RUN_PAGE_SIZE: i32 = 50;
+
+/// The prefix a run-list page token carries, so a token minted for one collection cannot be
+/// replayed against another.
+const EXPERIMENT_RUN_PAGE_TOKEN_PREFIX: &str = "experiment-runs:";
+
+/// What a run-list page token is minted under: the collection AND the experiment whose runs
+/// it resumes, because a run belongs to one experiment, so a token minted while paging one
+/// experiment's runs names no resume point among another's.
+fn experiment_run_page_scope(experiment_id: &str) -> String {
+    format!("{EXPERIMENT_RUN_PAGE_TOKEN_PREFIX}{experiment_id}:")
+}
+
+/// Mint the opaque `nextToken` that resumes a listing of `experiment_id`'s runs once
+/// `returned` of them have been reported.
+///
+/// `ListExperimentRuns` SORTS its page — "Returns a summary for each run, newest first" — so
+/// the cursor is the number of runs already reported rather than one of the experiment's
+/// sequence numbers: the next page is the rest of that same sorted sequence, which the total
+/// order [`StoredExperiment::runs_newest_first`] sorts into keeps stable.
+pub fn encode_experiment_run_page_token(experiment_id: &str, returned: u64) -> String {
+    super::encode_page_token(&experiment_run_page_scope(experiment_id), returned)
+}
+
+/// Read a run-list `nextToken` back, or `None` when it is not one this service minted for a
+/// listing of `experiment_id`'s runs — a token of another experiment's runs among them.
+pub fn decode_experiment_run_page_token(experiment_id: &str, token: &str) -> Option<u64> {
+    super::decode_page_token(&experiment_run_page_scope(experiment_id), token)
+}
+
+impl StoredExperiment {
+    /// The runs this experiment holds, NEWEST FIRST.
+    ///
+    /// The order is the one `ListExperimentRuns` documents for its page ("Returns a summary
+    /// for each run, newest first"), taken over the instant each run was created —
+    /// `ExperimentRunSummary$createdAt`, "The time when the run was created", which is the
+    /// only instant a summary places a run by — and then over the creation order the
+    /// experiment hands out ([`StoredExperimentRun::seq`]), so two runs created within one
+    /// second of each other still have the order they were created in.
+    ///
+    /// A run the experiment no longer holds is not reported: its id outlives it
+    /// ([`StoredExperiment::deleted_run_ids`]) but the run does not, so a listing reports
+    /// exactly the runs a read of one would answer.
+    ///
+    /// Linear in the number of runs the experiment holds, which [`super::RUN_QUOTA`] bounds.
+    #[must_use]
+    pub fn runs_newest_first(&self) -> Vec<&StoredExperimentRun> {
+        let mut ordered: Vec<&StoredExperimentRun> = self.runs.values().collect();
+        ordered.sort_by_key(|run| {
+            ::std::cmp::Reverse((
+                run.summary.created_at.secs(),
+                run.summary.created_at.subsec_nanos(),
+                run.seq,
+            ))
+        });
+        ordered
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +676,130 @@ mod tests {
                 latest.as_ref().map(|summary| summary.run_id.as_str()),
                 expected,
                 "case {case:?}: expected {expected:?}, got {latest:?}"
+            );
+        }
+    }
+
+    /// The same run with the instant it was CREATED moved, so the order a listing takes can
+    /// be told apart from the order the runs started in.
+    fn created_at(mut run: StoredExperimentRun, created_at: i64) -> StoredExperimentRun {
+        run.summary.created_at = ::aws_smithy_types::DateTime::from_secs(created_at);
+        run
+    }
+
+    /// A listing reports the experiment's runs NEWEST FIRST, by the instant each run was
+    /// created — the only instant a run summary places a run by — and falls back on the
+    /// creation order for runs created in the same second. The rows differ along how many runs
+    /// there are, the order they were created in, whether two share a second, and whether the
+    /// order they started in differs from the order they were created in.
+    #[test]
+    fn the_runs_are_listed_newest_first() {
+        for (case, runs, expected) in [
+            (
+                "an experiment no run has been reported for",
+                vec![],
+                Vec::<&str>::new(),
+            ),
+            (
+                "one run",
+                vec![run("build-1", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 1, 10)],
+                vec!["build-1"],
+            ),
+            (
+                "runs created one after another",
+                vec![
+                    run("build-1", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 1, 10),
+                    run("build-2", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 2, 20),
+                    run("build-3", RUN_STATUS_RUNNING, RUN_ROLE_TARGET, 3, 30),
+                ],
+                vec!["build-3", "build-2", "build-1"],
+            ),
+            (
+                "a target run beside the live control run created for it",
+                vec![
+                    run("build-1", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 1, 10),
+                    run(
+                        "build-1-control",
+                        RUN_STATUS_COMPLETED,
+                        RUN_ROLE_CONTROL,
+                        2,
+                        10,
+                    ),
+                ],
+                vec!["build-1-control", "build-1"],
+            ),
+            (
+                "two runs created in the same second",
+                vec![
+                    run("build-first", RUN_STATUS_COMPLETED, RUN_ROLE_TARGET, 1, 50),
+                    run("build-second", RUN_STATUS_RUNNING, RUN_ROLE_TARGET, 2, 50),
+                ],
+                vec!["build-second", "build-first"],
+            ),
+            (
+                "a run that started later but was created first",
+                vec![
+                    created_at(
+                        run("build-late-start", RUN_STATUS_RUNNING, RUN_ROLE_TARGET, 1, 90),
+                        10,
+                    ),
+                    created_at(
+                        run(
+                            "build-early-start",
+                            RUN_STATUS_COMPLETED,
+                            RUN_ROLE_TARGET,
+                            2,
+                            20,
+                        ),
+                        99,
+                    ),
+                ],
+                vec!["build-early-start", "build-late-start"],
+            ),
+        ] {
+            let experiment = experiment_holding(runs);
+            let listed: Vec<&str> = experiment
+                .runs_newest_first()
+                .iter()
+                .map(|run| run.summary.run_id.as_str())
+                .collect();
+            assert_eq!(
+                listed, expected,
+                "case {case:?}: expected {expected:?}, got {listed:?}"
+            );
+        }
+    }
+
+    /// A run-list page token round-trips the number of runs already reported, and names a
+    /// resume point only in the listing of the experiment it was minted for: a token of
+    /// another experiment's runs, or text this service never minted, names none.
+    #[test]
+    fn a_run_page_token_resumes_only_the_experiment_it_was_minted_for() {
+        let paged = "exp-0000000000000000000000000A";
+        let another = "exp-0000000000000000000000000B";
+        for returned in [0_u64, 1, 50, 100, u64::MAX] {
+            let token = encode_experiment_run_page_token(paged, returned);
+            assert_eq!(
+                decode_experiment_run_page_token(paged, &token),
+                Some(returned),
+                "case {returned:?}: expected the cursor to round-trip, got {:?}",
+                decode_experiment_run_page_token(paged, &token)
+            );
+            assert_eq!(
+                decode_experiment_run_page_token(another, &token),
+                None,
+                "case {returned:?}: expected a token of another experiment's runs to name no \
+                 resume point, got {:?}",
+                decode_experiment_run_page_token(another, &token)
+            );
+        }
+        for foreign in ["", "not-a-token", &crate::state::encode_experiment_page_token(1)] {
+            assert_eq!(
+                decode_experiment_run_page_token(paged, foreign),
+                None,
+                "case {foreign:?}: expected text this listing did not mint to name no resume \
+                 point, got {:?}",
+                decode_experiment_run_page_token(paged, foreign)
             );
         }
     }

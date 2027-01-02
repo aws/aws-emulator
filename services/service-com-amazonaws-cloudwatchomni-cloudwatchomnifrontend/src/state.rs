@@ -1796,8 +1796,10 @@ mod experiment_run;
 
 pub use experiment_run::{
     baseline_run_not_completed_message, baseline_run_not_found_message,
-    baseline_run_not_target_message, baseline_run_rejection, experiment_run_details, ReportedRun,
-    ReportedCaseWrites, StoredCase, StoredExperimentRun, EXPERIMENT_HAS_ACTIVE_RUNS,
+    baseline_run_not_target_message, baseline_run_rejection,
+    decode_experiment_run_page_token, encode_experiment_run_page_token, experiment_run_details,
+    ReportedRun, ReportedCaseWrites, StoredCase, StoredExperimentRun,
+    DEFAULT_EXPERIMENT_RUN_PAGE_SIZE, EXPERIMENT_HAS_ACTIVE_RUNS,
     EXPERIMENT_RUN_RESOURCE_TYPE, REPORTED_CALL_MEMORY, RUN_ACTIVE, RUN_REFERENCED,
     RUN_ROLE_CONTROL, RUN_ROLE_TARGET, RUN_STATUS_COMPLETED, RUN_STATUS_DID_NOT_FINISH,
     RUN_STATUS_RUNNING, RUN_STATUS_STOPPING,
