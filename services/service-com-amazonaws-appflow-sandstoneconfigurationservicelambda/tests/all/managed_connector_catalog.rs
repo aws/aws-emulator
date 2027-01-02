@@ -158,7 +158,7 @@ async fn every_listed(router: &MultiServiceRouter, max_results: Option<i64>) -> 
         // The listing of a bounded catalog and a bounded store ends: a cursor that kept being
         // issued would loop here forever, so one answer per connector plus the last bounds it.
         assert!(
-            listed.len() <= VENDED_CONNECTORS.len() * 2 + 8,
+            listed.len() <= managed_connector_catalog().len() + 8,
             "case maxResults={max_results:?}: the listing did not end, {} entries so far",
             listed.len()
         );

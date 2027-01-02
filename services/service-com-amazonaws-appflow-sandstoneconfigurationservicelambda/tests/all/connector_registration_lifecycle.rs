@@ -518,17 +518,20 @@ async fn the_listing_pages_over_the_registrations_this_account_holds() {
                 "case {case:?}: expected no more than the page asked for, got {page:?}"
             );
             // Every reported connector is one of the two families: one this account REGISTERED,
-            // or one Amazon Web Services manages. Only the registrations are collected here,
-            // because they are what this account's own calls put in the listing.
+            // or one Amazon Web Services publishes — which includes the connectors the provider
+            // registered ITSELF, reported as registrations of the provider's. Only this
+            // account's own registrations are collected here, because they are what its own
+            // calls put in the listing.
             for detail in &page {
                 let reported = member(detail, "connectorType");
+                let the_providers = member(detail, "registeredBy") == Some(MANAGED_CONNECTOR_OWNER);
                 assert!(
                     reported == Some(CONNECTOR_TYPE_CUSTOM)
                         || member(detail, "connectorOwner") == Some(MANAGED_CONNECTOR_OWNER),
-                    "case {case:?}: expected a registration or a managed connector, got \
+                    "case {case:?}: expected a registration or a published connector, got \
                      {detail:?}"
                 );
-                if reported == Some(CONNECTOR_TYPE_CUSTOM) {
+                if reported == Some(CONNECTOR_TYPE_CUSTOM) && !the_providers {
                     listed.extend(member(detail, "connectorLabel").map(str::to_string));
                 }
             }
@@ -562,7 +565,10 @@ async fn the_listing_pages_over_the_registrations_this_account_holds() {
         .cloned()
         .unwrap_or_default()
         .iter()
-        .filter(|detail| member(detail, "connectorType") == Some(CONNECTOR_TYPE_CUSTOM))
+        .filter(|detail| {
+            member(detail, "connectorType") == Some(CONNECTOR_TYPE_CUSTOM)
+                && member(detail, "registeredBy") != Some(MANAGED_CONNECTOR_OWNER)
+        })
         .filter_map(|detail| member(detail, "connectorLabel").map(str::to_string))
         .collect();
     assert_eq!(

@@ -2,10 +2,11 @@
 
 //! @op ListConnectors
 //! Publishes the connectors a caller can build a flow with: the catalog Amazon Web Services
-//! MANAGES ([`crate::state::managed_connector_catalog`], a property of the service rather than
-//! of the account) followed by the custom connectors this account registered, read from the
-//! store. The answer is paged with `maxResults` and `nextToken`; a request that names no page
-//! size is served the whole listing.
+//! PUBLISHES ([`crate::state::managed_connector_catalog`], a property of the service rather than
+//! of the account — the connectors it ships under a modelled type as well as the ones it ships
+//! as Lambda-provisioned custom connectors of its own) followed by the custom connectors this
+//! account registered, read from the store. The answer is paged with `maxResults` and
+//! `nextToken`; a request that names no page size is served the whole listing.
 //!
 //! Reporting only: nothing here writes to the store.
 //!
