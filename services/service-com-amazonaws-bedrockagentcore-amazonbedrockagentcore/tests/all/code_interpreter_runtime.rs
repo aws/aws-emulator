@@ -16,7 +16,7 @@
 //! * the file tools, a run and a command are three views of ONE filesystem, and that
 //!   filesystem is the session's: nothing of another session's is reachable from it;
 //! * `startCommandExecution` mints a task with a non-terminal status, `getTask`
-//!   converges it to a terminal one, and `stopTask` cancels one that has not converged;
+//!   converges it to a terminal one, and `stopTask` kills one whose command is running;
 //! * a failure of the invoked TOOL — a path that does not address the session workspace,
 //!   a task id that names none — is reported IN BAND on a 200 whose result carries
 //!   `isError` and a text block beginning `Error executing tool ` and the tool's name,
@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 use std::time::{Duration, Instant};
 
+use super::code_interpreter_task_refusals::{hold_task, poll_until};
 use super::code_interpreter_tools::{
     emulator, invoke, is_error, result_event, start_session, structured, text_of, Call,
     SYSTEM_INTERPRETER,
@@ -761,11 +762,12 @@ async fn a_session_filesystem_is_not_visible_to_another_session() {
 
 /// `startCommandExecution` submits a task: the result names it and reports a status
 /// nothing has finished yet, `getTask` converges it to `completed` with the command's own
-/// output and exit status, and `stopTask` cancels one that has not converged — so the
-/// command it carried never runs.
+/// output and exit status, and `stopTask` KILLS one whose command is running — so the
+/// command it carried never reaches its own end and the task is the failed execution that
+/// kill leaves.
 #[tokio::test]
-async fn a_command_task_converges_and_a_stop_cancels_it() {
-    let (router, _engine) = emulator();
+async fn a_command_task_converges_and_a_stop_kills_it() {
+    let (router, engine) = emulator();
     let session = start_session(&router, json!({})).await;
     let written = tool(
         &router,
@@ -833,42 +835,48 @@ async fn a_command_task_converges_and_a_stop_cancels_it() {
          that id does not echo it back, got {converged}"
     );
 
-    // A task STOPPED before it converges: it is cancelled, so nothing its command would
-    // have written is in the workspace, and the task settles in the status the lifecycle
-    // holds for cancelled work — `canceled`, with no exit status at all.
+    // A task STOPPED while its command is RUNNING: the stop kills the command where it
+    // stands, so nothing it would have written is in the workspace and the task settles as
+    // the failed execution a killed process leaves — exit status 137, which is what a shell
+    // reports for a command `SIGKILL` ended.
     let cancelled = tool(
         &router,
-        "submit-a-task-to-cancel",
+        "submit-a-task-to-stop",
         &session,
         "startCommandExecution",
         json!({"command": "sh cancel.sh"}),
     )
     .await;
     let cancel_id = structured_text(&cancelled, "taskId");
+    // Held away from falling due and then polled for, so the stop reaches a task the session
+    // itself reports as running, with nothing of its command performed — whatever this
+    // host's speed.
+    hold_task(&engine, &session, &cancel_id);
+    poll_until(&router, "poll-the-task-to-stop", &session, &cancel_id, "working").await;
     let stopped = tool(
         &router,
         "stop-the-task",
         &session,
         "stopTask",
-        json!({"taskId": cancel_id}),
+        json!({"taskId": cancel_id.clone()}),
     )
     .await;
     assert_eq!(
         (
             structured_text(&stopped, "taskStatus"),
-            structured(&stopped, "exitCode").clone()
+            structured(&stopped, "exitCode").as_i64()
         ),
-        ("canceled".to_string(), Value::Null),
-        "a stop cancels a task that has not finished, so it ends canceled with no exit status, \
-         got {stopped}"
+        ("failed".to_string(), Some(137)),
+        "a stop kills a running command, so the task ends as a failed execution carrying the \
+         killed process's exit status, got {stopped}"
     );
     let read_back = poll_task(&router, "read-the-stopped-task", &session, &cancel_id).await;
     assert_eq!(
         (
             structured_text(&read_back, "taskStatus"),
-            structured(&read_back, "exitCode").clone()
+            structured(&read_back, "exitCode").as_i64()
         ),
-        ("canceled".to_string(), Value::Null),
+        ("failed".to_string(), Some(137)),
         "a stopped task keeps what the stop left it with, got {read_back}"
     );
     let marker = tool(

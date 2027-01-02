@@ -14,11 +14,14 @@
 //! task converges the way every other clock-owed transition here does, materialised by the
 //! first caller to look after the instant it was owed. Its effect on the workspace lands with
 //! it, so a file the task's command wrote is one the session's file tools read from that
-//! instant on. A `stopTask` CANCELS the task ([`CommandTaskRecord::stop`]): the command never
-//! reaches its own end, so the task settles in the status the lifecycle holds for work a caller
-//! ended — `canceled` ([`TASK_STATUS_CANCELED`]) — reporting nothing on either stream, because
-//! the output of a command cut short never arrived, and no exit status at all, because no
-//! command of it ever exited.
+//! instant on. A `stopTask` ENDS the task ([`CommandTaskRecord::stop`]), and WHERE the stop
+//! reaches it is what decides how it settles: a task whose command was already RUNNING is
+//! killed where it stands, so it settles as a FAILED execution carrying the status a killed
+//! process exits with ([`KILLED_TASK_EXIT_CODE`]) and reporting nothing on either stream,
+//! because the output of a run is what a read reports once the task's work is OVER and the
+//! kill came first; while a task whose command had not begun never reached a process exit at
+//! all and settles in the status the lifecycle holds for cancelled work
+//! ([`TASK_STATUS_CANCELED`]), with no exit status either.
 //!
 //! `TaskStatus`'s values are the whole lifecycle (source: smithy_query query="shape"
 //! shape="TaskStatus", values submitted | working | completed | canceled | failed) and
@@ -26,6 +29,8 @@
 //! read into one of them.
 
 use std::time::{Duration, SystemTime};
+
+use ::service_common::posix_shell_session::{EXIT_SIGNAL_BASE, SIGKILL_NUMBER};
 
 /// `TaskStatus` for a task whose command has not been started yet.
 pub const TASK_STATUS_SUBMITTED: &str = "submitted";
@@ -36,15 +41,26 @@ pub const TASK_STATUS_COMPLETED: &str = "completed";
 /// `TaskStatus` for a task whose command ran and ended with a non-zero status.
 pub const TASK_STATUS_FAILED: &str = "failed";
 
-/// `TaskStatus` for a task a `stopTask` ENDED: the value the lifecycle holds for work that was
-/// cancelled rather than for work that ran to an end of its own (source: smithy_query
-/// query="shape" shape="TaskStatus", values submitted | working | completed | canceled |
-/// failed).
+/// `TaskStatus` for a task a `stopTask` reached BEFORE its command began: the value the
+/// lifecycle holds for work that was cancelled rather than for work that ran (source:
+/// smithy_query query="shape" shape="TaskStatus", values submitted | working | completed |
+/// canceled | failed).
 ///
-/// A task reaches it only through a caller's stop: nothing the clock does to a task of its own
-/// cancels it, and a command that reached its own end reports the status that run came to
-/// instead ([`TASK_STATUS_COMPLETED`], [`TASK_STATUS_FAILED`]).
+/// A task reaches it only through a caller's stop, and only while nothing of it had started:
+/// nothing the clock does to a task of its own cancels it, a command that reached its own end
+/// reports the status that run came to ([`TASK_STATUS_COMPLETED`], [`TASK_STATUS_FAILED`]), and
+/// a command the stop KILLED mid-run reports the failed execution that kill left
+/// ([`KILLED_TASK_EXIT_CODE`]).
 pub const TASK_STATUS_CANCELED: &str = "canceled";
+
+/// The status a task's command exits with when a `stopTask` KILLS it mid-run.
+///
+/// A stop ends the shell of the command where it stands, and a process a `SIGKILL` ended
+/// reports the status a shell words for a signalled command — 128 plus the signal's number
+/// (`::service_common::posix_shell_session::EXIT_SIGNAL_BASE` plus
+/// [`SIGKILL_NUMBER`]) — so the task is a failed execution carrying that process exit code
+/// rather than a task nothing exited for.
+pub const KILLED_TASK_EXIT_CODE: i32 = EXIT_SIGNAL_BASE + SIGKILL_NUMBER;
 
 /// How long after it is submitted a task's command falls due.
 ///
@@ -112,8 +128,8 @@ pub struct CommandTaskRecord {
     /// submitted.
     pub due_at: SystemTime,
     /// When a `stopTask` call stopped this task, or `None` while none has. A task this is set
-    /// on was CANCELLED: its status is read off the stop rather than off any run of its own
-    /// ([`Self::stop`]).
+    /// on was ENDED by a caller: nothing performs its command afterwards, and what it reports
+    /// is what the stop left it with ([`Self::stop`]).
     pub stopped_at: Option<SystemTime>,
     /// What performing the command came to, or `None` while it has not been performed.
     pub outcome: Option<CommandTaskOutcome>,
@@ -145,10 +161,12 @@ impl CommandTaskRecord {
     /// This task's `TaskStatus` at `now`, read off its own state and the clock.
     #[must_use]
     pub fn status_as_of(&self, now: SystemTime) -> &'static str {
-        // A task a stop ENDED was cancelled, whatever the clock would otherwise have made of
-        // it: its command never reached an end of its own, so the task settles in the status
-        // the lifecycle holds for work a caller ended rather than in one a run came to.
-        if self.stopped_at.is_some() {
+        // A task a stop reached before anything of its command had begun was cancelled: no
+        // process of it ever existed, so there is no run to read a status off and the task
+        // settles in the status the lifecycle holds for cancelled work. A stop that reached a
+        // RUNNING command recorded the exit that kill produced ([`Self::stop`]), so that task
+        // is read off its outcome like any other.
+        if self.stopped_at.is_some() && self.outcome.is_none() {
             return TASK_STATUS_CANCELED;
         }
         match &self.outcome {
@@ -188,7 +206,9 @@ impl CommandTaskRecord {
     }
 
     /// What this task reports as the time its command took: the shell's own time on it and
-    /// the time the command stated it waited, which is the span a caller observed.
+    /// the time the command stated it waited, which is the span a caller observed. For a task
+    /// a stop KILLED it is the span the command ran before the kill, since a killed command
+    /// never spent the rest of the time its own program asked for ([`Self::stop`]).
     #[must_use]
     pub fn reported_duration(&self) -> Option<Duration> {
         let outcome = self.outcome.as_ref()?;
@@ -199,20 +219,54 @@ impl CommandTaskRecord {
         Some(outcome.elapsed.saturating_add(waited))
     }
 
+    /// When this task's command BEGAN: the instant it was performed once it has been, and
+    /// otherwise the instant the task was picked up, which is when the command of a task the
+    /// lifecycle reports as `working` started.
+    #[must_use]
+    fn run_started_at(&self) -> SystemTime {
+        match &self.outcome {
+            Some(outcome) => outcome.performed_at,
+            None => self
+                .submitted_at
+                .checked_add(COMMAND_TASK_PICKUP)
+                .unwrap_or(self.submitted_at),
+        }
+    }
+
     /// STOP this task at `now`, as `stopTask` does, answering whether there was anything to
     /// stop: a task that has reached a status nothing moves it out of — one whose command has
     /// already run, or one an earlier stop already ended — has not.
     ///
-    /// The stop CANCELS the task, so it settles in [`TASK_STATUS_CANCELED`]: the command never
-    /// reaches its own end, so it wrote nothing on either stream, exited with no status at all
-    /// and spent no time a completed run would be timed by, and every later read of the task
-    /// reports it that way.
+    /// The stop ends the task, and what it leaves follows from whether the command had BEGUN.
+    /// A command that was running is KILLED where it stands, so the task carries the run that
+    /// kill produced: the status a killed process exits with ([`KILLED_TASK_EXIT_CODE`]), hence
+    /// a FAILED task, and the span the command ran for. NEITHER STREAM carries anything — a
+    /// task's output is what a read of it reports once its work is OVER ([`Self::status_as_of`]
+    /// holds a task working until then, and a working task reports no run at all), so the
+    /// output of a run the kill pre-empted never reached a caller and is not reported as
+    /// though it had. A task whose command had not begun reached no process exit at all, so it
+    /// settles in [`TASK_STATUS_CANCELED`] with nothing on either stream, no exit status and no
+    /// execution time. Either way nothing performs the command afterwards, and every later read
+    /// of the task reports what the stop left.
     pub fn stop(&mut self, now: SystemTime) -> bool {
-        if matches!(
-            self.status_as_of(now),
-            TASK_STATUS_COMPLETED | TASK_STATUS_FAILED | TASK_STATUS_CANCELED
-        ) {
-            return false;
+        match self.status_as_of(now) {
+            TASK_STATUS_COMPLETED | TASK_STATUS_FAILED | TASK_STATUS_CANCELED => return false,
+            TASK_STATUS_WORKING => {
+                // The time the killed run is reported by is the span from its start to the
+                // kill, since a killed command never spent the rest of the time its own
+                // program asked for.
+                let performed_at = self.run_started_at().min(now);
+                self.outcome = Some(CommandTaskOutcome {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: KILLED_TASK_EXIT_CODE,
+                    elapsed: Duration::ZERO,
+                    performed_at,
+                    finishes_at: now,
+                });
+            }
+            // Submitted and not picked up: nothing of the command had begun.
+            _ => {}
         }
         self.stopped_at = Some(now);
         true
@@ -240,8 +294,8 @@ pub fn mint_command_task_id(seq: u64) -> String {
 mod tests {
     use super::{
         CommandTaskOutcome, CommandTaskRecord, COMMAND_TASK_PICKUP, COMMAND_TASK_SPAN,
-        TASK_STATUS_CANCELED, TASK_STATUS_COMPLETED, TASK_STATUS_FAILED, TASK_STATUS_SUBMITTED,
-        TASK_STATUS_WORKING,
+        KILLED_TASK_EXIT_CODE, TASK_STATUS_CANCELED, TASK_STATUS_COMPLETED, TASK_STATUS_FAILED,
+        TASK_STATUS_SUBMITTED, TASK_STATUS_WORKING,
     };
     use std::time::{Duration, SystemTime};
 
@@ -264,31 +318,40 @@ mod tests {
         }
     }
 
-    /// RULE: a task a `stopTask` ENDED reports the status the lifecycle holds for cancelled
-    /// work, wherever in its lifecycle the stop reached it.
+    /// RULE: a task a `stopTask` ENDED reports what the KILL left it with — a task whose
+    /// command was already running settles as a failed execution carrying the status a killed
+    /// process exits with, while a task whose command had not begun settles in the status the
+    /// lifecycle holds for cancelled work, with no exit status at all.
     ///
-    /// The rows differ along WHERE the stop lands: before the command falls due, while the
-    /// task is being picked up, while a performed command's own wait keeps it working, and
-    /// past the span the command was due in — every one of them is a task nothing has run to
-    /// an end of its own, so each is cancelled rather than left in a status a run came to.
+    /// The rows differ along WHERE the stop lands: before the task is picked up, at the instant
+    /// it is picked up, past the span its command was due in, and while a performed command's
+    /// own wait keeps it working.
     #[test]
-    fn a_stop_cancels_a_task_wherever_it_reaches_it() {
+    fn a_stop_kills_a_running_command_and_cancels_one_that_never_began() {
         let start = submitted_at();
-        let rows: Vec<(&str, CommandTaskRecord, SystemTime)> = vec![
+        // (case, the task, when the stop lands, the status it settles in, the exit status it
+        // reports)
+        let rows: Vec<(&str, CommandTaskRecord, SystemTime, &str, Option<i32>)> = vec![
             (
-                "before its command falls due",
+                "before the task is picked up",
                 CommandTaskRecord::submitted(1, "echo one".to_string(), start),
                 start,
+                TASK_STATUS_CANCELED,
+                None,
             ),
             (
                 "once it has been picked up",
                 CommandTaskRecord::submitted(2, "echo two".to_string(), start),
                 start + COMMAND_TASK_PICKUP,
+                TASK_STATUS_FAILED,
+                Some(KILLED_TASK_EXIT_CODE),
             ),
             (
                 "past the span its command was due in",
                 CommandTaskRecord::submitted(3, "echo three".to_string(), start),
                 start + COMMAND_TASK_SPAN + Duration::from_secs(600),
+                TASK_STATUS_FAILED,
+                Some(KILLED_TASK_EXIT_CODE),
             ),
             (
                 "while a performed command's own wait keeps it working",
@@ -300,9 +363,11 @@ mod tests {
                     ..CommandTaskRecord::submitted(4, "sleep 300".to_string(), start)
                 },
                 start + Duration::from_secs(1),
+                TASK_STATUS_FAILED,
+                Some(KILLED_TASK_EXIT_CODE),
             ),
         ];
-        for (case, mut task, stopped_at) in rows {
+        for (case, mut task, stopped_at, expected, exit_code) in rows {
             assert!(
                 task.stop(stopped_at),
                 "case {case:?}: a task nothing ran to an end of its own has something to stop, \
@@ -316,20 +381,39 @@ mod tests {
             ] {
                 assert_eq!(
                     task.status_as_of(now),
-                    TASK_STATUS_CANCELED,
-                    "case {case:?} read {when}: expected the cancelled status, got {:?}",
+                    expected,
+                    "case {case:?} read {when}: expected {expected:?}, got {:?}",
                     task.status_as_of(now)
+                );
+            }
+            assert_eq!(
+                task.outcome.as_ref().map(|outcome| outcome.exit_code),
+                exit_code,
+                "case {case:?}: expected the exit status {exit_code:?}, got {:?}",
+                task.outcome.as_ref().map(|outcome| outcome.exit_code)
+            );
+            // A killed command spent the span it ran for and no more of the time its own
+            // program asked for.
+            if exit_code.is_some() {
+                let ran = stopped_at
+                    .duration_since(task.run_started_at())
+                    .unwrap_or(Duration::ZERO);
+                assert_eq!(
+                    task.reported_duration(),
+                    Some(ran),
+                    "case {case:?}: expected the span the command ran before the kill, got {:?}",
+                    task.reported_duration()
                 );
             }
             // A second stop has nothing left to stop, so it answers that nothing was stopped
             // and leaves the status the first one left.
             assert!(
                 !task.stop(stopped_at + Duration::from_secs(1)),
-                "case {case:?}: a cancelled task cannot be cancelled again"
+                "case {case:?}: a task a stop already ended cannot be ended again"
             );
             assert_eq!(
                 task.status_as_of(stopped_at + Duration::from_secs(1)),
-                TASK_STATUS_CANCELED,
+                expected,
                 "case {case:?}: a refused second stop leaves the status the first one left"
             );
         }
