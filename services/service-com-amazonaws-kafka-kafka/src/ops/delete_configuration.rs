@@ -41,6 +41,13 @@
 //! configuration ARN across Regions can never take this endpoint's own configuration.
 //! A region segment that is no Region at all is the parameter refusal (400).
 //!
+//! The caller's own identity-based policies are consulted FIRST, about the
+//! configuration ARN this request carries
+//! ([`crate::state::authorization::authorize_configuration_target`]): AWS authorizes
+//! at the IAM layer before the service evaluates the resource, so a caller an
+//! explicit `Deny` covers is told it is not authorized and the configuration stays
+//! exactly as it was, in the state it already reported.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -174,6 +181,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Decided FIRST, before anything the request names is resolved or written:
+        // AWS authorizes at the IAM layer ahead of the service, so a caller whose own
+        // identity policies do not permit this action on the configuration ARN the
+        // request carries is told it is not authorized — and a refused delete leaves
+        // the configuration exactly as it was, in the state it already reported. See
+        // [`crate::state::authorization`].
+        crate::state::authorization::authorize_configuration_target(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.arn,
+        )?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DeleteConfigurationErrorModeled::InternalServerErrorException(

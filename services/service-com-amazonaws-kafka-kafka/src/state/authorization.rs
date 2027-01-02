@@ -72,6 +72,17 @@
 //! OPERATION ([`authorize_cluster_operation_target`]), whose target is named by ARN
 //! just the same.
 //!
+//! A CONFIGURATION is the other resource this service publishes actions for, and
+//! every call that names one by `Arn` is decided the same way
+//! ([`authorize_configuration_target`]): `kafka:<ApiName>` applies to the
+//! configuration ARN the request carries, so the caller's own documents are asked
+//! about THAT ARN before the configuration is read or changed. The ACCOUNT that ARN
+//! names is not read, for the reason a cluster operation's is not: no resource-based
+//! policy is attached to a configuration, so no account holds or withholds a document
+//! over one, and a value this endpoint resolves no configuration under stays the
+//! configuration family's own answer ([`crate::state::configuration_arn`]) rather
+//! than becoming a refusal here.
+//!
 //! A cluster OPERATION differs in ONE reading, and it is the account's. The record
 //! of work done on a cluster is not a resource a policy is attached to, so no
 //! document over it is one an account can hold or withhold: what such a read turns
@@ -356,6 +367,45 @@ pub fn authorize_cluster_operation_target<Eng: Send + Sync + 'static, E>(
             decided_by_the_targets_account: false,
             naming: UngrantedResource::Resolved,
         },
+    ))
+}
+
+/// The decision every operation that names ONE MSK CONFIGURATION by `Arn` takes,
+/// before it resolves or mutates the configuration that value names.
+///
+/// Same rule as the cluster-scoped gate above, over the other resource this service
+/// publishes actions for: `kafka:<ApiName>` applies to the resource the request
+/// names, so a permission for it is scoped to the configuration ARN — which is the
+/// ARN AS SUBMITTED, since the decision does not depend on whether this endpoint
+/// holds a configuration under it. A caller whose identity-based documents do not
+/// permit the action is therefore told it is not authorized rather than told
+/// whether that configuration exists, whichever of its revisions or properties the
+/// call would otherwise have read or written.
+///
+/// What the value LOOKS like is not part of the decision, and neither is the ACCOUNT
+/// it names ([`TargetReading::decided_by_the_targets_account`] is the same reading a
+/// cluster operation takes): no resource-based policy is attached to a configuration,
+/// so there is no document over one for an account to hold or withhold, and what such
+/// a call turns on is whether this endpoint RESOLVES the ARN. A value this endpoint
+/// resolves no configuration under — of another account, of no account, or no
+/// configuration ARN at all — is therefore left to the operation, which answers it as
+/// the family's own unresolvable reference
+/// ([`crate::state::configuration_arn`]), the one reading the whole configuration
+/// family makes of such a value.
+///
+/// `operation` is the caller's own `Operation::NAME`, so the action can never drift
+/// from the operation taking the decision.
+pub fn authorize_configuration_target<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    configuration_arn: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    refused(calling_identity_refusal(
+        engine,
+        ctx,
+        &control_plane_action(operation),
+        configuration_arn,
     ))
 }
 

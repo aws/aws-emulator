@@ -36,8 +36,15 @@
 //! registry's own record of what it held
 //! ([`crate::state::ComAmazonawsKafkaKafkaState::configuration_arn_superseded`]).
 //!
-//! Authentication and authorization are NOT this handler's business: the emulator
-//! verifies every request signature centrally (see `AGENTS.md`), so the modelled
+//! The caller's own identity-based policies are consulted FIRST, about the
+//! configuration ARN this request carries
+//! ([`crate::state::authorization::authorize_configuration_target`]): AWS
+//! authorizes at the IAM layer before the service evaluates the resource, so a
+//! caller a grant scoped to another configuration does not cover is told it is not
+//! authorized rather than served this one.
+//!
+//! Authentication is NOT this handler's business: the emulator verifies every
+//! request signature centrally (see `AGENTS.md`), so the modelled
 //! `UnauthorizedException`/`ForbiddenException` are raised by that path and never
 //! constructed here.
 //!
@@ -183,6 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // Decided FIRST, before anything the request names is read or resolved: AWS
+        // authorizes at the IAM layer ahead of the service, so a caller whose own
+        // identity policies do not permit this action on the configuration ARN the
+        // request carries is told it is not authorized rather than told whether that
+        // configuration exists. See [`crate::state::authorization`].
+        crate::state::authorization::authorize_configuration_target(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &input.arn,
+        )?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 DescribeConfigurationErrorModeled::InternalServerErrorException(
