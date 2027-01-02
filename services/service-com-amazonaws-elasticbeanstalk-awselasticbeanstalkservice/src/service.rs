@@ -315,26 +315,32 @@ fn validation_error_message(violations: &[smithy_server_runtime::Violation]) -> 
     )
 }
 
-/// The order this service states a refusal's clauses in: by the MEMBER each was found at,
-/// as the front door enumerates them.
+/// The order this service states a refusal's clauses in: by the MEMBER OF THE INPUT each was
+/// found at, as the front door enumerates them.
 ///
 /// Not the walk's own order, which is the input shape's member order: a refusal of a
 /// request whose `EnvironmentName` and `ApplicationName` both break their `@length`
 /// maximum is recorded stating the environment's clause FIRST, where that shape declares
 /// the application's member before it. The order is the one
-/// [`::service_common::validation_message::in_hashed_member_path_order`] states — a front
-/// door that holds what it found per MEMBER in a hash table keyed on the member path, read
-/// by ascending bucket — which is the SAME table this service's refusals list an enumerated
-/// type's value set from ([`as_this_service_states_it`]), so the two readings of one front
-/// door cannot disagree.
+/// [`::service_common::validation_message::in_hashed_member_order`] states — a front door that
+/// holds what it found per MEMBER in a hash table keyed on that member, read by ascending
+/// bucket — which is the SAME table this service's refusals list an enumerated type's value set
+/// from ([`as_this_service_states_it`]), so the two readings of one front door cannot disagree.
 ///
-/// STABLE over the path, so two requirements of ONE member keep the order they were put in
+/// The key is the member of the INPUT, not the path the finding was reported at, so every
+/// finding about ONE member travels with it however deep the offending value sat: a request
+/// whose `OptionSettings` carries several elements with an over-long `ResourceName` is refused
+/// stating one clause per offending element, at that element's own path, in the order the
+/// request carried them — the order the walk reached them in — rather than scattered among the
+/// buckets those paths would each hash to.
+///
+/// STABLE over the member, so two requirements of ONE member keep the order they were put in
 /// — the member's own expression before its bounds ([`constraint_clauses`]) — and only the
 /// members move.
 fn in_stated_clause_order(
     violations: &[smithy_server_runtime::Violation],
 ) -> Vec<&smithy_server_runtime::Violation> {
-    ::service_common::validation_message::in_hashed_member_path_order(violations)
+    ::service_common::validation_message::in_hashed_member_order(violations)
 }
 
 /// `violation` as this service states it: the tree's one restatement of an

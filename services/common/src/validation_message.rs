@@ -1578,6 +1578,54 @@ pub fn in_hashed_member_path_order(violations: &[Violation]) -> Vec<&Violation> 
     ordered
 }
 
+/// The violations of ONE refusal in the order a front door that holds its findings in a HASH
+/// TABLE keyed on the MEMBER OF THE INPUT each finding is about states them: by ascending
+/// bucket, and within one bucket in the order they were added.
+///
+/// The same table as [`in_hashed_member_path_order`], keyed one level up. The two agree on
+/// every refusal whose findings sit at top-level members — there the member IS the whole path
+/// — and differ only where a finding sits DEEPER: a member of a structure, or a member of a
+/// structure held in an ELEMENT of a collection, is held under the input member that holds it
+/// rather than under its own full path. So a request whose list carries several elements at
+/// fault has every one of those findings in one entry, and they are stated in the order the
+/// walk reached them, which for a collection is the order the request carried its elements in.
+/// Which of the two keys a front door uses is decided by its own recordings.
+///
+/// STABLE, and over that member alone, so two findings about ONE member keep the order the
+/// walk collected them in and only the members move. Only the ORDER changes: each clause, its
+/// member path and its requirement stay the framework's.
+///
+/// THE HOME for this order:
+/// `services/service-com-amazonaws-ssoadmin-swbexternalservice`'s `in_member_table_order`
+/// carries the same sort, written before this module had one, and is to be migrated onto this
+/// function rather than copied again.
+#[must_use]
+pub fn in_hashed_member_order(violations: &[Violation]) -> Vec<&Violation> {
+    // The table holds one entry per MEMBER, so its width is decided by how many distinct
+    // members the refusal names rather than by how many findings they earned.
+    let members: BTreeSet<&str> = violations
+        .iter()
+        .map(|violation| reported_input_member(&violation.path))
+        .collect();
+    let buckets = crate::submitted_collections::map_entry_table_buckets(members.len());
+    let mut ordered: Vec<&Violation> = violations.iter().collect();
+    ordered.sort_by_key(|violation| {
+        crate::submitted_collections::map_entry_bucket(
+            reported_input_member(&violation.path),
+            buckets,
+        )
+    });
+    ordered
+}
+
+/// The member of the INPUT a violation reported at `path` is about: the first segment of the
+/// dotted path the framework's walk reports, whatever depth the offending value itself sat at
+/// (`optionSettings.1.member.resourceName` -> `optionSettings`).
+#[must_use]
+pub fn reported_input_member(path: &str) -> &str {
+    path.split('.').next().unwrap_or(path)
+}
+
 /// A service's own statement of the value sets it lists in an order of its own: one row
 /// per enumerated type, holding the values as the MODEL declares them and the values as
 /// the SERVICE states them, in the order it states them.

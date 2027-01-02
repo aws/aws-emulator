@@ -36,15 +36,19 @@ const ENVIRONMENT_NAME_MIN: usize = 4;
 const DESCRIPTION_MAX: usize = 200;
 
 /// The clause the framework states for a value over a `@length` maximum.
-fn over_maximum(value: &str, member: &str, maximum: usize) -> String {
+///
+/// `pub(crate)` so a sibling suite asserting the clauses of one refusal states them through
+/// THIS function rather than keeping a second copy of the wording.
+pub(crate) fn over_maximum(value: &str, member: &str, maximum: usize) -> String {
     format!(
         "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
          less than or equal to {maximum}"
     )
 }
 
-/// The clause the framework states for a value under a `@length` minimum.
-fn under_minimum(value: &str, member: &str, minimum: usize) -> String {
+/// The clause the framework states for a value under a `@length` minimum. `pub(crate)` for
+/// the reason [`over_maximum`] is.
+pub(crate) fn under_minimum(value: &str, member: &str, minimum: usize) -> String {
     format!(
         "Value '{value}' at '{member}' failed to satisfy constraint: Member must have length \
          greater than or equal to {minimum}"

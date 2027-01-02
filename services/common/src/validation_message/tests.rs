@@ -20,8 +20,9 @@ use super::{
     enum_value_not_found,
     envelope_over, float_value_text, handed_enum_table_buckets, hashed_enum_order,
     in_declared_bound_rendering, in_float_value_rendering,
-    in_hashed_enum_order, in_length_bounds_first_order, in_length_ceiling_first_order,
-    in_member_path_order,
+    in_hashed_enum_order, in_hashed_member_order, in_length_bounds_first_order,
+    in_length_ceiling_first_order,
+    in_member_path_order, reported_input_member,
     in_pattern_first_order, in_stated_enum_order,
     in_tabled_enum_order, in_tabled_enum_order_by_value, instance_type_mismatch,
     invalid_parameter_value, map_key_refusal,
@@ -517,6 +518,122 @@ fn the_clauses_come_out_ordered_by_member_path() {
         assert_eq!(
             actual, expected,
             "case {case:?}: expected the order {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: the clauses of a front door that holds its findings per MEMBER OF THE INPUT come
+/// out in that table's order, and every finding about one member travels with it — however
+/// deep the offending value sat — keeping the order the walk collected those findings in.
+///
+/// The rows span what the order generalises over: two members the walk reported in either
+/// order, a finding nested under a member, several elements of ONE list at fault, a member
+/// with two requirements, and the empty refusal.
+#[test]
+fn the_clauses_come_out_in_the_order_of_a_table_keyed_on_the_input_member() {
+    /// The paths one ordering produced, as a reader sees them.
+    fn stated(violations: &[Violation]) -> Vec<&str> {
+        in_hashed_member_order(violations)
+            .into_iter()
+            .map(|violation| violation.path.as_str())
+            .collect()
+    }
+
+    let ceiling = |path: &str| violation(path, ViolationKind::MaxLength(256), "TOO LONG");
+    let floor = |path: &str| violation(path, ViolationKind::MinLength(1), "");
+
+    /// One row: the case, the violations the walk collected, and the order they come out in.
+    type Row = (&'static str, Vec<Violation>, Vec<&'static str>);
+
+    let cases: [Row; 5] = [
+        (
+            "four elements of one list at fault, which keep the order the request carried them",
+            vec![
+                ceiling("optionSettings.1.member.resourceName"),
+                ceiling("optionSettings.2.member.resourceName"),
+                ceiling("optionSettings.3.member.resourceName"),
+                ceiling("optionSettings.4.member.resourceName"),
+            ],
+            vec![
+                "optionSettings.1.member.resourceName",
+                "optionSettings.2.member.resourceName",
+                "optionSettings.3.member.resourceName",
+                "optionSettings.4.member.resourceName",
+            ],
+        ),
+        (
+            "two elements of one list at fault beside a top-level member",
+            vec![
+                ceiling("tagsToAdd.1.member.key"),
+                ceiling("tagsToAdd.2.member.key"),
+                floor("resourceArn"),
+            ],
+            vec![
+                "resourceArn",
+                "tagsToAdd.1.member.key",
+                "tagsToAdd.2.member.key",
+            ],
+        ),
+        (
+            "the same members reported the other way round, which the order does not read",
+            vec![
+                floor("resourceArn"),
+                ceiling("tagsToAdd.1.member.key"),
+                ceiling("tagsToAdd.2.member.key"),
+            ],
+            vec![
+                "resourceArn",
+                "tagsToAdd.1.member.key",
+                "tagsToAdd.2.member.key",
+            ],
+        ),
+        (
+            "two requirements of one member, which keep the walk's order",
+            vec![ceiling("name"), floor("name")],
+            vec!["name", "name"],
+        ),
+        ("no violation at all", Vec::new(), Vec::new()),
+    ];
+
+    for (case, violations, expected) in cases {
+        let actual = stated(&violations);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected the order {expected:?}, got {actual:?}"
+        );
+    }
+}
+
+/// RULE: the member of the input a finding is about is the first segment of the path the
+/// walk reported it at, whatever depth the value itself sat at.
+#[test]
+fn the_member_a_finding_is_about_is_the_paths_first_segment() {
+    // (case, the path the walk reported, the member it is about)
+    let rows: [(&str, &str, &str); 5] = [
+        ("a top-level member", "resourceArn", "resourceArn"),
+        (
+            "a member of a nested structure",
+            "filterCriteria.comparison",
+            "filterCriteria",
+        ),
+        (
+            "an element of a list",
+            "versionLabels.1.member",
+            "versionLabels",
+        ),
+        (
+            "a member of a structure held in a list element",
+            "optionSettings.12.member.resourceName",
+            "optionSettings",
+        ),
+        ("a path with no segment at all", "", ""),
+    ];
+
+    for (case, path, expected) in rows {
+        let actual = reported_input_member(path);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
         );
     }
 }
