@@ -665,8 +665,9 @@ pub const EMPTY_INTEGRATION_HTTP_METHOD: &str =
 /// neither is the integration type.
 pub const INVALID_HTTP_ENDPOINT: &str = "Invalid HTTP endpoint specified for URI";
 
-/// The refusal for a `cacheKeyParameters` entry the method the integration is put on does not
-/// declare as a request parameter.
+/// The refusal for a `cacheKeyParameters` entry that names no request parameter of the hop at
+/// all — neither one the method declares nor one this integration's `requestParameters` map
+/// ([`names_a_cacheable_request_parameter`]).
 ///
 /// "To be valid values for cacheKeyParameters, these parameters must also be specified for
 /// Method requestParameters" (`Integration$cacheKeyParameters`), and API Gateway states the
@@ -887,7 +888,8 @@ fn integration_of(
 /// own identity ([`CALLER_CREDENTIALS_SERVICES`]) and the ones that need a role at all
 /// ([`takes_a_resource_based_grant`]) — the `requestParameters` mappings, each of
 /// which names a parameter of the integration request and maps it from one the `method` has,
-/// and a `cacheKeyParameters` entry that is not also a request parameter of that `method`.
+/// and a `cacheKeyParameters` entry that is a request parameter of neither request of the hop
+/// ([`names_a_cacheable_request_parameter`]).
 ///
 /// Every rule is stated over the RECORD, so the same check serves the operation that
 /// creates an integration and the one that patches it; `method` is the owning method, which
@@ -1124,15 +1126,55 @@ pub fn validate_integration(
         }
     }
 
-    // `cacheKeyParameters`: "To be valid values for cacheKeyParameters, these parameters
-    // must also be specified for Method requestParameters."
+    // `cacheKeyParameters`: "A list of request parameters whose values API Gateway caches. To
+    // be valid values for cacheKeyParameters, these parameters must also be specified for
+    // Method requestParameters" — read over BOTH request parameters a cache key may name
+    // ([`names_a_cacheable_request_parameter`]).
     for parameter in integration.cache_key_parameters.iter().flatten() {
-        if !method.request_parameters.contains_key(parameter) {
+        if !names_a_cacheable_request_parameter(integration, method, parameter) {
             return Err(INVALID_CACHE_KEY_PARAMETER.to_string());
         }
     }
 
     Ok(())
+}
+
+/// Whether `parameter` names a request parameter this integration can KEY ITS CACHE BY.
+///
+/// "A list of request parameters whose values API Gateway caches. To be valid values for
+/// cacheKeyParameters, these parameters must also be specified for Method requestParameters"
+/// (`Integration$cacheKeyParameters`): an entry names a REQUEST PARAMETER, which is a value
+/// one of the two requests in the hop carries, so either spelling of such a parameter names a
+/// value this call has and an entry the cache can tell two calls apart by —
+///
+/// * a parameter of the METHOD request (`method.request.{location}.{name}`), which the method
+///   itself declares (`Method$requestParameters`) and whose value the client sent;
+/// * a parameter of the INTEGRATION request (`integration.request.{location}.{name}`), which
+///   exists exactly where this integration's own `requestParameters` map a value onto it
+///   ("the key is an integration request parameter name") — the spelling API Gateway's caching
+///   documentation writes a cache key in.
+///
+/// A parameter NEITHER side declares names no value at all, on either request: nothing is
+/// carried for it, so it can never tell two calls apart, and that is the entry API Gateway
+/// refuses ([`INVALID_CACHE_KEY_PARAMETER`]). The entry is read as the record spells it, so a
+/// mapping the integration declares under another spelling is another parameter.
+///
+/// Stated over the RECORD like every other rule here, so the create, the patch and a
+/// definition import hold an integration to the same one; what the data plane then READS for
+/// each entry follows the same two sources
+/// ([`crate::service::invoke::response_cache::cache_key`]).
+pub fn names_a_cacheable_request_parameter(
+    integration: &GetIntegrationOutput,
+    method: &MethodEntry,
+    parameter: &str,
+) -> bool {
+    if is_integration_request_parameter(parameter) {
+        return integration
+            .request_parameters
+            .as_ref()
+            .is_some_and(|mappings| mappings.contains_key(parameter));
+    }
+    method.request_parameters.contains_key(parameter)
 }
 
 /// The prefix of an integration request parameter name: "the key is an integration request

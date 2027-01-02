@@ -8,8 +8,40 @@ Issue-Key: apigateway.rest-api-tls13-security-policy-tls12-handshake-rejected|_r
 Issue-Finder-Service: com.amazonaws.apigateway#BackplaneControlService
 Issue-Trace-Services: com.amazonaws.apigateway#BackplaneControlService
 Issue-Commit: c0f12349bbe60972e6f11edc1335933b8a460486
+Issue-Resolution: PARTIAL — cause 1, PutIntegration refusing a mapped `integration.request.*` cache key, is fixed (its replay key reports `fixed`); cause 2, the TLS-1.3-only `securityPolicy` at a REST API's stage address, stays still_failing and is blocked in the read-only core at `vendor/server/src/listeners.rs:192` (see "Resolution" below)
 
 # apigateway: 2 causes — PutIntegration refuses a legal integration.request.* cache key, and the TLS 1.3-only security-policy scenario never completes
+
+## Resolution — one cause fixed, one blocked in the core
+
+* **Cause 1 (a legal `integration.request.{location}.{name}` cache key) — fixed.** A
+  `cacheKeyParameters` entry is now read as the REQUEST PARAMETER it names, on either request of
+  the hop: one the method declares (`method.request.{location}.{name}`) or one of the integration
+  request this integration's own `requestParameters` map a value onto
+  (`integration.request.{location}.{name}`), and only an entry that is a request parameter of
+  neither is refused (`src/ops/put_integration.rs`:
+  `names_a_cacheable_request_parameter`, reached from `validate_integration`, so the create, the
+  `UpdateIntegration` patch and a definition import hold a record to the same rule). The data
+  plane reads each entry from the same two sources, an integration request parameter through the
+  mapping that feeds it (`src/service/invoke/response_cache.rs`:
+  `cache_key_parameter_source`), so an accepted key really keys the stage's cache. Pinned by
+  `tests/all/integration_request_cache_key_parameters.rs`.
+* **Cause 2 (a TLS-1.3-only `securityPolicy` at the stage address) — NOT fixed, blocked in
+  `vendor/`.** The control-plane half is already correct (`securityPolicy` is validated, stored and
+  echoed by `src/ops/create_rest_api.rs`, `src/ops/get_rest_api.rs` and
+  `src/ops/update_rest_api.rs`), and the replay still times out in its TLS-1.2 refusal poll. What
+  cannot be built from a service crate is the TLS termination: a REST API's stage is reached on the
+  emulator's own data port, whose rustls configuration is built in the read-only core by
+  `Listeners::rustls_server_config` (`vendor/server/src/listeners.rs:192`, all that
+  `Listeners::tls_upgrader` at line 244 lends out). It takes no minimum or maximum protocol
+  version and exposes none per connection or per SNI name, so no service ever sees that handshake.
+  The one way a service here binds TLS versions is a listener of its OWN whose `host:port` a MODEL
+  MEMBER publishes for a client to dial (`DomainName$regionalDomainName` does that), and a REST API
+  models no such member. **Required core change:** have the emulator's own data port take a minimum
+  and maximum TLS protocol version a service can register per endpoint host (SNI), so the floor a
+  stored `securityPolicy` states is applied to the handshake and a `ClientHello` offering no
+  admitted version is refused with an alert. Nothing was changed for this cause: no refusal
+  re-worded, no endpoint announced.
 
 > _Note: this issue was identified against the code base at commit `c0f12349bbe60972e6f11edc1335933b8a460486`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

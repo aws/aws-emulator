@@ -271,7 +271,7 @@ pub(super) fn cache_key(
     let mut key = format!("{namespace}|{verb}");
     let path_parameters = matched_path_parameters(matched_path, request_path);
     for parameter in integration.cache_key_parameters.iter().flatten() {
-        let carried = match parameter_source(parameter) {
+        let carried = match cache_key_parameter_source(integration, parameter) {
             Some((ParameterIn::Query, name)) => {
                 ::service_common::query_parameter(query_of(req.uri()), name).map(str::to_string)
             }
@@ -280,9 +280,9 @@ pub(super) fn cache_key(
                 .get(name.to_ascii_lowercase())
                 .map(str::to_string),
             Some((ParameterIn::Path, name)) => path_parameters.get(name).cloned(),
-            // A `cacheKeyParameters` entry is required to be a request parameter of the
-            // method, so an entry in any other form names no value: it contributes its
-            // absence, which is the same for every request and so cannot make two calls
+            // An entry naming no parameter the CLIENT sent a value for — a static mapping, a
+            // stage variable, a context value — names no value of this request: it contributes
+            // its absence, which is the same for every request and so cannot make two calls
             // one entry.
             None => None,
         };
@@ -292,6 +292,34 @@ pub(super) fn cache_key(
         key.push_str(carried.as_deref().unwrap_or_default());
     }
     key
+}
+
+/// Where the value of the `cacheKeyParameters` entry `parameter` travels in THIS request, and
+/// under what name.
+///
+/// A cache key entry names a request parameter of either request of the hop, which is what the
+/// control plane holds the record to
+/// ([`crate::ops::put_integration::names_a_cacheable_request_parameter`]):
+///
+/// * a parameter of the METHOD request carries the value the client sent under that name, which
+///   is read straight off the request ([`parameter_source`]);
+/// * a parameter of the INTEGRATION request carries whatever this integration's own
+///   `requestParameters` map onto it, so the value it contributes is the value of the SOURCE
+///   that mapping names — a method request parameter, read off the request exactly as above.
+///
+/// A mapping whose source is no method request parameter — a static value in single quotes, a
+/// stage variable, a context value — carries the same value for every request of the stage, so
+/// it names nothing that tells two calls apart and the entry contributes its absence, as an
+/// entry naming no parameter at all does.
+fn cache_key_parameter_source<'i>(
+    integration: &'i GetIntegrationOutput,
+    parameter: &'i str,
+) -> Option<(ParameterIn, &'i str)> {
+    if let Some(source) = parameter_source(parameter) {
+        return Some(source);
+    }
+    let mapped = integration.request_parameters.as_ref()?.get(parameter)?;
+    parameter_source(mapped)
 }
 
 /// The value each `{parameter}` segment of the matched resource path takes in the path this
