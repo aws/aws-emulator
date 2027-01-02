@@ -1,0 +1,58 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ivs-realtime.composition-auto-shutdown-without-publisher ivs-realtime.stop-composition-sets-stopped-state-and-endtime ivs-realtime.start-composition-too-many-destinations-rejected ivs-realtime.get-composition-not-found-rejected ivs-realtime.stop-composition-not-found-rejected ivs-realtime.stop-composition-terminal-state-conflict-rejected ivs-realtime.delete-encoder-configuration-in-use-rejected
+Issue-Shape-Id: com.amazonaws.ivsrealtime#AmazonInteractiveVideoServiceRealTime
+Issue-Key: ivs-realtime.composition-auto-shutdown-without-publisher|run#15|AssertionError|assert 45.0 <= elapsed <= 150.0, (
+Issue-Key: ivs-realtime.stop-composition-sets-stopped-state-and-endtime|run#13|AssertionError|assert active["state"] == "ACTIVE", active["state"]
+Issue-Key: ivs-realtime.start-composition-too-many-destinations-rejected|run#12|AssertionError|assert active["state"] == "ACTIVE", active["state"]
+Issue-Key: ivs-realtime.get-composition-not-found-rejected|_poll_until#12|Timeout|raise AssertionError(f"condition not met within {timeout_s}s; last={last!r}")
+Issue-Key: ivs-realtime.stop-composition-not-found-rejected|_poll_until#11|Timeout|time.sleep(interval_s)
+Issue-Key: ivs-realtime.stop-composition-terminal-state-conflict-rejected|_poll_until#10|Timeout|time.sleep(interval_s)
+Issue-Key: ivs-realtime.delete-encoder-configuration-in-use-rejected|_poll_until#17|Timeout|time.sleep(interval_s)
+Issue-Finder-Service: com.amazonaws.ivsrealtime#AmazonInteractiveVideoServiceRealTime
+Issue-Trace-Services: com.amazonaws.ivsrealtime#AmazonInteractiveVideoServiceRealTime
+Issue-Commit: 4b352a7d1cd567cf84d5ba5400b06df4855f6070
+
+# Composition on a stage with no participants is stopped ~3s after StartComposition instead of after the documented 1-minute timeout, so ACTIVE is effectively unobservable and every composition behaviour behind it is unreachable
+
+> _Note: this issue was identified against the code base at commit `4b352a7d1cd567cf84d5ba5400b06df4855f6070`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartComposition
+
+## Description
+Cause 1 of 1: the no-publisher / empty-stage auto-stop of a Composition fires a few seconds after StartComposition instead of at the documented 1-minute timeout, which collapses the composition's ACTIVE phase to a window shorter than any ordinary poll interval. Seven behavioral checks of this service fail on it: one asserts the timeout directly, the other six are blocked because they can never observe an ACTIVE composition.
+
+AWS: Smithy: StartComposition doc — "A Composition is an ephemeral resource that exists after this operation returns successfully. Composition stops and the resource is deleted: When StopComposition is called. After a 1-minute timeout, when all participants are disconnected from the stage. After a 1-minute timeout, if there are no participants in the stage when StartComposition is called." So for a composition started against a stage nobody has joined, the stop is owed ONE MINUTE after the start, not within seconds of it; until that minute is up the composition is reported by GetComposition in CompositionState ACTIVE (value list STARTING | ACTIVE | STOPPING | FAILED | STOPPED) with no endTime, and StopComposition / DeleteEncoderConfiguration / DeleteStorageConfiguration decide against that ACTIVE composition. Recorded behavior in the suite: the stop is observed between 45s and 150s after the start.
+
+Emulator: the composition auto-finalizes almost immediately. check composition-auto-shutdown-without-publisher reads GetComposition until the state is terminal and reports "auto-shutdown observed after 5.0s; expected close to the docs' ~60s no-publisher idle window" — STOPPED with endTime already stamped ~5s after StartComposition. The consequence for every other composition check is that ACTIVE is never seen: start-composition-too-many-destinations-rejected and stop-composition-sets-stopped-state-and-endtime poll GetComposition for state in (ACTIVE, STOPPED, FAILED) and get "AssertionError: STOPPED" on the first matching read, and get-composition-not-found-rejected, stop-composition-not-found-rejected, stop-composition-terminal-state-conflict-rejected and delete-encoder-configuration-in-use-rejected poll for state == ACTIVE and never reach it, so those checks hit the 60.0s harness timeout. The emulator's own spans explain the shape: the empty-stage stop is owed one COMPOSITION_EMPTY_STAGE_STOP_SPAN (3s) after the start, then COMPOSITION_STOP_SPAN (500ms) to STOPPED, while ACTIVE is only entered COMPOSITION_ACTIVATION_SPAN (500ms) in — an ACTIVE window of roughly 0.5s..3s, narrower than the 3s interval a client polls a lifecycle at. The published 60s is spent only on how long the STOPPED record stays readable (COMPOSITION_RETENTION_SPAN), which is not what the doc puts the timeout on.
+
+Why: a client that does what the docs tell it to do — start a composition, poll GetComposition until state is ACTIVE, then act on the live broadcast — never sees ACTIVE and either loops to its own timeout or concludes the composition failed. Every operation whose contract is defined against a live composition becomes unreachable against this emulator: StopComposition's happy path (ACTIVE -> STOPPING -> STOPPED with endTime stamped), its ConflictException on an already-terminal composition, the ResourceNotFoundException path both StopComposition and GetComposition answer for an unknown composition ARN (the checks reach those asserts only after a positive control on a live composition), and the ConflictException DeleteEncoderConfiguration / DeleteStorageConfiguration owe while a composition still references the configuration. Worse, a composition the caller never stopped reports STOPPED with an endTime seconds after it started, so a client reading back a composition it believes is broadcasting is told the broadcast already ended.
+
+Note on scope: because these six checks abort at the ACTIVE wait, their downstream error-semantics assertions were never exercised and are NOT claimed here as divergences — among them ConflictException with message "Resource: <composition arn> is in a transitioning state" for a second StopComposition, ConflictException with message "Resource: <encoder configuration arn> is attached to a composition" for the in-use delete, and ResourceNotFoundException with message "Resource: <arn> not found" for GetComposition/StopComposition on an unknown composition ARN (in each the fixed text is as quoted and the only variable part is the ARN from the request). They must be re-replayed once a composition can stay ACTIVE. The open issue 20261029T135334Z-ivs-realtime-deleteencoderconfiguration-wrong-behavior.md concerns which clocks DeleteEncoderConfiguration materialises before refusing and does NOT cover this: it does not touch when the empty-stage stop falls due.
+
+Fix: the composition lifecycle state of this service — the empty-stage/no-publisher deadline a started composition is given and the span the clock measures it over (the crate's state module, where the composition record's empty-stage stop instant is written by the stage-occupancy observation and by StartComposition for a composition started against an already-empty stage, and where state_at derives STARTING/ACTIVE/STOPPING/STOPPED from those instants). The deadline must put the stop at the published 1-minute mark measured from the instant the stage was left empty (or from the start, for a composition started against an empty stage), so ACTIVE is held for that minute and is observable by an ordinary poll loop; the retention of the reclaimed record is a separate span and must not be what consumes the documented minute.
+
+Traces: ivs-realtime.composition-auto-shutdown-without-publisher (the timeout asserted directly), ivs-realtime.stop-composition-sets-stopped-state-and-endtime and ivs-realtime.start-composition-too-many-destinations-rejected (AssertionError: STOPPED where ACTIVE is required), ivs-realtime.get-composition-not-found-rejected, ivs-realtime.stop-composition-not-found-rejected, ivs-realtime.stop-composition-terminal-state-conflict-rejected and ivs-realtime.delete-encoder-configuration-in-use-rejected (timed out after 60.0s waiting for ACTIVE).
+
+## Evidence
+Expected (AWS, per the StartComposition doc): a composition started against a stage with no participants is reported ACTIVE (no endTime) and keeps composing for one minute; only then is it stopped and its resource deleted. GetComposition polled every 3s therefore observes ACTIVE, and the suite asserts the terminal transition lands 45s-150s after the start.
+
+Actual (emulator):
+- ivs-realtime.composition-auto-shutdown-without-publisher: "AssertionError: auto-shutdown observed after 5.0s; expected close to the docs' ~60s no-publisher idle window" (final state STOPPED with endTime set).
+- ivs-realtime.stop-composition-sets-stopped-state-and-endtime: poll for state in (ACTIVE, STOPPED, FAILED) returns STOPPED -> "AssertionError: STOPPED" at the `assert active["state"] == "ACTIVE"` line; the ACTIVE phase (and its "no endTime while ACTIVE" requirement) is never seen.
+- ivs-realtime.start-composition-too-many-destinations-rejected: same positive control, same "AssertionError: STOPPED"; the ValidationException assertion on 3 destinations (message "StartComposition.destinations is required to have a maximum length of 2, found 3", StartComposition.destinations @length min 1 max 2) is never reached.
+- ivs-realtime.get-composition-not-found-rejected, ivs-realtime.stop-composition-not-found-rejected, ivs-realtime.stop-composition-terminal-state-conflict-rejected, ivs-realtime.delete-encoder-configuration-in-use-rejected: all four poll GetComposition for state == ACTIVE and report "Check timed out after 60.0s" without ever reading ACTIVE.
+
+The emulator's own spans match those observations: COMPOSITION_ACTIVATION_SPAN = 500ms (STARTING -> ACTIVE), COMPOSITION_EMPTY_STAGE_STOP_SPAN = 3s (when the empty-stage stop is owed), COMPOSITION_STOP_SPAN = 500ms (STOPPING -> STOPPED), with the published COMPOSITION_EMPTY_STAGE_TIMEOUT = 60s spent on COMPOSITION_RETENTION_SPAN (how long the STOPPED record stays readable) instead of on the composing phase the doc puts the minute on.
+
+## Steps to Reproduce
+1. CreateStage (no participant ever joins it); note stage.arn.
+2. CreateEncoderConfiguration; note encoderConfiguration.arn. CreateStorageConfiguration over an S3 bucket; note storageConfiguration.arn.
+3. StartComposition with stageArn=<stage arn> and destinations=[{s3:{storageConfigurationArn:<storage arn>, encoderConfigurationArns:[<encoder arn>]}}]; note composition.arn (state STARTING).
+4. Poll GetComposition(arn=<composition arn>) every 3s and record each state with a timestamp.
+   Expected: ACTIVE with no endTime on the reads taken through the first minute, then STOPPING/STOPPED about 60s after the start.
+   Actual: ACTIVE is not observed at all; by the read at ~3-6s the state is already STOPPED with endTime stamped (~5s after the start).
+5. With the same wiring, call StopComposition(arn=<composition arn>) once the first poll reports ACTIVE: unreachable, because step 4 never reports ACTIVE, so the happy path (STOPPING -> STOPPED with endTime) and the ConflictException a second StopComposition owes cannot be exercised.
+6. With the same wiring, call DeleteEncoderConfiguration(arn=<encoder arn>) while the composition is ACTIVE: likewise unreachable.
