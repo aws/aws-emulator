@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutRawEvents
-//! Implemented: appends each accepted entry of a raw batch to the target bus's
+//! Implemented: authorizes the publish against the policies in force on the
+//! caller, then appends each accepted entry of a raw batch to the target bus's
 //! event log — the bytes as sent, the content type naming their form and the
 //! metadata the publisher defined — and delivers it to every subscriber of that
 //! bus the entry is owed to. An entry whose data is not the form its own
@@ -176,6 +177,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+
+        // WHETHER THIS CALLER MAY PUBLISH, taken before anything of this service's
+        // own store is read, exactly as the structured publish takes it
+        // (`crate::state::publication_denial`): publishing is this operation's
+        // action on the bus the request addresses. A raw entry models no `Source`,
+        // no `DetailType` and no JSON payload of the shape the event-content
+        // condition keys read, so every entry of a raw batch carries the same —
+        // empty — condition context, and one decision answers for the batch.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        if let Some(denial) = crate::state::publication_denial(
+            &caller,
+            Self::NAME,
+            &input.event_bus_arn,
+            &[crate::state::publication_condition_context(None, None, None)],
+        ) {
+            return Err(PutRawEventsErrorModeled::AccessDeniedException(denial).into());
+        }
 
         // A bus encrypted under a customer managed key has every event on it sealed
         // under that key, so a producer the authorities over that key withhold it

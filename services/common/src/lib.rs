@@ -724,6 +724,11 @@ pub mod error_type_locator;
 /// so two services handed the same pattern and event cannot disagree about whether it
 /// matches, or about whether the pattern is one at all.
 pub mod event_pattern;
+/// The ONE reading of the CONDITION KEYS a publication onto an event bus carries — the
+/// `events` namespace's event-content keys and the member of the event each one reads —
+/// for every service whose API publishes onto such a bus, so two services handed the same
+/// policy document and the same event cannot disagree about what the publication carries.
+pub mod event_publication_conditions;
 /// The `vnd.amazon.eventstream` framing and routing seam a service with a
 /// `@streaming` output member needs, which the scaffold does not generate.
 pub mod event_stream;

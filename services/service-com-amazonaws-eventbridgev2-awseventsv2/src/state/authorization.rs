@@ -45,6 +45,14 @@
 //! tree keeps theirs there: hoisting them into `service-common` would make every
 //! service that depends on that crate link the IAM and STS service crates.
 //!
+//! A call that carries CONDITION KEYS of its own — a publish, whose keys are
+//! properties of the event being published
+//! ([`super::PUBLICATION_CONDITION_KEYS`]) — is decided through
+//! [`Caller::may_in_context`], which hands those keys to the same evaluation: a
+//! statement's `Condition` is what scopes a grant more narrowly than its action
+//! and resource elements do, so a call the keys exclude is not a call the
+//! policies in force permit.
+//!
 //! The resource-based policies this service publishes (`PutResourcePolicy`) are
 //! not part of this decision: such a document grants principals OUTSIDE this
 //! account, while the requests judged here are signed by a credential of this
@@ -116,7 +124,27 @@ impl Caller {
     /// operation returns as its own, worded as this service words every
     /// permission refusal.
     pub fn may(&self, operation: &str, resource: &str) -> Result<(), AccessDeniedException> {
-        if self.decision(operation, resource) == Decision::Allowed {
+        self.may_in_context(operation, resource, &[], &[])
+    }
+
+    /// The same decision for a call whose CONDITION CONTEXT the request itself
+    /// supplies: `context` is the `(key, value)` pair per condition key this call
+    /// carries a value for, and `published` every key the call models — whether
+    /// or not it carries a value for each — so a clause over one of them is
+    /// decided rather than left undecided.
+    ///
+    /// A statement's `Condition` is what scopes a grant more narrowly than the
+    /// action and the resource do, so a call the keys exclude is a call the
+    /// policies in force do not permit, and is refused exactly as one no
+    /// statement covers at all.
+    pub fn may_in_context(
+        &self,
+        operation: &str,
+        resource: &str,
+        context: &[(String, String)],
+        published: &[&str],
+    ) -> Result<(), AccessDeniedException> {
+        if self.decision(operation, resource, context, published) == Decision::Allowed {
             return Ok(());
         }
         Err(AccessDeniedException {
@@ -124,14 +152,21 @@ impl Caller {
         })
     }
 
-    /// What IAM decides about `operation` on `resource` for this caller:
+    /// What IAM decides about `operation` on `resource` for this caller, in the
+    /// condition context `context`/`published` describes:
     /// [`Decision::Allowed`] only where the policies in force allow it.
     ///
     /// An explicit `Deny` is taken FIRST, so a document that CAN be read refuses
     /// the request whatever else the principal carries — including a grant this
     /// emulator cannot read, which only lifts the DEFAULT deny of a request no
     /// readable statement allows.
-    fn decision(&self, operation: &str, resource: &str) -> Decision {
+    fn decision(
+        &self,
+        operation: &str,
+        resource: &str,
+        context: &[(String, String)],
+        published: &[&str],
+    ) -> Decision {
         // An IAM action of this service is `<arnNamespace>:<OperationName>`, and
         // this service's `arnNamespace` is the same string its ARNs spell
         // (`smithy_query(query="service_info")`), so there is one source for both.
@@ -140,7 +175,9 @@ impl Caller {
         // statement's `Principal` element would be matched against; an
         // identity-based document states no such element, so the decision rests
         // on the action and the resource.
-        let request = iam::Request::new(&action, resource, &self.principals);
+        let request = iam::Request::new(&action, resource, &self.principals)
+            .with_context(context)
+            .with_published_keys(published);
         let identity_said = iam::identity_decision(&self.documents, &request);
         if identity_said == Decision::Denied {
             return Decision::Denied;

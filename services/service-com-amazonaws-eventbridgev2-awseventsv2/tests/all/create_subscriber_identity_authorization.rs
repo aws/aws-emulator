@@ -60,14 +60,14 @@ use crate::sns_subscriber_delivery::{form_encode, xml_text};
 /// The access key id the account's own administrative calls present: neither the
 /// token service nor IAM holds a record of it, so it resolves to the account's own
 /// published credential — the position AWS account root credentials are in.
-const ACCOUNT_KEY: &str = "AKIDTESTONLY";
+pub(crate) const ACCOUNT_KEY: &str = "AKIDTESTONLY";
 
 /// The error shape a caller the policies in force do not permit reads back, and
 /// the whole `Message` of that class — fixed text, naming nothing of the request.
 /// Source: `smithy_query(query="shape",shape="AccessDeniedException")`, and the
 /// wording this service refuses every permission failure with.
-const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
-const ACCESS_DENIED_MESSAGE: &str = "Access denied.";
+pub(crate) const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
+pub(crate) const ACCESS_DENIED_MESSAGE: &str = "Access denied.";
 
 /// The role a subscriber's `InvokeConfiguration` names, and the queue it targets.
 /// Nothing is delivered here: both only have to be well-formed values of the
@@ -93,11 +93,11 @@ const BUS_ID_LEN: usize = 25;
 const POLICY_NAME: &str = "scoped";
 
 /// EventBridge V2, IAM and the token service over ONE shared engine.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
-fn emulator() -> Emulator {
+pub(crate) fn emulator() -> Emulator {
     let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The suite signs nothing: the `Authorization` header carries only the
@@ -117,7 +117,7 @@ fn emulator() -> Emulator {
 }
 
 /// The account every ARN below carries.
-fn account() -> String {
+pub(crate) fn account() -> String {
     ::engine::emulator_account_id().to_string()
 }
 
@@ -125,7 +125,7 @@ impl Emulator {
     /// One `rpcv2Cbor` call against this service presenting `access_key_id`, as
     /// its status and body. The access key id is what selects the principal the
     /// request speaks for.
-    async fn call<O: Operation>(
+    pub(crate) async fn call<O: Operation>(
         &self,
         access_key_id: &str,
         input: &O::Input,
@@ -150,7 +150,7 @@ impl Emulator {
     }
 
     /// The same call, requiring a 200 and decoding the modelled output.
-    async fn ok<O: Operation>(
+    pub(crate) async fn ok<O: Operation>(
         &self,
         case: &str,
         access_key_id: &str,
@@ -232,7 +232,7 @@ impl Emulator {
 
     /// A bus called `name`, created by the account's own credential and polled
     /// until it REPORTS `ACTIVE` — the state `CreateSubscriber` requires of it.
-    async fn active_bus(&self, case: &str, name: &str) -> String {
+    pub(crate) async fn active_bus(&self, case: &str, name: &str) -> String {
         let arn = self
             .ok::<CreateEventBus<InMemoryEngine>>(
                 case,
@@ -272,7 +272,12 @@ impl Emulator {
     /// A role called `name` the account may assume, carrying `policy` as its one
     /// inline policy when a row states one; answers the access key id of a session
     /// of it, which is what a request signs as to speak for that principal.
-    async fn role_session(&self, case: &str, name: &str, policy: Option<&Value>) -> String {
+    pub(crate) async fn role_session(
+        &self,
+        case: &str,
+        name: &str,
+        policy: Option<&Value>,
+    ) -> String {
         let trust = json!({
             "Version": "2012-10-17",
             "Statement": [{
@@ -328,7 +333,7 @@ impl Emulator {
 
     /// An IAM user called `name` carrying `policy` as its one inline policy;
     /// answers the access key id of a LONG-TERM key minted for it.
-    async fn user_key(&self, case: &str, name: &str, policy: Option<&Value>) -> String {
+    pub(crate) async fn user_key(&self, case: &str, name: &str, policy: Option<&Value>) -> String {
         self.query_ok(
             case,
             "iam",

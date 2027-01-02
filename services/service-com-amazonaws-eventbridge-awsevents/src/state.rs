@@ -3057,91 +3057,22 @@ pub(crate) const SQS_QUEUE_UNDISCLOSED_MESSAGE: &str =
 /// `PutPermission` installs a grant for.
 pub const PUT_EVENTS_ACTION: &str = "events:PutEvents";
 
-/// `events:source`: the condition key carrying the `Source` of the event being
-/// published.
-pub const SOURCE_CONDITION_KEY: &str = "events:source";
-
-/// `events:detail-type`: the condition key carrying the `DetailType` of the
-/// event being published.
-pub const DETAIL_TYPE_CONDITION_KEY: &str = "events:detail-type";
-
-/// `events:detail.service`.
-pub const DETAIL_SERVICE_CONDITION_KEY: &str = "events:detail.service";
-
-/// `events:detail.eventTypeCode`.
-pub const DETAIL_EVENT_TYPE_CODE_CONDITION_KEY: &str = "events:detail.eventTypeCode";
-
-/// `events:detail.userIdentity.principalId`.
-pub const DETAIL_PRINCIPAL_ID_CONDITION_KEY: &str = "events:detail.userIdentity.principalId";
-
-/// The condition keys read out of the published event's `Detail` document, each
-/// with the member path inside that document whose value it carries.
+/// The condition keys a publication onto an event bus carries, and the value each
+/// reads off the event being published — the `events` namespace's own event-content
+/// vocabulary, which is what a statement about [`PUT_EVENTS_ACTION`] can be scoped
+/// by, read through the ONE reading of it this tree keeps
+/// ([`::service_common::event_publication_conditions`]) so that every service whose
+/// API publishes onto an event bus carries the same keys for the same event.
 ///
-/// The key names the path: `events:detail.service` is `Detail`'s `service`
-/// member and `events:detail.userIdentity.principalId` the `principalId` member
-/// of its `userIdentity` object, so the table says in one place what each key
-/// reads.
-const DETAIL_CONDITION_KEYS: [(&str, &[&str]); 3] = [
-    (DETAIL_SERVICE_CONDITION_KEY, &["service"]),
-    (DETAIL_EVENT_TYPE_CODE_CONDITION_KEY, &["eventTypeCode"]),
-    (
-        DETAIL_PRINCIPAL_ID_CONDITION_KEY,
-        &["userIdentity", "principalId"],
-    ),
-];
-
-/// Every condition key a publication onto an event bus carries a value for — the
-/// EVENT-CONTENT keys AWS publishes for `events:PutEvents`, which is what a
-/// statement about that action can be scoped by.
-///
-/// Each reads one member of the event being published: the entry's `Source`
-/// ([`SOURCE_CONDITION_KEY`]) and `DetailType`
-/// ([`DETAIL_TYPE_CONDITION_KEY`]), and the three members of its `Detail`
-/// document [`DETAIL_CONDITION_KEYS`] names. They are DECLARED on the request
-/// ([`::service_common::iam_authorization::Request::with_published_keys`]), so a
-/// key this list carries and the event provides no value for is a key the
-/// publication really has no value for rather than one this emulator cannot
-/// decide — which is what lets a clause written with IAM's `IfExists` suffix, or
-/// a `Null` clause, be answered for it.
-pub const PUBLICATION_CONDITION_KEYS: [&str; 5] = [
-    SOURCE_CONDITION_KEY,
-    DETAIL_TYPE_CONDITION_KEY,
-    DETAIL_SERVICE_CONDITION_KEY,
-    DETAIL_EVENT_TYPE_CODE_CONDITION_KEY,
-    DETAIL_PRINCIPAL_ID_CONDITION_KEY,
-];
-
-/// The condition context ONE publication carries: a `(key, value)` pair for
-/// every key of [`PUBLICATION_CONDITION_KEYS`] the event provides a value for.
-///
-/// `detail` is the event's `Detail` as a parse tree ([`parse_detail`], or the
-/// `detail` member of an envelope being re-published), because the keys under it
-/// are members of that document rather than text of the request. Only a STRING
-/// member contributes a value: a member of any other JSON type names no text a
-/// string comparison could read.
-#[must_use]
-pub fn publication_condition_context(
-    source: Option<&str>,
-    detail_type: Option<&str>,
-    detail: Option<&::serde_json::Value>,
-) -> Vec<(String, String)> {
-    let mut context: Vec<(String, String)> = [
-        (SOURCE_CONDITION_KEY, source),
-        (DETAIL_TYPE_CONDITION_KEY, detail_type),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| value.map(|value| (key.to_string(), value.to_string())))
-    .collect();
-    for (key, path) in DETAIL_CONDITION_KEYS {
-        let member = path
-            .iter()
-            .fold(detail, |at, step| at.and_then(|value| value.get(step)));
-        if let Some(text) = member.and_then(::serde_json::Value::as_str) {
-            context.push((key.to_string(), text.to_string()));
-        }
-    }
-    context
-}
+/// Re-exported rather than restated because the callers in this crate — the
+/// publication gate ([`authorization::publication_denial`]), the bus's own policy
+/// ([`publication_refusal`]) and the rule-addressing gate
+/// (`rule_authorization`) — name them through this module.
+pub use ::service_common::event_publication_conditions::{
+    publication_condition_context, DETAIL_CONDITION_KEYS, DETAIL_EVENT_TYPE_CODE_CONDITION_KEY,
+    DETAIL_PRINCIPAL_ID_CONDITION_KEY, DETAIL_SERVICE_CONDITION_KEY, DETAIL_TYPE_CONDITION_KEY,
+    PUBLICATION_CONDITION_KEYS, SOURCE_CONDITION_KEY,
+};
 
 /// The condition context of a publication made from an event ENVELOPE rather
 /// than from a request entry — the shape a bus-to-bus forward re-publishes, whose

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutEvents
-//! Implemented: appends each accepted entry to the target bus's event log, and
-//! delivers it to every subscriber of that bus the entry is owed to. An entry
+//! Implemented: authorizes the publish against the policies in force on the
+//! caller — per entry, with that entry's own condition keys, so a batch holding
+//! one entry they exclude is refused as a whole — then appends each accepted
+//! entry to the target bus's event log, and delivers it to every subscriber of
+//! that bus the entry is owed to. An entry
 //! that breaks a constraint its own members document is refused in its own
 //! position instead, and counted in `FailedEntryCount`.
 //!
@@ -166,6 +169,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = ::std::time::SystemTime::now();
+
+        // WHETHER THIS CALLER MAY PUBLISH WHAT IT SENT, taken before anything of
+        // this service's own store is read: publishing is this operation's action
+        // on the bus the request addresses, and the keys a statement about it can
+        // be scoped by are properties of the EVENT
+        // (`crate::state::PUBLICATION_CONDITION_KEYS`), so the decision is taken
+        // per entry and the first entry the policies in force exclude refuses the
+        // whole request. Who the caller is is resolved here, before this service's
+        // store is taken, because it reads the IAM and STS stores.
+        let caller = crate::state::authorization::caller(&*self.engine, ctx);
+        let contexts: Vec<Vec<(String, String)>> = input
+            .entries
+            .iter()
+            .map(|entry| {
+                crate::state::publication_condition_context(
+                    Some(entry.source.as_str()),
+                    Some(entry.detail_type.as_str()),
+                    entry
+                        .detail
+                        .as_deref()
+                        .and_then(|detail| crate::state::json_document(detail.as_bytes()))
+                        .as_ref(),
+                )
+            })
+            .collect();
+        if let Some(denial) = crate::state::publication_denial(
+            &caller,
+            Self::NAME,
+            &input.event_bus_arn,
+            &contexts,
+        ) {
+            return Err(PutEventsErrorModeled::AccessDeniedException(denial).into());
+        }
 
         // A bus encrypted under a customer managed key has every event on it sealed
         // under that key, so a producer the authorities over that key withhold it
