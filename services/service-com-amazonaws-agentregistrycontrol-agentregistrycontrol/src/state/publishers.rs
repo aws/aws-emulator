@@ -541,3 +541,229 @@ pub fn association_not_decidable_message(record_arn: &str, status: &str) -> Stri
         ASSOCIATION_DECIDABLE_STATUSES.join(", ")
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One placement a public identifier is minted under, and the identifier the layout the
+    /// model states gives it.
+    struct IdentifierCase {
+        case: &'static str,
+        /// The publisher's domain as its create spelled it.
+        domain: &'static str,
+        subdomain: Option<&'static str>,
+        categories: &'static [&'static str],
+        record_name: &'static str,
+        record_type: &'static str,
+        expected: &'static str,
+    }
+
+    /// The placements the layout is pinned over. The rows differ along everything the layout
+    /// varies over: whether a subdomain was given, how many categories were (none, one, two,
+    /// and the model's maximum of eight — `smithy_query(query="shape",
+    /// shape="AssociatePublisherRequest")` bounds `categories` at 0..8), which kind the record
+    /// type contributes, the case the placement was spelled in, and a record name carrying the
+    /// separators the layout itself uses.
+    fn identifier_cases() -> Vec<IdentifierCase> {
+        vec![
+            IdentifierCase {
+                case: "no subdomain and no categories",
+                domain: "acme.example",
+                subdomain: None,
+                categories: &[],
+                record_name: "weather",
+                record_type: "MCP",
+                expected: "urn:air:acme.example:weather:mcp",
+            },
+            IdentifierCase {
+                case: "a subdomain and two categories",
+                domain: "acme.example",
+                subdomain: Some("agents"),
+                categories: &["financial", "money"],
+                record_name: "finance-agent",
+                record_type: "AGENT",
+                expected: "urn:air:agents.acme.example:financial/money/finance-agent:agent",
+            },
+            IdentifierCase {
+                case: "one category and a record type that carries no kind",
+                domain: "acme.example",
+                subdomain: None,
+                categories: &["tools"],
+                record_name: "edge-gateway",
+                record_type: "GATEWAY",
+                expected: "urn:air:acme.example:tools/edge-gateway",
+            },
+            IdentifierCase {
+                case: "the model's maximum of eight categories",
+                domain: "acme.example",
+                subdomain: Some("deep"),
+                categories: &["a", "b", "c", "d", "e", "f", "g", "h"],
+                record_name: "crawler",
+                record_type: "WEB_BOT",
+                expected: "urn:air:deep.acme.example:a/b/c/d/e/f/g/h/crawler:webbot",
+            },
+            IdentifierCase {
+                case: "a mixed-case subdomain over a mixed-case domain",
+                domain: "ACME.Example",
+                subdomain: Some("Skills"),
+                categories: &["ops"],
+                record_name: "pdf-skill",
+                record_type: "SKILL",
+                expected: "urn:air:skills.acme.example:ops/pdf-skill:skill",
+            },
+            IdentifierCase {
+                case: "a record name carrying the layout's own separators",
+                domain: "lower.example",
+                subdomain: None,
+                categories: &[],
+                record_name: "bespoke.thing/v2",
+                record_type: "CUSTOM",
+                expected: "urn:air:lower.example:bespoke.thing/v2:agent",
+            },
+        ]
+    }
+
+    /// The identifier an association assigns carries its placement in the layout the model
+    /// states for the member — `urn:air:<authority>:[<category>/...]<name>[:<kind>]`, with the
+    /// authority in lower case, each category followed by `/`, and the kind introduced by `:`
+    /// (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+    /// member="publicIdentifier")`) — both when the association is made and when the
+    /// identifier is re-minted for the record as it then stands.
+    #[test]
+    fn a_public_identifier_carries_its_placement_in_the_layout_the_model_states() {
+        for row in identifier_cases() {
+            let authority = identifier_authority(row.domain, row.subdomain);
+            let categories: Vec<String> =
+                row.categories.iter().map(|value| value.to_string()).collect();
+            let actual =
+                public_identifier_under(&authority, &categories, row.record_name, row.record_type);
+            assert_eq!(
+                actual, row.expected,
+                "case {:?}: expected {:?}, got {actual:?}",
+                row.case, row.expected
+            );
+
+            // The stored association re-mints through the same builder, so a record renamed or
+            // retyped under it keeps the layout rather than acquiring a second spelling of it.
+            let association = StoredAssociation {
+                record_arn: "arn:aws:agent-registry:us-east-1:000000000000:registry/aaaaaaaaaaaa/record/bbbbbbbbbbbb".to_string(),
+                public_identifier: actual.clone(),
+                publisher: publisher_arn(row.domain, "0123456789abcdef"),
+                status: ASSOCIATION_PENDING_APPROVAL.to_string(),
+                status_reason: None,
+                authority,
+                categories,
+            };
+            let reminted = association.public_identifier_for(row.record_name, row.record_type);
+            assert_eq!(
+                reminted, row.expected,
+                "case {:?}: a re-mint for the same record expected {:?}, got {reminted:?}",
+                row.case, row.expected
+            );
+        }
+    }
+
+    /// Every `RecordType` contributes the kind suffix the model states for it, and a value
+    /// outside the catalogue contributes none rather than a kind invented for it.
+    #[test]
+    fn every_record_type_contributes_the_kind_the_model_states() {
+        // The mapping the member documents: "`mcp` for `MCP`, `agent` for `AGENT` and
+        // `CUSTOM`, `skill` for `SKILL`, and `webbot` for `WEB_BOT`. Gateway records have no
+        // suffix." (`smithy_query(query="doc", shape="AssociatePublisherResponse",
+        // member="publicIdentifier")`).
+        let catalogue: &[(&str, Option<&str>)] = &[
+            ("MCP", Some("mcp")),
+            ("AGENT", Some("agent")),
+            ("CUSTOM", Some("agent")),
+            ("SKILL", Some("skill")),
+            ("WEB_BOT", Some("webbot")),
+            ("GATEWAY", None),
+            // Not a `RecordType` the model declares.
+            ("NOT_A_RECORD_TYPE", None),
+        ];
+        for record_type in crate::ops::types::RECORD_TYPE_VALUES {
+            assert!(
+                catalogue.iter().any(|(value, _)| value == record_type),
+                "case {record_type:?}: every modelled record type is pinned here, and this one \
+                 is not in {catalogue:?}"
+            );
+        }
+        for (record_type, kind) in catalogue {
+            let actual = record_kind(record_type);
+            assert_eq!(
+                actual, *kind,
+                "case {record_type:?}: expected the kind {kind:?}, got {actual:?}"
+            );
+            let identifier =
+                public_identifier_under("acme.example", &["tools".to_string()], "thing", record_type);
+            let expected = match kind {
+                Some(kind) => format!("urn:air:acme.example:tools/thing:{kind}"),
+                None => "urn:air:acme.example:tools/thing".to_string(),
+            };
+            assert_eq!(
+                identifier, expected,
+                "case {record_type:?}: expected {expected:?}, got {identifier:?}"
+            );
+        }
+    }
+
+    /// The layout's segments read back as the placement they were minted from: the authority
+    /// is what sits between `urn:air:` and the next `:`, the categories open the name segment
+    /// and are each followed by `/`, and a `:` after the authority appears only where a kind
+    /// does.
+    #[test]
+    fn an_identifiers_segments_read_back_as_the_placement_it_was_minted_from() {
+        for row in identifier_cases() {
+            // A record name may itself carry `/` (`RegistryRecordName` admits it), so only the
+            // rows whose name does not are read back segment by segment.
+            if row.record_name.contains('/') {
+                continue;
+            }
+            let authority = identifier_authority(row.domain, row.subdomain);
+            let categories: Vec<String> =
+                row.categories.iter().map(|value| value.to_string()).collect();
+            let identifier =
+                public_identifier_under(&authority, &categories, row.record_name, row.record_type);
+            let rest = identifier
+                .strip_prefix("urn:air:")
+                .unwrap_or_else(|| panic!("case {:?}: {identifier:?} opens with the URN's namespace", row.case));
+            let segments: Vec<&str> = rest.split(':').collect();
+            let expected_segments = 2 + usize::from(record_kind(row.record_type).is_some());
+            assert_eq!(
+                segments.len(),
+                expected_segments,
+                "case {:?}: expected {expected_segments} `:`-separated segments after the \
+                 namespace, got {segments:?}",
+                row.case
+            );
+            assert_eq!(
+                segments[0], authority,
+                "case {:?}: expected the authority {authority:?}, got {:?}",
+                row.case, segments[0]
+            );
+            assert_eq!(
+                segments[0],
+                segments[0].to_lowercase(),
+                "case {:?}: expected the authority in lower case, got {:?}",
+                row.case,
+                segments[0]
+            );
+            let mut name_parts: Vec<&str> = segments[1].split('/').collect();
+            let name = name_parts.pop().unwrap_or_default();
+            assert_eq!(
+                (name_parts.as_slice(), name),
+                (row.categories, row.record_name),
+                "case {:?}: expected the categories in order ahead of the name, got {:?}",
+                row.case,
+                segments[1]
+            );
+            assert_eq!(
+                segments.get(2).copied(),
+                record_kind(row.record_type),
+                "case {:?}: expected the record type's kind as the last segment, got {segments:?}",
+                row.case
+            );
+        }
+    }
+}
