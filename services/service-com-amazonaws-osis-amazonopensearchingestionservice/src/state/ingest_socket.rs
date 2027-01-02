@@ -6,10 +6,9 @@
 //!
 //! `Pipeline$IngestEndpointUrls` is "the ingestion endpoints for the pipeline, which you can
 //! send data to": a client takes the entry, appends the path its own Data Prepper `http`
-//! source declares and POSTs its records there. What the entry carries is the pipeline's own
-//! ingestion-endpoint host over the PORT of this socket ([`super::ingest_endpoint`]) — the port
-//! of this emulator's own that answers that pipeline, which a client reaches once it has
-//! resolved that host to the interface the core binds.
+//! source declares and POSTs its records there. What the entry carries is THIS socket's own
+//! `host:port` ([`super::ingest_endpoint`]) — the address of this emulator's own that answers
+//! that pipeline, which the client that was handed the member dials as it stands.
 //!
 //! The socket is opened through the core (`service_common::native_plane::open_tcp` over
 //! `engine.listeners()`, which owns the socket, the bind interface, the port range and the TLS
@@ -18,16 +17,15 @@
 //! source. The HTTP spoken on the connections it accepts is this module's
 //! ([`serve_connection`], HTTP/1.1 over the TLS-terminated connection) — so the hosts this port
 //! answers for are decided HERE ([`serves_this_endpoint`]): the spelling it was published under,
-//! another spelling of the interface it is bound on, and the ingestion-endpoint host the
-//! pipeline PUBLISHES, which is what a client that resolved that host and wrote it as its `Host`
-//! arrives with. The transport-safety refusals a core HTTP listener applies are applied here
-//! too, from the core's own predicates ([`refused_before_dispatch`], and the in-flight, body and
-//! deadline caps beside it).
+//! another spelling of the interface it is bound on, and the ingestion-endpoint host this
+//! service's own form gives the pipeline, kept beside the published address, which is what a
+//! client configured with that name writes as its `Host`. The transport-safety refusals a core
+//! HTTP listener applies are applied here too, from the core's own predicates
+//! ([`refused_before_dispatch`], and the in-flight, body and deadline caps beside it).
 //!
-//! Its own bare `host:port` is served beside the published host
-//! ([`super::addresses_published_socket`]): that spelling is the one the one certificate this
-//! process presents names, so it is how a client that verifies that certificate addresses this
-//! port.
+//! Its own bare `host:port` is the spelling the one certificate this process presents names
+//! ([`super::addresses_published_socket`]), which is why it is what the pipeline publishes: a
+//! client that verifies that certificate addresses this port by it.
 //!
 //! The socket is the ADDRESS, not the data plane: everything a request it accepts is answered
 //! BY — which pipeline it reached, the source paths that pipeline's configuration declares,
@@ -66,8 +64,8 @@
 //! An emulator that can open NO socket at all (an engine that vends no listeners, a host
 //! driving this emulator on a runtime with no IO, a port range or a descriptor table with no
 //! room left — the last two reported as a warning naming the bind that failed) leaves the
-//! pipeline with no socket of its own, and the pipeline's endpoint host is then published over
-//! the port of this emulator's own endpoint, which answers every host it is addressed by
+//! pipeline with no socket of its own, and with no address of this process to hand out: the
+//! pipeline's endpoint host is then the whole of what it publishes
 //! ([`super::ingest_endpoint`]).
 
 use std::future::Future;
@@ -483,11 +481,11 @@ async fn forwarded(
 /// * an INGESTION-ENDPOINT host of this service in a zone that resolves to that same interface
 ///   (`super::ingest_address_shaped` over
 ///   `service_common::data_plane_addressing::names_the_loopback_interface`, which admits every
-///   name RFC 6761 reserves under the loopback zone) — which is the form a pipeline PUBLISHES
-///   ([`super::ingest_endpoint`]), so a client that resolved the published host and wrote it as
-///   its `Host` is served at the very address it was handed. WHICH pipeline that host names is
-///   the plane's own question ([`crate::service::ingest_plane`]), answered from the records
-///   rather than here.
+///   name RFC 6761 reserves under the loopback zone) — the NAME this service's own form gives a
+///   pipeline, kept beside the address it publishes ([`super::ingest_endpoint`]), so a client
+///   configured with that name and able to resolve it is served at this port too. WHICH pipeline
+///   that host names is the plane's own question ([`crate::service::ingest_plane`]), answered from
+///   the records rather than here.
 ///
 /// So a request that reached this port while addressing another address of this emulator — its
 /// front door, another pipeline's endpoint, a name of an operator's own this socket was not

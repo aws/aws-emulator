@@ -6,13 +6,14 @@
 //! The rule, one level above the recorded case (a client reading `IngestEndpointUrls` back and
 //! posting records to it):
 //!
-//! > `Pipeline$IngestEndpointUrls` carries ONE ingestion endpoint, and it is the pipeline's own
-//! > ingestion-endpoint HOST — the pipeline's name and a minted id label, then the Region the
-//! > pipeline lives in, then this service's own label, then the zone the endpoint is served in —
-//! > carrying the PORT this emulator answers that pipeline on, with no scheme and no path. The
-//! > labels are what a client READS (which pipeline, which Region, which service); the zone and
-//! > the port are what make the value an ADDRESS of this process, so a request carrying that
-//! > value resolves back to the very pipeline that published it and to no other.
+//! > `Pipeline$IngestEndpointUrls` carries ONE ingestion endpoint, and it is the ADDRESS this
+//! > emulator serves that pipeline's ingestion endpoint at — the `host:port` of the socket opened
+//! > for the pipeline, with no scheme and no path — because a client READS that value and opens a
+//! > connection to it. The PORT is what tells one pipeline's endpoint from another's. The NAME
+//! > this service's own form gives the pipeline — its name and a minted id label, then the Region
+//! > the pipeline lives in, then this service's own label, then the zone the endpoint is served in
+//! > — is kept BESIDE that address and served at it, so a client carrying either value reaches the
+//! > very pipeline that published it and no other.
 //!
 //! The rows differ along what the rule generalises over: the pipeline's own name (the shortest a
 //! `PipelineName` may be, the longest, and a hyphenated one), the Region the call is signed for,
@@ -63,6 +64,9 @@ impl Answer {
 /// anything of another service.
 struct Osis {
     router: MultiServiceRouter,
+    /// The one engine the service is mounted on, read for the records kept BESIDE the published
+    /// value — the socket opened for a pipeline and the name this service's own form gives it.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Osis {
@@ -73,10 +77,35 @@ impl Osis {
         router.set_request_authentication(false);
         router.register_service(
             service_com_amazonaws_osis_amazonopensearchingestionservice::EmulatedService::new(
-                engine,
+                Arc::clone(&engine),
             ),
         );
-        Self { router }
+        Self { router, engine }
+    }
+
+    /// The `host:port` of the SOCKET this emulator opened for `pipeline`, read off the
+    /// pipeline's own record — the address it publishes.
+    fn socket_authority(&self, pipeline: &str) -> Option<String> {
+        let state = service_com_amazonaws_osis_amazonopensearchingestionservice::state::service_state(
+            &*self.engine,
+        )?;
+        let store = state.lock();
+        store
+            .ingest_sockets
+            .get(pipeline)
+            .map(|socket| socket.authority().to_string())
+    }
+
+    /// The NAME this service's own form keeps beside that address, read off the same record.
+    fn named_host(&self, pipeline: &str) -> Option<String> {
+        let state = service_com_amazonaws_osis_amazonopensearchingestionservice::state::service_state(
+            &*self.engine,
+        )?;
+        let store = state.lock();
+        store
+            .pipelines
+            .get(pipeline)
+            .map(|held| held.ingest_endpoint_host.clone())
     }
 
     /// One request, addressed at `host` and signed for `region` — the credential scope is how a
@@ -186,11 +215,13 @@ fn port_of(case: &str, published: &str) -> u16 {
         })
 }
 
-/// RULE: a pipeline publishes its own ingestion-endpoint HOST — `<pipeline-name>-<id>`, the
-/// Region, this service's label, then the zone the endpoint is served in — over the port this
-/// emulator answers it on, and every reporter of that pipeline answers the one value.
+/// RULE: a pipeline publishes the ADDRESS this emulator serves its ingestion endpoint at — the
+/// `host:port` of the socket opened for it, which a client opens a connection to — and the NAME
+/// this service's own form gives the pipeline (`<pipeline-name>-<id>`, the Region, this service's
+/// label, then the zone the endpoint is served in) is kept beside it. Every reporter of that
+/// pipeline answers the one value.
 #[tokio::test]
-async fn a_published_ingestion_endpoint_names_the_pipeline_its_region_and_this_service() {
+async fn a_published_ingestion_endpoint_is_an_address_this_emulator_answers_the_pipeline_at() {
     /// One case: the pipeline's name, the Region the call is signed for, and the endpoint it
     /// reached this emulator at.
     struct Row {
@@ -248,58 +279,75 @@ async fn a_published_ingestion_endpoint_names_the_pipeline_its_region_and_this_s
             !entry.contains("://") && !entry.contains('/'),
             "case {case:?}: expected a bare ingestion-endpoint address, got {entry:?}"
         );
+        // It is the address of the socket this emulator opened for THIS pipeline: the interface
+        // the core bound, carrying the port it assigned.
+        let socket = osis
+            .socket_authority(name)
+            .unwrap_or_else(|| panic!("case {case:?}: the create must open a socket for {name}"));
+        assert_eq!(
+            entry, socket,
+            "case {case:?}: expected the address this emulator answers {name} at, got {entry:?}"
+        );
+        assert!(
+            ::service_common::data_plane_addressing::authority_names_a_bound_socket(&entry),
+            "case {case:?}: expected an address of this machine, got {entry:?}"
+        );
+        // Never an endpoint of AWS's own, which resolves to genuine AWS infrastructure.
+        assert!(
+            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&entry),
+            "case {case:?}: a host AWS serves is never published, got {entry:?}"
+        );
+        // The port it carries is one this emulator really answers on: a client opens a
+        // connection to it on the interface the core binds.
         let port = port_of(case, &entry);
-        let endpoint_host = entry
-            .rsplit_once(':')
-            .map(|(host, _port)| host.to_string())
-            .unwrap_or_default();
-        let labels: Vec<&str> = endpoint_host.split('.').collect();
+        assert!(
+            ::tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok(),
+            "case {case:?}: the published port {port} must accept a connection, got {entry:?}"
+        );
+
+        // And the NAME kept beside it names the pipeline, the Region it lives in and this
+        // service — what a client reads off an ingestion endpoint — over a zone that resolves to
+        // the interface this emulator's listeners are bound on and never one AWS serves.
+        let named = osis
+            .named_host(name)
+            .unwrap_or_else(|| panic!("case {case:?}: the create must name {name}'s endpoint"));
+        let labels: Vec<&str> = named.split('.').collect();
         assert!(
             labels.len() > 3,
             "case {case:?}: expected the pipeline, Region and service labels over a zone, got \
-             {entry:?}"
+             {named:?}"
         );
         // The pipeline's own name leads, followed by the id this service minted for the
         // endpoint, in the alphabet AWS writes that id in.
         let minted = labels[0]
             .strip_prefix(&format!("{name}-"))
             .unwrap_or_else(|| {
-                panic!("case {case:?}: expected the pipeline's name to lead, got {entry:?}")
+                panic!("case {case:?}: expected the pipeline's name to lead, got {named:?}")
             });
         assert!(
             !minted.is_empty()
                 && minted
                     .chars()
                     .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit()),
-            "case {case:?}: expected a minted id label after the pipeline's name, got {entry:?}"
+            "case {case:?}: expected a minted id label after the pipeline's name, got {named:?}"
         );
-        // Then the Region the pipeline lives in — the one the call was signed for — and this
-        // service's own label.
         assert_eq!(
             labels[1], *region,
-            "case {case:?}: expected the pipeline's Region as the second label, got {entry:?}"
+            "case {case:?}: expected the pipeline's Region as the second label, got {named:?}"
         );
         assert_eq!(
             labels[2], SERVICE_LABEL,
-            "case {case:?}: expected this service's own label as the third, got {entry:?}"
-        );
-        // And a zone that resolves to the interface this emulator's listeners are bound on,
-        // never one AWS serves: a name there resolves nowhere near this process.
-        assert!(
-            ::service_common::data_plane_addressing::names_the_loopback_interface(&endpoint_host),
-            "case {case:?}: expected a host that resolves to this emulator, got {entry:?}"
+            "case {case:?}: expected this service's own label as the third, got {named:?}"
         );
         assert!(
-            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&endpoint_host),
-            "case {case:?}: a zone AWS serves is never published, got {entry:?}"
+            ::service_common::data_plane_addressing::names_the_loopback_interface(&named),
+            "case {case:?}: expected a name in the zone this emulator is reached in, got {named:?}"
         );
-        // The port it carries is one this emulator really answers on: a client opens a
-        // connection to it on the interface the core binds.
         assert!(
-            ::tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_ok(),
-            "case {case:?}: the published port {port} must accept a connection, got {entry:?}"
+            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&named),
+            "case {case:?}: a zone AWS serves is never announced, got {named:?}"
         );
         // Every reporter of the pipeline answers the one value the create resolved, so a client
         // that reads the endpoint back twice is handed the same address.
@@ -320,8 +368,9 @@ async fn a_published_ingestion_endpoint_names_the_pipeline_its_region_and_this_s
 }
 
 /// RULE: a request carrying a published ingestion endpoint reaches the very pipeline that
-/// published it — the HOST is what names the pipeline — and an ingestion-endpoint host naming no
-/// pipeline this service holds is answered that nothing is served there.
+/// published it — the PORT is what names the pipeline on the address it publishes, and the
+/// pipeline-named host kept beside that address reaches it too — and an ingestion-endpoint host
+/// naming no pipeline this service holds is answered that nothing is served there.
 #[tokio::test]
 async fn a_published_ingestion_endpoint_resolves_to_the_pipeline_that_published_it() {
     const REGION: &str = "eu-west-2";
@@ -343,8 +392,8 @@ async fn a_published_ingestion_endpoint_resolves_to_the_pipeline_that_published_
     }
     let alpha_endpoint = published("alpha", "CreatePipeline", &alpha);
     let beta_endpoint = published("beta", "CreatePipeline", &beta);
-    // No two pipelines of one emulator are handed one endpoint: the host names the pipeline and
-    // the port is the pipeline's own.
+    // No two pipelines of one emulator are handed one endpoint: each answers on a socket, and a
+    // port, of its own.
     assert_ne!(
         alpha_endpoint, beta_endpoint,
         "case \"two pipelines of one emulator\": expected two endpoints, got \
@@ -397,6 +446,18 @@ async fn a_published_ingestion_endpoint_resolves_to_the_pipeline_that_published_
             path: OTHER_SOURCE_PATH,
             status: 404,
             reason: "The pipeline's configuration declares no http source at this path.",
+        },
+        Posted {
+            case: "the pipeline-named host kept beside the address alpha published",
+            endpoint: format!(
+                "{}:{}",
+                osis.named_host("alpha-ingest")
+                    .expect("the create names alpha's endpoint"),
+                port_of("alpha", &alpha_endpoint)
+            ),
+            path: SOURCE_PATH,
+            status: 400,
+            reason: "The request body must be a JSON array of records.",
         },
         Posted {
             case: "an ingestion-endpoint host naming no pipeline this service holds",

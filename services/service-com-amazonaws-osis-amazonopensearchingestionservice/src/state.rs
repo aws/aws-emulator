@@ -228,21 +228,20 @@ pub struct StoredPipeline {
     pub pending: Option<PendingTransition>,
     pub created_at: SystemTime,
     pub last_updated_at: SystemTime,
-    /// `Pipeline$IngestEndpointUrls`: the ONE ingestion endpoint this pipeline publishes — its
-    /// own endpoint host over the port this emulator answers it on — resolved by the create
-    /// ([`ingest_endpoint()`]) and stored, so every reporter answers the address the client was
-    /// handed.
+    /// `Pipeline$IngestEndpointUrls`: the ONE ingestion endpoint this pipeline publishes — the
+    /// `host:port` of the socket this emulator serves it at, which is the one address a client
+    /// handed the member can dial — resolved by the create ([`ingest_endpoint()`]) and stored, so
+    /// every reporter answers the address the client was handed.
     pub ingest_endpoint_urls: Vec<String>,
-    /// The HOST this service's own form gives this pipeline ([`ingest_endpoint_host`]), which
-    /// the published value is the address of and which the plane resolves a request carrying it
-    /// by — resolved once with the published value, so the two cannot drift apart.
+    /// The HOST this service's own form gives this pipeline ([`ingest_endpoint_host`]), kept
+    /// beside the published address and served at it, which the plane resolves a request carrying
+    /// it by — resolved once with the published value, so the two cannot drift apart.
     pub ingest_endpoint_host: String,
     /// The `host:port` of the SOCKET this emulator opened for the pipeline
-    /// ([`ingest_socket`]), or `None` where it could open none. Its PORT is what the pipeline
-    /// publishes on its endpoint host ([`ingest_endpoint()`]), and the address itself is held
-    /// here because the plane answers what arrives at that spelling by it
-    /// ([`addresses_published_socket`]), which it can do only against the address the socket
-    /// really answers at.
+    /// ([`ingest_socket`]), or `None` where it could open none. It is what the pipeline
+    /// PUBLISHES ([`ingest_endpoint()`]), and it is held here because the plane answers what
+    /// arrives at that spelling by it ([`addresses_published_socket`]), which it can do only
+    /// against the address the socket really answers at.
     pub ingest_socket_authority: Option<String>,
     pub log_publishing_options: Option<LogPublishingOptions>,
     /// The VPC interface endpoints that have access to the pipeline — one, minted by the

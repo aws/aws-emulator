@@ -16,9 +16,9 @@
 //! front door, which is how the credential it carries is verified before any record is accepted.
 //!
 //! All three addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through
-//! the one [`resolve`] — the pipeline-named host this service's own form gives the pipeline,
-//! which is what the member carries, the bare address of the socket this emulator opened for it,
-//! and the path-style address on the emulator's own endpoint
+//! the one [`resolve`] — the bare address of the socket this emulator opened for the pipeline,
+//! which is what the member carries, the pipeline-named host this service's own form keeps beside
+//! it, and the path-style address on the emulator's own endpoint
 //! ([`crate::state::published_endpoint`]) — so they cannot disagree about which pipeline a
 //! request reached or which path within its endpoint it asked for.
 //!
@@ -202,9 +202,9 @@ fn resolve<Eng: Send + Sync + 'static>(
     {
         return None;
     }
-    // The ADDRESS a pipeline is served at: the pipeline-named HOST this service's own form gives
-    // it, which is what it PUBLISHES, and the socket of its own this emulator opened — the
-    // authority is one some pipeline of this store is served at, and the whole path is the
+    // The ADDRESS a pipeline is served at: the socket of its own this emulator opened, which is
+    // what it PUBLISHES, and the pipeline-named HOST this service's own form keeps beside it —
+    // the authority is one some pipeline of this store is served at, and the whole path is the
     // source path within its endpoint.
     let authority = addressed.host?;
     let state = service_state(engine)?;
@@ -220,10 +220,10 @@ fn resolve<Eng: Send + Sync + 'static>(
 }
 
 /// Whether `pipeline`'s ingestion endpoint is served at the address `authority` names: the
-/// pipeline-named HOST this service's own form gives it, which it publishes, whatever port a
-/// request carrying it reached this emulator on ([`addresses_endpoint`]), or the socket this
-/// emulator opened for it, addressed by that address exactly
-/// ([`addresses_published_socket`]).
+/// socket this emulator opened for it, which is what it publishes, addressed by that address
+/// exactly ([`addresses_published_socket`]), or the pipeline-named HOST this service's own form
+/// keeps beside it, whatever port a request carrying it reached this emulator on
+/// ([`addresses_endpoint`]).
 fn served_at(pipeline: &StoredPipeline, authority: &str) -> bool {
     (ingest_address_shaped(authority) && served_at_host(pipeline, authority))
         || pipeline

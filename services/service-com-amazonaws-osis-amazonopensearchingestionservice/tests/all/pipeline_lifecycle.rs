@@ -297,11 +297,10 @@ async fn created_pipelines_read_back_exactly_as_created() {
         // A newly created pipeline is not running yet.
         assert_transient_status(case, &created, "CREATING");
 
-        // One ingestion endpoint per pipeline, and it is this pipeline's own ingestion-endpoint
-        // HOST — naming the pipeline, the Region and this service — carrying the port this
-        // emulator answers it on: no scheme, no path, and never a zone AWS serves. (What a
-        // client that dials it reaches is what `ingest_data_plane` and the state module's own
-        // cases drive.)
+        // One ingestion endpoint per pipeline, and it is an ADDRESS this emulator answers that
+        // pipeline at — the `host:port` of the socket opened for it — with no scheme and no path.
+        // (What a client that dials it reaches, and the pipeline-named host kept beside it, is
+        // what `ingest_data_plane` and the state module's own cases drive.)
         let urls = created
             .member("IngestEndpointUrls")
             .as_array()
@@ -313,31 +312,18 @@ async fn created_pipelines_read_back_exactly_as_created() {
             "case {case:?}: expected exactly one ingestion endpoint, got {urls:?}"
         );
         let url = urls[0].as_str().unwrap_or_default().to_string();
-        let (host, port) = url
-            .rsplit_once(':')
-            .and_then(|(host, port)| port.parse::<u16>().ok().map(|port| (host, port)))
-            .unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: the ingestion endpoint must carry the port it is dialled on, \
-                     got {url:?}"
-                )
-            });
         assert!(
-            !url.contains("://")
-                && !url.contains('/')
-                && port > 0
-                && ::service_common::data_plane_addressing::names_the_loopback_interface(host),
+            !url.contains("://") && !url.contains('/'),
+            "case {case:?}: the ingestion endpoint must be a bare address, got {url:?}"
+        );
+        assert!(
+            ::service_common::data_plane_addressing::authority_names_a_bound_socket(&url),
             "case {case:?}: the ingestion endpoint must be an address this emulator answers on, \
              got {url:?}"
         );
         assert!(
-            host.starts_with(&format!("{name}-")) && host.contains(&format!(".{REGION}.osis.")),
-            "case {case:?}: the ingestion endpoint must name the pipeline, the Region and this \
-             service, got {url:?}"
-        );
-        assert!(
-            !host.ends_with(".amazonaws.com"),
-            "case {case:?}: a name in a zone AWS serves resolves nowhere near this process and is \
+            !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&url),
+            "case {case:?}: a host AWS serves resolves nowhere near this process and is \
              published for no pipeline, got {url:?}"
         );
 

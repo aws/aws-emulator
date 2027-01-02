@@ -6,17 +6,19 @@
 //! The rule, one level above the recorded case that filed the issue (a client reading the
 //! endpoint back and posting to it):
 //!
-//! > The ingestion endpoint this service publishes for a pipeline is that pipeline's own
-//! > ingestion-endpoint HOST — `<pipeline-name>-<id>.<region>.osis.<zone>`, naming the pipeline,
-//! > the Region it lives in and this service — carrying the PORT this emulator answers that
-//! > pipeline's sources on, with no URI scheme and no path, over a zone that resolves to the
-//! > interface this emulator's listeners are bound on and never one AWS serves. A client that
-//! > follows `IngestEndpointUrls` verbatim — "the ingestion endpoints for the pipeline, which you
-//! > can send data to" — composes `https://<entry><the path its own Data Prepper `http` source
-//! > declares>`, writes the entry as its `Host` and dials it, so that composed address is the one
-//! > this emulator answers that source at. The value is resolved once at creation, so
-//! > `CreatePipeline` and `GetPipeline` report the one endpoint — and a POST of records to it is
-//! > written into the sink that configuration names, where a reader of that sink finds it.
+//! > The ingestion endpoint this service publishes for a pipeline is the ADDRESS this emulator
+//! > serves that pipeline's sources at — the `host:port` of the socket opened for it, an address
+//! > of the interface the core bound carrying the port it assigned, with no URI scheme and no
+//! > path. A client that follows `IngestEndpointUrls` verbatim — "the ingestion endpoints for the
+//! > pipeline, which you can send data to" — composes `https://<entry><the path its own Data
+//! > Prepper `http` source declares>`, writes the entry as its `Host` and DIALS it, so the entry
+//! > has to be an address of this machine; the port is what tells one pipeline's ingestion
+//! > endpoint from another's. The NAME this service's own form gives the pipeline
+//! > (`<pipeline-name>-<id>.<region>.osis.<zone>`) is kept beside that address and served at it,
+//! > never published in its place: no resolver of a client outside this process answers a name of
+//! > this emulator's own. The value is resolved once at creation, so `CreatePipeline` and
+//! > `GetPipeline` report the one endpoint — and a POST of records to it is written into the sink
+//! > that configuration names, where a reader of that sink finds it.
 //!
 //! Every case drives the service the way a client does — one HTTP request per call, through
 //! the same `MultiServiceRouter` the emulator boots, with this emulator's own Amazon S3
@@ -170,6 +172,20 @@ impl Aws {
             .ingest_sockets
             .get(pipeline)
             .map(|socket| socket.authority().to_string())
+    }
+
+    /// The NAME this service's own form keeps beside `pipeline`'s published address
+    /// (`<pipeline-name>-<id>.<region>.osis.<zone>`), read off the pipeline's own record — served
+    /// beside that address and published in no modelled member.
+    fn named_host(&self, pipeline: &str) -> Option<String> {
+        let state = service_com_amazonaws_osis_amazonopensearchingestionservice::state::service_state(
+            &*self.engine,
+        )?;
+        let store = state.lock();
+        store
+            .pipelines
+            .get(pipeline)
+            .map(|held| held.ingest_endpoint_host.clone())
     }
 
     /// An Amazon S3 client over that seam, built the one way the tree builds it.
@@ -381,7 +397,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a client that resolves AWS's own hosts, this emulator served on no port: \
-                   there is no port of this process to publish beside the endpoint host",
+                   the address published is still the pipeline's own socket",
             host: "osis.eu-west-2.amazonaws.com",
             source_path: Some("/ingest"),
             path_prefix: None,
@@ -460,9 +476,9 @@ fn published_endpoint(case: &str, reporter: &str, answer: &Answer) -> String {
         .to_string()
 }
 
-/// Assert `published` is the ingestion endpoint this row's client must be given — the
-/// pipeline's own ingestion-endpoint HOST over the PORT this emulator answers that pipeline's
-/// sources on — and answer the authority a client posts records to it at.
+/// Assert `published` is the ingestion endpoint this row's client must be given — the ADDRESS
+/// this emulator serves that pipeline's sources at, which is the `host:port` of the socket
+/// opened for it — and answer the authority a client posts records to it at.
 fn assert_published(
     aws: &Aws,
     case: &str,
@@ -478,41 +494,39 @@ fn assert_published(
         "case {case:?}: {reporter} must publish a bare ingestion-endpoint address, with no \
          scheme and no path, got {published:?}"
     );
-    // The host NAMES this pipeline, the Region it lives in and this service, which is what a
-    // client reads off an ingestion endpoint.
-    let host = published
-        .rsplit_once(':')
-        .and_then(|(host, port)| port.parse::<u16>().ok().map(|_| host))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: {reporter} must publish the port the endpoint is dialled on, got \
-                 {published:?}"
-            )
-        });
-    assert!(
-        host.starts_with(&format!("{pipeline}-"))
-            && host.contains(&format!(".{REGION}.{SIGNING_NAME}.")),
-        "case {case:?}: {reporter} must publish an ingestion-endpoint host naming {pipeline}, \
-         the Region and this service, got {published:?}"
-    );
-    // Never a zone AWS serves: a name there resolves nowhere near this process. The zone it
-    // does name resolves to the interface this emulator's listeners are bound on.
-    assert!(
-        !host.ends_with(".amazonaws.com")
-            && ::service_common::data_plane_addressing::names_the_loopback_interface(host),
-        "case {case:?}: {reporter} must publish a host that resolves to this emulator, got \
-         {published:?}"
-    );
-    // And the PORT is the one the socket this emulator opened for THIS pipeline answers on: the
-    // port of this emulator's own that carries that pipeline's sources.
+    // It is the address of the socket this emulator opened for THIS pipeline: an address of the
+    // interface the core bound, carrying the port it assigned, which is the one address a client
+    // handed the member can dial.
     let socket = aws.socket_authority(pipeline).unwrap_or_else(|| {
         panic!("case {case:?}: the create must open a socket for {pipeline}")
     });
     assert_eq!(
-        published_port(published),
-        published_port(&socket),
-        "case {case:?}: {reporter} must publish the port this emulator answers {pipeline} on \
-         ({socket:?}), got {published:?}"
+        published, socket,
+        "case {case:?}: {reporter} must publish the address this emulator answers {pipeline} at, \
+         got {published:?}"
+    );
+    assert!(
+        ::service_common::data_plane_addressing::authority_names_a_bound_socket(published),
+        "case {case:?}: {reporter} must publish an address of this machine, got {published:?}"
+    );
+    // Never an endpoint of AWS's own: such a host resolves to genuine AWS infrastructure rather
+    // than to this process.
+    assert!(
+        !::service_common::data_plane_addressing::addresses_an_aws_endpoint(published),
+        "case {case:?}: {reporter} must publish no host AWS serves, got {published:?}"
+    );
+    // And the NAME this service's own form keeps beside it names the pipeline, the Region it
+    // lives in and this service — what a client reads off an ingestion endpoint — in a zone AWS
+    // serves no endpoint of its own in.
+    let named = aws
+        .named_host(pipeline)
+        .unwrap_or_else(|| panic!("case {case:?}: the create must name {pipeline}'s endpoint"));
+    assert!(
+        named.starts_with(&format!("{pipeline}-"))
+            && named.contains(&format!(".{REGION}.{SIGNING_NAME}."))
+            && !named.ends_with(".amazonaws.com"),
+        "case {case:?}: the name kept beside the published address must name {pipeline}, the \
+         Region and this service, got {named:?}"
     );
     published.to_string()
 }
@@ -1573,12 +1587,12 @@ async fn exchanged(
     (status, answered.to_string())
 }
 
-/// RULE: the port a pipeline's published ingestion endpoint carries serves that pipeline's
-/// ingest surface on the WIRE — a client resolves the published host, opens a connection to that
-/// port, writes the published value as its `Host` and its own source path at the root of it, and
-/// the records it posts are in the pipeline's sink; a path the pipeline's configuration declares
-/// no source at is answered on that same connection and delivers nothing, whether the client
-/// addressed the published host or the interface the port is bound on.
+/// RULE: the address a pipeline publishes as its ingestion endpoint serves that pipeline's
+/// ingest surface on the WIRE — a client opens a connection to the published `host:port`, writes
+/// that value as its `Host` and its own source path at the root of it, and the records it posts
+/// are in the pipeline's sink; a path the pipeline's configuration declares no source at is
+/// answered on that same connection and delivers nothing, whether the client addressed the
+/// published address or the pipeline-named host kept beside it.
 ///
 /// It is driven on the WIRE: nothing here goes through the emulator's front door, so what it
 /// asserts is what a client outside this process sees.
@@ -1668,8 +1682,8 @@ async fn a_pipelines_own_socket_serves_its_ingest_surface_on_the_wire() {
             created.summary()
         );
         let published = published_endpoint(case, "CreatePipeline", &created);
-        // The endpoint the pipeline PUBLISHED carries the PORT the socket below answers on, so
-        // what is dialled here is the very port a client handed the member connects to, and the
+        // The endpoint the pipeline PUBLISHED is the address of the socket below, so what is
+        // dialled here is the very address a client handed the member connects to, and the
         // published value is what that client writes as its `Host`. The TLS server name is the
         // interface the connection is opened to, which is what this process's one certificate
         // names.
@@ -1678,9 +1692,8 @@ async fn a_pipelines_own_socket_serves_its_ingest_surface_on_the_wire() {
             .socket_authority(&pipeline)
             .unwrap_or_else(|| panic!("case {case:?}: the create must open a socket"));
         assert_eq!(
-            published_port(&address),
-            published_port(&published),
-            "case {case:?}: the dialled socket must be the port {published:?} publishes"
+            address, published,
+            "case {case:?}: the dialled socket must be the address {published:?} publishes"
         );
         let posted = records(index, dial.records);
         let (status, answered) = exchanged(
@@ -1696,22 +1709,29 @@ async fn a_pipelines_own_socket_serves_its_ingest_surface_on_the_wire() {
             "case {case:?}: expected HTTP {} from {published}{}, got HTTP {status} {answered:?}",
             dial.status, dial.posted_path
         );
-        // The same port serves the interface spelling too — the one a client that dialled the
-        // address rather than the name addresses it by — so a request the configuration declares
-        // no source for is answered for THAT, not for the host it carried. It is asserted on the
-        // row that delivers nothing, so the sink below still holds exactly one delivery.
+        // The same port serves the pipeline-NAMED host kept beside the published address too —
+        // the spelling a client configured with that name writes — so a request the configuration
+        // declares no source for is answered for THAT, not for the host it carried. It is
+        // asserted on the row that delivers nothing, so the sink below still holds exactly one
+        // delivery.
         if !dial.delivered {
+            let named = aws
+                .named_host(&pipeline)
+                .unwrap_or_else(|| panic!("case {case:?}: the create must name the endpoint"));
+            let named_authority =
+                format!("{named}:{port}", port = published_port(&published));
             let (again, answered) = exchanged(
                 dialled(&address).await,
                 case,
-                &address,
+                &named_authority,
                 dial.posted_path,
                 &posted,
             )
             .await;
             assert_eq!(
                 again, dial.status,
-                "case {case:?}: expected HTTP {} from {address}{}, got HTTP {again} {answered:?}",
+                "case {case:?}: expected HTTP {} from {named_authority}{}, got HTTP {again} \
+                 {answered:?}",
                 dial.status, dial.posted_path
             );
         }

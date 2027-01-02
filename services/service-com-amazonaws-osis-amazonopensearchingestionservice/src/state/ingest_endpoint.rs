@@ -7,18 +7,24 @@
 //! send data to": not a label a caller reads back, but an ingestion endpoint a client then
 //! POSTS its records to, with the path its own Data Prepper `http` source declares appended.
 //!
-//! RULE: an entry is the pipeline's own ingestion-endpoint HOST,
-//! `<pipeline-name>-<id>.<region>.osis.<zone>` ([`ingest_endpoint_host`]), carrying the PORT of
-//! the address this emulator answers that pipeline's ingestion endpoint on. The LABELS are what a
-//! client reads — the pipeline it belongs to, the Region it lives in and this service — and are
-//! the form the real service publishes; the zone and the port are what make the value an address
-//! of THIS process: the zone is the one this emulator may announce a name of its own in
-//! (`service_common::data_plane_addressing::announced_zone_of_authority`) and never one AWS
-//! serves, and the port is the pipeline's own
-//! ([`crate::state::ingest_socket`], one socket per pipeline). A client reads the pipeline and
-//! the Region off the entry and composes `https://<entry><its own source path>`, so both halves
-//! are the member's: a bare interface address carries none of the identity AWS's endpoint
-//! carries, and a name in a zone nothing resolves carries no address.
+//! RULE: what the member carries is an ADDRESS the client that was handed it can DIAL — for
+//! every pipeline this emulator opens a socket for, the `host:port` of that socket
+//! ([`crate::state::ingest_socket`], one socket per pipeline, in the spelling the core says it is
+//! dialable at). A client takes the entry, appends the path its own Data Prepper `http` source
+//! declares and OPENS A CONNECTION to it, so the entry has to be an address of this machine: the
+//! port travels in it because the core assigns the port of every socket it opens, and the port is
+//! what tells one pipeline's ingestion endpoint from another's.
+//!
+//! The NAME this service's own form gives the pipeline —
+//! `<pipeline-name>-<id>.<region>.osis.<zone>` ([`ingest_endpoint_host`]) — is kept BESIDE that
+//! address ([`IngestEndpoint::host`]) and served at it, never published in its place: a name of
+//! this emulator's own resolves nowhere on the machine a client outside this process runs on, the
+//! names under the zone RFC 6761 reserves for the loopback interface included, which the core's
+//! own reading of its hosts (`emulator_server::is_loopback_host`, the allowlist every HTTP
+//! listener of this emulator holds its own bind to) answers for no label prefixed to that zone.
+//! A pipeline this emulator could open NO socket for has no dialable address to publish, and then
+//! that name alone is what the member carries: a value of the modelled shape for an emulator that
+//! can hand out no address of any kind.
 //!
 //! The value is resolved ONCE, by the create that mints the pipeline, and stored: the member is
 //! an address a client keeps, so every later reporter answers the one address rather than
@@ -27,18 +33,15 @@
 //! Three addressings reach the one surface served there ([`crate::service::ingest_plane`]), and
 //! all three answer out of the same records:
 //!
-//! * HOST-style, the pipeline-named host above, which is what is PUBLISHED: resolved by
-//!   [`addresses_endpoint`] whatever port the request reached this emulator on, since the host is
-//!   what names the pipeline. A name under the loopback zone names the interface the core binds
-//!   (`service_common::data_plane_addressing::names_the_loopback_interface`, RFC 6761 reserving
-//!   every name under `localhost` for it), so the entry resolves to this machine and its port is
-//!   one this emulator answers on;
-//! * the pipeline's own SOCKET, by its bare `host:port`: resolved by
+//! * the pipeline's own SOCKET, by its bare `host:port`, which is what is PUBLISHED: resolved by
 //!   [`addresses_published_socket`] — that address exactly, host for host and port for port,
 //!   since the PORT is what says which pipeline answers there, leaving the whole path to that
-//!   pipeline's own sources. It is SERVED beside the published host because it is the spelling of
-//!   that port the one certificate this process presents names, so a client that dialled the
-//!   published port and addressed it as the interface reaches the same pipeline;
+//!   pipeline's own sources;
+//! * HOST-style, the pipeline-named host kept beside it: resolved by [`addresses_endpoint`]
+//!   whatever port the request reached this emulator on, since the host is what names the
+//!   pipeline. It is SERVED — on the pipeline's own socket and at this emulator's own endpoint —
+//!   so a client that was configured with that name, or that resolved it itself, reaches the
+//!   pipeline it names;
 //! * PATH-style, on the endpoint this emulator answers every host at: the addressing of this
 //!   tree's shared reading (`service_common::data_plane_addressing`, "a client on the machine
 //!   this emulator runs on … reaches the emulator's own endpoint and carries in the PATH what
@@ -55,8 +58,7 @@
 
 use ::service_common::data_plane_addressing::{
     addressed_port, announced_zone_of_authority, dns_label, first_segment, host_only,
-    host_port_authority, reached_emulator_endpoint, served_endpoint_authority,
-    EMULATOR_PATH_NAMESPACE, LOOPBACK_ZONE,
+    reached_emulator_endpoint, served_endpoint_authority, EMULATOR_PATH_NAMESPACE, LOOPBACK_ZONE,
 };
 
 use super::ARN_SERVICE;
@@ -79,11 +81,12 @@ const PUBLISHED_SCHEME: &str = "https";
 #[derive(Debug, Clone)]
 pub struct IngestEndpoint {
     /// `Pipeline$IngestEndpointUrls`: ONE ingestion endpoint a client sends data to — the
-    /// pipeline's own ingestion-endpoint host carrying the port this emulator answers that
-    /// pipeline's sources on (see the module docs).
+    /// `host:port` of the socket this emulator serves that pipeline's sources on, and the name
+    /// below for a pipeline it could open no socket for (see the module docs).
     pub published: Vec<String>,
-    /// The host this service's own form gives the pipeline, which the published value is the
-    /// ADDRESS of and which the plane resolves a request carrying it by ([`addresses_endpoint`]).
+    /// The host this service's own form gives the pipeline, kept beside the published address
+    /// and served at it, which the plane resolves a request carrying it by
+    /// ([`addresses_endpoint`]).
     pub host: String,
 }
 
@@ -92,11 +95,9 @@ pub struct IngestEndpoint {
 ///
 /// `socket` is the address of the socket this emulator opened for the pipeline
 /// ([`crate::state::open_ingest_socket`]), and `None` where it could open none. The published
-/// value is the pipeline's own ingestion-endpoint HOST over the PORT this emulator answers that
-/// endpoint on (see the module docs): that socket's port, else the port this emulator's own
-/// endpoint is served on — the one every host of this process is answered at — and no port at
-/// all for an emulator served on no port, where the host is the whole of what there is to
-/// publish.
+/// value is that socket's own address, which is the one address a client handed the member can
+/// dial, and the pipeline's named host for a pipeline with no socket of its own — an emulator
+/// with no dialable address to hand out at all (see the module docs).
 pub fn ingest_endpoint(
     parts: &::http::request::Parts,
     served_base: &str,
@@ -112,23 +113,14 @@ pub fn ingest_endpoint(
         .as_deref()
         .map_or_else(|| LOOPBACK_ZONE.to_string(), announced_zone_of_authority);
     let host = ingest_endpoint_host(region, pipeline_name, pipeline_arn, &zone);
-    // The address this emulator answers THIS pipeline's ingestion endpoint on: the pipeline's
-    // own port, else this emulator's own endpoint, which answers every host it is addressed by.
-    let served_at = socket.or(authority.as_deref());
-    let published = match served_port(served_at) {
-        Some(port) => host_port_authority(&host, port),
-        None => host.clone(),
-    };
+    // The ADDRESS this emulator answers THIS pipeline's ingestion endpoint at: the socket opened
+    // for it, which is the one address a client outside this process can dial. Without one there
+    // is no such address, and the name is the whole of what the member can carry.
+    let published = socket.map_or_else(|| host.clone(), str::to_string);
     IngestEndpoint {
         published: vec![published],
         host,
     }
-}
-
-/// The PORT an address is reached on, and `None` for an address naming none — which is what an
-/// emulator served on no port at all has.
-fn served_port(authority: Option<&str>) -> Option<u16> {
-    u16::try_from(addressed_port(authority)?).ok()
 }
 
 /// `https://<authority>/_aws/osis/<pipeline name>` — one pipeline's ingest base on an
@@ -171,11 +163,11 @@ pub fn emulator_authority(parts: &::http::request::Parts, served_base: &str) -> 
 /// ingestion endpoint at, with the zone AWS serves its own endpoints in replaced by `zone`,
 /// the zone this emulator may announce a name of its own in.
 ///
-/// It is the host the endpoint is PUBLISHED at ([`ingest_endpoint`], which writes the port the
-/// endpoint is answered on onto it) and the host it is SERVED at ([`addresses_endpoint`]) — so a
-/// request that carries the host and the record that answers it are still one host. The zone is
-/// one that resolves to the interface the core binds, which is what makes the name an address of
-/// this process (see the module docs).
+/// It is the NAME kept beside the address the pipeline publishes ([`ingest_endpoint`]) and the
+/// host the endpoint is SERVED at ([`addresses_endpoint`]) — so a request that carries the host
+/// and the record that answers it are still one host — and it is what the member carries for a
+/// pipeline this emulator could open no socket for, which has no dialable address at all (see the
+/// module docs).
 ///
 /// The fixed text is this service's own name and the separating dots; the variable parts are
 /// the pipeline's name, the id minted for it, the Region the pipeline lives in and that zone.
@@ -312,17 +304,16 @@ mod tests {
             .0
     }
 
-    /// RULE: a pipeline publishes its own ingestion-endpoint HOST —
-    /// `<pipeline-name>-<id>.<region>.osis.<zone>` — carrying the PORT this emulator answers that
-    /// pipeline's ingestion endpoint on: the pipeline's own socket, else this emulator's own
-    /// endpoint, and no port at all for an emulator served on none. So the member names the
-    /// pipeline, the Region and this service, and the plane resolves that very value back to the
-    /// pipeline that published it.
+    /// RULE: a pipeline publishes the ADDRESS its ingestion endpoint is served at — the
+    /// `host:port` of the socket this emulator opened for it, which is the one address a client
+    /// handed the member can dial — and the pipeline's named host only where this emulator could
+    /// open no socket at all. The named host is kept beside the address either way, and the plane
+    /// resolves both back to the pipeline that published them.
     #[test]
-    fn a_pipeline_publishes_its_endpoint_host_over_the_port_it_is_answered_on() {
+    fn a_pipeline_publishes_the_address_its_ingestion_endpoint_is_served_at() {
         /// One case: the pipeline, who called, where this emulator is served, the address of the
-        /// socket opened for that pipeline, the zone the published host sits in and the port it
-        /// carries — `None` for an emulator served on no port, whose host carries none.
+        /// socket opened for that pipeline (`None` where none could be opened) and the zone the
+        /// named host kept beside it sits in.
         struct Row {
             case: &'static str,
             name: &'static str,
@@ -330,7 +321,6 @@ mod tests {
             served_base: &'static str,
             socket: Option<&'static str>,
             zone: &'static str,
-            port: Option<u16>,
         }
         let region = "us-west-2";
         let served = "https://127.0.0.1:39355";
@@ -347,7 +337,6 @@ mod tests {
                 served_base: served,
                 socket: Some("127.0.0.1:41657"),
                 zone: LOOPBACK_ZONE,
-                port: Some(41657),
             },
             Row {
                 case: "another pipeline of the same emulator, with a socket of its own",
@@ -356,7 +345,6 @@ mod tests {
                 served_base: served,
                 socket: Some("127.0.0.1:44403"),
                 zone: LOOPBACK_ZONE,
-                port: Some(44403),
             },
             Row {
                 case: "a socket on the IPv6 loopback",
@@ -365,16 +353,14 @@ mod tests {
                 served_base: served,
                 socket: Some("[::1]:52811"),
                 zone: LOOPBACK_ZONE,
-                port: Some(52811),
             },
             Row {
                 case: "this emulator bound under a name of an operator's own",
                 name: "audit-pipeline",
                 host: "emulator.internal:8443",
                 served_base: "https://emulator.internal:8443",
-                socket: Some("emulator.internal:41657"),
+                socket: Some("127.0.0.1:41657"),
                 zone: "emulator.internal",
-                port: Some(41657),
             },
             Row {
                 case: "a caller that resolves AWS's own hosts, the pipeline's socket open",
@@ -383,26 +369,22 @@ mod tests {
                 served_base: served,
                 socket: Some("127.0.0.1:41657"),
                 zone: LOOPBACK_ZONE,
-                port: Some(41657),
             },
             Row {
-                case: "no socket of its own: the port of the endpoint the create reached",
+                case: "no socket of its own: there is no address of this process to dial",
                 name: "orders-pipeline",
                 host: "127.0.0.1:9297",
                 served_base: served,
                 socket: None,
                 zone: LOOPBACK_ZONE,
-                port: Some(9297),
             },
             Row {
-                case: "no socket, a caller that resolves AWS's own hosts: the port this \
-                       emulator is served on",
+                case: "no socket, a caller that resolves AWS's own hosts",
                 name: "orders-pipeline",
                 host: "osis.us-west-2.amazonaws.com",
                 served_base: served,
                 socket: None,
                 zone: LOOPBACK_ZONE,
-                port: Some(39355),
             },
             Row {
                 case: "no socket and an endpoint naming no port",
@@ -411,7 +393,6 @@ mod tests {
                 served_base: ::smithy_server_runtime::UNSERVED_URL_BASE,
                 socket: None,
                 zone: LOOPBACK_ZONE,
-                port: None,
             },
             Row {
                 case: "no socket and no address of this emulator's own at all",
@@ -420,7 +401,6 @@ mod tests {
                 served_base: ::smithy_server_runtime::UNSERVED_URL_BASE,
                 socket: None,
                 zone: LOOPBACK_ZONE,
-                port: None,
             },
         ];
         // Every pipeline of one emulator gets a socket of its own, so no two are handed one
@@ -434,7 +414,6 @@ mod tests {
             served_base,
             socket,
             zone,
-            port,
         } in rows
         {
             let arn = super::super::pipeline_arn(region, name);
@@ -448,10 +427,9 @@ mod tests {
             );
             let only = &endpoint.published[0];
             let endpoint_host = ingest_endpoint_host(region, name, &arn, zone);
-            let expected = match port {
-                Some(port) => format!("{endpoint_host}:{port}"),
-                None => endpoint_host.clone(),
-            };
+            // The socket's own address where there is one, and the name alone where this
+            // emulator could open none.
+            let expected = socket.map_or_else(|| endpoint_host.clone(), str::to_string);
             assert_eq!(
                 *only, expected,
                 "case {case:?}: expected the published endpoint {expected:?}, got {only:?}"
@@ -462,48 +440,41 @@ mod tests {
                 !only.contains("://") && !only.contains('/'),
                 "case {case:?}: expected a bare ingestion-endpoint address, got {only:?}"
             );
-            // The plane resolves the very value that was published back to this pipeline, by the
-            // host that names it — and the pipeline's own socket is served beside it, by its own
-            // bare address.
-            assert!(
-                addresses_endpoint(&endpoint.host, only),
-                "case {case:?}: the published value must address the endpoint host {:?}, got \
-                 {only:?}",
-                endpoint.host
-            );
-            if let Some(socket) = socket {
-                assert!(
-                    addresses_published_socket(socket, socket),
-                    "case {case:?}: the pipeline's own socket {socket:?} must be served beside \
-                     the published host {only:?}"
-                );
-                assert_eq!(
-                    addressed_port(Some(only)),
-                    addressed_port(Some(*socket)),
-                    "case {case:?}: the published value must carry the port the pipeline's own \
-                     socket answers on, got {only:?}"
-                );
+            // The plane resolves the very value that was published back to this pipeline: by the
+            // socket's own address, port included, where one was opened, and by the host that
+            // names the pipeline where the name is what was published.
+            match socket {
+                Some(socket) => {
+                    assert!(
+                        addresses_published_socket(socket, only),
+                        "case {case:?}: the published value must address the pipeline's own \
+                         socket {socket:?}, got {only:?}"
+                    );
+                    // And the address is one a client can dial: the interface the core bound,
+                    // carrying the port it assigned — never a name no resolver of a client
+                    // outside this process answers.
+                    assert!(
+                        ::service_common::data_plane_addressing::authority_names_a_bound_socket(
+                            only
+                        ),
+                        "case {case:?}: the published value must name a socket of this machine, \
+                         got {only:?}"
+                    );
+                }
+                None => assert!(
+                    addresses_endpoint(&endpoint.host, only),
+                    "case {case:?}: the published value must address the endpoint host {:?}, got \
+                     {only:?}",
+                    endpoint.host
+                ),
             }
-            // It is shaped like an ingestion endpoint of this service, and never sits in a zone
-            // AWS serves: a name there resolves nowhere near this process.
-            assert!(
-                ingest_address_shaped(host_only(only)),
-                "case {case:?}: expected an ingestion-endpoint host, got {only:?}"
-            );
+            // Never an address in a zone AWS serves: a name there is an endpoint of AWS's own and
+            // resolves nowhere near this process.
             assert!(
                 !::service_common::data_plane_addressing::addresses_an_aws_endpoint(host_only(
                     only
                 )),
                 "case {case:?}: a zone AWS serves is never published, got {only:?}"
-            );
-            // And the zone it names is the one this emulator is reached in — the loopback zone,
-            // whose names RFC 6761 reserves for the interface the core binds, or the name an
-            // operator serves this emulator under — so the value is an address of this process
-            // and not only a name.
-            assert!(
-                host_only(only).ends_with(&format!(".{zone}")),
-                "case {case:?}: expected a host in the zone this emulator is reached in \
-                 ({zone:?}), got {only:?}"
             );
             // The host this service's own form gives the pipeline is kept beside the published
             // address, and the plane addresses a request carrying it as this pipeline's.
@@ -520,7 +491,8 @@ mod tests {
                 "case {case:?}: expected this service's own host form beside the address"
             );
             assert!(
-                addresses_endpoint(&endpoint.host, &endpoint.host),
+                ingest_address_shaped(&endpoint.host)
+                    && addresses_endpoint(&endpoint.host, &endpoint.host),
                 "case {case:?}: the named host addresses the endpoint the record holds, got {:?}",
                 endpoint.host
             );
@@ -536,12 +508,13 @@ mod tests {
         );
     }
 
-    /// RULE: the ingestion-endpoint HOST a pipeline is published at is this service's own form —
-    /// `<pipeline-name>-<id>.<region>.osis.<zone>` over the zone this emulator may announce a
-    /// name of its own in, read off the address the create reached it at — and the endpoint is
-    /// served at that host whatever port a request carrying it reached this emulator on.
+    /// RULE: the ingestion-endpoint HOST kept beside a pipeline's published address is this
+    /// service's own form — `<pipeline-name>-<id>.<region>.osis.<zone>` over the zone this
+    /// emulator may announce a name of its own in, read off the address the create reached it at —
+    /// and the endpoint is served at that host whatever port a request carrying it reached this
+    /// emulator on.
     #[test]
-    fn the_endpoint_host_a_pipeline_is_published_at_is_this_services_own_form() {
+    fn the_endpoint_host_kept_beside_the_published_address_is_this_services_own_form() {
         /// One case: who called, where this emulator is served, and the zone the named host
         /// sits in.
         struct Row {
@@ -554,8 +527,9 @@ mod tests {
         let region = "us-west-2";
         let arn = super::super::pipeline_arn(region, name);
         let served = "https://127.0.0.1:39355";
-        // The socket this emulator opened for the pipeline, whose PORT the published host
-        // carries: the host itself is read off the address the create reached this emulator at.
+        // The socket this emulator opened for the pipeline, which is the address the pipeline
+        // PUBLISHES: the named host below is kept beside it, read off the address the create
+        // reached this emulator at.
         let socket = "127.0.0.1:41657";
         // The rows span what the rule generalises over: the form of the address this emulator
         // was reached at (an IPv4 literal with a port and without one, a loopback name, a name
@@ -634,8 +608,8 @@ mod tests {
                 "case {case:?}: a zone AWS serves is never announced, got {endpoint_host:?}"
             );
             // The endpoint is served at that host, whatever port a request carrying it reached
-            // this emulator on — and what the pipeline PUBLISHES is that host over the port its
-            // own socket answers on.
+            // this emulator on — while what the pipeline PUBLISHES is the address of the socket
+            // opened for it, the one address a client handed the member can dial.
             assert!(
                 addresses_endpoint(&endpoint.host, &format!("{endpoint_host}:9297")),
                 "case {case:?}: the named host addresses the endpoint the record holds, got {:?}",
@@ -643,8 +617,8 @@ mod tests {
             );
             assert_eq!(
                 endpoint.published,
-                vec![format!("{endpoint_host}:41657")],
-                "case {case:?}: expected the endpoint host over the pipeline's own port, got {:?}",
+                vec![socket.to_string()],
+                "case {case:?}: expected the address of the pipeline's own socket, got {:?}",
                 endpoint.published
             );
         }
