@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        let mut store = state.lock();
         // The authorization gate, BEFORE the vendor association is looked up.
         crate::state::require_administrator_at(
             &store,
@@ -223,11 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leads to. Without that association there is no tenant to enumerate, so
         // the vendor the request names is a resource this service does not have.
         let onboarded = store
-            .third_party_firewalls
-            .get(&input.third_party_firewall)
-            // Decided from the CLOCK-derived status, so a transition that was
-            // owed at an earlier instant counts here whether or not anybody has
-            // materialised it yet.
+            .settle_third_party_firewall_at(&input.third_party_firewall, now)
+            // Decided from the CLOCK-derived status, which the settle above has
+            // just materialised: the transition was owed at an earlier instant
+            // whether or not anybody called, so this reader answers the same as
+            // every other one and leaves the store saying so.
             .is_some_and(|record| record.is_onboarded_at(now));
         if !onboarded {
             return Err(

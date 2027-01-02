@@ -198,18 +198,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let (firewall_status, marketplace_status) = match store
-            .third_party_firewalls
-            .get_mut(&input.third_party_firewall)
+            .settle_third_party_firewall_at(&input.third_party_firewall, now)
         {
-            Some(record) => {
-                // The clock-due transition, materialised on read because it was
-                // owed at that instant even if nobody had called.
-                record.settle(now);
-                (
-                    record.status.clone(),
-                    record.marketplace_onboarding_status.clone(),
-                )
-            }
+            // The clock-due transition, materialised on read because it was
+            // owed at that instant even if nobody had called — through the one
+            // settling seam every reporting operation over a vendor association
+            // shares, so no two readers of the same record can disagree about
+            // whether it has been materialised.
+            Some(record) => (
+                record.status.clone(),
+                record.marketplace_onboarding_status.clone(),
+            ),
             None => (
                 crate::state::THIRD_PARTY_FIREWALL_NOT_EXIST.to_string(),
                 crate::state::MARKETPLACE_ONBOARDING_NO_SUBSCRIPTION.to_string(),

@@ -12,8 +12,9 @@
 //! exactly the firewall policies the store holds for THAT vendor — their stored
 //! id and name — in id order, bounded by `MaxResults` and resumable from a
 //! `NextToken` it minted for that same vendor; a vendor whose association is not
-//! onboarded has no tenant to enumerate and is refused as not found, and nothing
-//! else is written.
+//! onboarded has no tenant to enumerate and is refused as not found, and the
+//! single write it makes is materialising the association transition the clock
+//! had already made due.
 //!
 //! The firewall-policy inventory is seeded through the store (as the
 //! `GetProtectionStatus` suite seeds its attacks): a
@@ -718,4 +719,248 @@ async fn reading_does_not_change_what_a_later_caller_sees() {
         held_before,
         "a reporting operation must not add to or remove from the tenant inventory"
     );
+}
+
+/// One row of the settling table: the vendor association the store holds when
+/// the listing reads it, and what the store must hold once the listing has
+/// answered.
+struct SettlingRow {
+    /// The row's name, carried into every assertion message.
+    name: &'static str,
+    /// The RAW stored `ThirdPartyFirewallAssociationStatus`.
+    status: &'static str,
+    /// The transition the record owes the clock, and how far its due instant is
+    /// from the instant the row is seeded at: negative milliseconds for one
+    /// already past, positive for one still ahead.
+    settles: Option<(&'static str, i64)>,
+    /// The `MarketplaceSubscriptionOnboardingStatus` the row is seeded with.
+    subscription: &'static str,
+    /// The status the store must hold once the listing has answered.
+    settled_status: &'static str,
+    /// The subscription the store must hold once the listing has answered.
+    settled_subscription: &'static str,
+    /// Whether the record still owes the clock a transition afterwards.
+    still_pending: bool,
+    /// The HTTP status the listing answers for this row.
+    http: u16,
+}
+
+/// The settling table: a designation and a teardown whose due instant the
+/// listing is past (by a minute, and at the seeding instant itself), each
+/// against one whose instant is still ahead, plus the two terminal statuses that
+/// owe the clock nothing at all.
+///
+/// The statuses are the model's own `ThirdPartyFirewallAssociationStatus` enum
+/// (`ops::types::THIRD_PARTY_FIREWALL_ASSOCIATION_STATUS_VALUES`, which
+/// `state`'s constants spell) and the subscriptions its
+/// `MarketplaceSubscriptionOnboardingStatus` enum.
+fn settling_rows() -> Vec<SettlingRow> {
+    vec![
+        SettlingRow {
+            name: "designation due a minute ago",
+            status: state::THIRD_PARTY_FIREWALL_ONBOARDING,
+            settles: Some((state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE, -60_000)),
+            subscription: state::MARKETPLACE_ONBOARDING_NOT_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: false,
+            http: 200,
+        },
+        SettlingRow {
+            name: "designation due at the seeding instant",
+            status: state::THIRD_PARTY_FIREWALL_ONBOARDING,
+            settles: Some((state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE, 0)),
+            subscription: state::MARKETPLACE_ONBOARDING_NOT_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: false,
+            http: 200,
+        },
+        SettlingRow {
+            name: "designation still a minute ahead",
+            status: state::THIRD_PARTY_FIREWALL_ONBOARDING,
+            settles: Some((state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE, 60_000)),
+            subscription: state::MARKETPLACE_ONBOARDING_NOT_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_ONBOARDING,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_NOT_COMPLETE,
+            still_pending: true,
+            http: 400,
+        },
+        SettlingRow {
+            name: "teardown due a minute ago",
+            status: state::THIRD_PARTY_FIREWALL_OFFBOARDING,
+            settles: Some((state::THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE, -60_000)),
+            subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE,
+            // Removing the administrator from the vendor's tenant does not
+            // cancel the Marketplace subscription.
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: false,
+            http: 400,
+        },
+        SettlingRow {
+            name: "teardown still a minute ahead",
+            status: state::THIRD_PARTY_FIREWALL_OFFBOARDING,
+            settles: Some((state::THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE, 60_000)),
+            subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_OFFBOARDING,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: true,
+            http: 400,
+        },
+        SettlingRow {
+            name: "designation complete, nothing owed",
+            status: state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE,
+            settles: None,
+            subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_ONBOARD_COMPLETE,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: false,
+            http: 200,
+        },
+        SettlingRow {
+            name: "teardown complete, nothing owed",
+            status: state::THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE,
+            settles: None,
+            subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            settled_status: state::THIRD_PARTY_FIREWALL_OFFBOARD_COMPLETE,
+            settled_subscription: state::MARKETPLACE_ONBOARDING_COMPLETE,
+            still_pending: false,
+            http: 400,
+        },
+    ]
+}
+
+/// A due instant `offset_millis` from `from`: negative for one already past,
+/// positive for one still ahead.
+fn due_instant(from: SystemTime, offset_millis: i64) -> SystemTime {
+    let offset = Duration::from_millis(offset_millis.unsigned_abs());
+    if offset_millis < 0 {
+        from - offset
+    } else {
+        from + offset
+    }
+}
+
+/// The one write this reporting operation makes: the association transition the
+/// CLOCK had already made due is materialised in the store, so the record holds
+/// the status that was owed at that instant whichever reader asked — while a
+/// transition whose instant is still ahead leaves the record exactly as it was.
+#[tokio::test]
+async fn the_listing_materialises_the_clock_due_association_transition() {
+    for vendor in vendors() {
+        for row in settling_rows() {
+            let case = format!("vendor={vendor} / {}", row.name);
+            let (router, engine) = emulator_with_engine();
+            associate_admin(&router).await;
+
+            let seeded_at = SystemTime::now();
+            let due = row
+                .settles
+                .map(|(_, offset)| due_instant(seeded_at, offset));
+            with_store(&engine, |store| {
+                store.third_party_firewalls.insert(
+                    vendor.to_string(),
+                    state::ThirdPartyFirewallRecord {
+                        status: row.status.to_string(),
+                        settles_to: row.settles.map(|(to, _)| to.to_string()),
+                        settles_at: due,
+                        marketplace_onboarding_status: row.subscription.to_string(),
+                    },
+                );
+                seed_policy(store, vendor, "tenant-policy");
+            });
+
+            // ONLY the listing: nothing else reads or writes the association.
+            let (status, body) = call(
+                &router,
+                OPERATION,
+                &json!({ "ThirdPartyFirewall": vendor, "MaxResults": 100 }),
+            )
+            .await;
+            assert_eq!(
+                status, row.http,
+                "case {case:?}: expected HTTP {}, got {status} with {body}",
+                row.http
+            );
+            if row.http == 200 {
+                let ids: Vec<String> = reported(&case, &body)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                assert_eq!(
+                    ids,
+                    vec!["tenant-policy".to_string()],
+                    "case {case:?}: the reachable tenant must still report its inventory, got \
+                     {body}"
+                );
+            }
+
+            let (stored_status, settles_to, settles_at, subscription) =
+                with_store(&engine, |store| {
+                    let record = store
+                        .third_party_firewalls
+                        .get(*vendor)
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: the store must still hold the association")
+                        });
+                    (
+                        record.status.clone(),
+                        record.settles_to.clone(),
+                        record.settles_at,
+                        record.marketplace_onboarding_status.clone(),
+                    )
+                });
+            assert_eq!(
+                stored_status, row.settled_status,
+                "case {case:?}: expected the store to hold {:?} after the listing, got \
+                 {stored_status:?}",
+                row.settled_status
+            );
+            assert_eq!(
+                subscription, row.settled_subscription,
+                "case {case:?}: expected the subscription {:?} after the listing, got \
+                 {subscription:?}",
+                row.settled_subscription
+            );
+            if row.still_pending {
+                assert_eq!(
+                    (settles_to.as_deref(), settles_at),
+                    (row.settles.map(|(to, _)| to), due),
+                    "case {case:?}: a transition whose instant is still ahead must be left \
+                     exactly as it was, got {settles_to:?} / {settles_at:?}"
+                );
+            } else {
+                assert_eq!(
+                    (settles_to.as_deref(), settles_at),
+                    (None, None),
+                    "case {case:?}: a record that owes the clock nothing must carry NEITHER \
+                     pending member, got {settles_to:?} / {settles_at:?}"
+                );
+            }
+
+            // The other reader of the same record cannot disagree with what the
+            // listing materialised.
+            let (status, association) = call(
+                &router,
+                "GetThirdPartyFirewallAssociationStatus",
+                &json!({ "ThirdPartyFirewall": vendor }),
+            )
+            .await;
+            assert_eq!(
+                (
+                    status,
+                    association["ThirdPartyFirewallStatus"].as_str(),
+                    association["MarketplaceOnboardingStatus"].as_str()
+                ),
+                (
+                    200,
+                    Some(row.settled_status),
+                    Some(row.settled_subscription)
+                ),
+                "case {case:?}: the status report must agree with what the listing materialised, \
+                 got {status} with {association}"
+            );
+        }
+    }
 }

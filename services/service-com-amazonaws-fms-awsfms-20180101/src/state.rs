@@ -2629,6 +2629,28 @@ impl ComAmazonawsFmsAwsfms20180101State {
             .retain(|_, policy| policy.third_party_firewall != third_party_firewall);
         Some(status)
     }
+
+    /// Materialise, as of `now`, the clock-due transition on the association
+    /// with the third-party firewall vendor `third_party_firewall` names, and
+    /// answer the record as it stands after it — or `None` when this
+    /// organisation has no association to that vendor, in which case there is
+    /// nothing to settle and nothing is written.
+    ///
+    /// The ONE place a REPORTING operation over a vendor association makes its
+    /// single write, so no two readers of the same record can disagree about
+    /// whether the due transition has been materialised: the transition was owed
+    /// at this instant whether or not anybody called
+    /// ([`ThirdPartyFirewallRecord::settle`]), so performing it here changes
+    /// nothing a later caller could not have derived itself.
+    pub fn settle_third_party_firewall_at(
+        &mut self,
+        third_party_firewall: &str,
+        now: SystemTime,
+    ) -> Option<&ThirdPartyFirewallRecord> {
+        let record = self.third_party_firewalls.get_mut(third_party_firewall)?;
+        record.settle(now);
+        Some(record)
+    }
 }
 
 /// The highest version number a list's version history can key an archived
