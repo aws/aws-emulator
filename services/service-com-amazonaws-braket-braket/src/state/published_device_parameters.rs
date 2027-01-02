@@ -18,9 +18,15 @@
 //! service reports.
 //!
 //! The section is a schema EXPORTED from that model rather than a JSON Schema document
-//! written by hand: it is titled with the model's name, every member it describes carries a
-//! title of its own, the models it is built out of are carried under `definitions` and
-//! referenced, and it declares no JSON Schema dialect ([`published_schema`]).
+//! written by hand: it is titled with the model's name, it carries the DOCUMENTATION the
+//! schema package states for that model beside the title, every member it describes carries
+//! a title of its own, the models it is built out of are carried under `definitions` with
+//! their own documentation and referenced, and it declares no JSON Schema dialect
+//! ([`published_schema`]).
+//!
+//! That documentation is text of the schema PACKAGE — the same text whichever device's
+//! section carries it, except where it names the device's own model — so it is fixed text of
+//! the published document rather than a value of the catalog row or of the request.
 //!
 //! The members are therefore the ones [`super::device_parameters`] builds for EVERY device
 //! — a task states its program's register in the gate-model paradigm parameters whatever
@@ -58,6 +64,50 @@ const QUBIT_COUNT_MEMBER: &str = "qubitCount";
 /// Whether the device may NOT rewire that register.
 const REWIRING_MEMBER: &str = "disableQubitRewiring";
 
+/// The documentation the schema package states for the model of the header every Braket
+/// device-schema document leads with: what the model is for, the members a document of it
+/// carries, and a document of it being built.
+///
+/// The text is the package's, not this emulator's: an exported schema publishes the
+/// documentation of the model it was exported from, so a client reading the published
+/// section reads what the package says about the model it is validating against.
+const SCHEMA_HEADER_DOCUMENTATION: &str = concat!(
+    "BraketSchemaHeader which dictates the schema and the version.\n",
+    "\n",
+    "Attributes:\n",
+    "    name (str): name of the schema\n",
+    "    version (str): version of the schema\n",
+    "\n",
+    "Examples:\n",
+    "    >>> BraketSchemaHeader(name=\"braket.device_schema.rigetti.\
+     rigetti_device_capabilities\", version=\"1\")",
+);
+
+/// The documentation the schema package states for the gate-model paradigm parameters: the
+/// register a program declares and whether the device may rewire it, and a document of the
+/// model being read back. See [`SCHEMA_HEADER_DOCUMENTATION`] on whose text this is.
+const PARADIGM_DOCUMENTATION: &str = concat!(
+    "Defines parameters common to all gate model devices.\n",
+    "\n",
+    "Attributes:\n",
+    "    qubitCount (int): Number of qubits used by the circuit.\n",
+    "    disableQubitRewiring (bool): Whether to run the circuit with the exact qubits \
+     chosen,\n",
+    "        without any rewiring downstream, e.g. when the circuit contains verbatim \
+     boxes.\n",
+    "\n",
+    "Examples:\n",
+    "    >>> import json\n",
+    "    >>> input_json = {\n",
+    "    ...    \"braketSchemaHeader\": {\n",
+    "    ...        \"name\": \"braket.device_schema.gate_model_parameters\",\n",
+    "    ...        \"version\": \"1\",\n",
+    "    ...    },\n",
+    "    ...    \"qubitCount\": 1\n",
+    "    ... }\n",
+    "    >>> GateModelParameters.parse_raw_schema(json.dumps(input_json))",
+);
+
 /// The schema of the device-parameters document published under `parameters_schema`.
 ///
 /// The members are the document's own: the `braketSchemaHeader` that names the model, which
@@ -73,9 +123,15 @@ const REWIRING_MEMBER: &str = "disableQubitRewiring";
 /// described by a reference alone is published as that reference and nothing else. An
 /// exported schema declares no JSON Schema dialect: the dialect is the exporter's, so the
 /// published document states the model, not the dialect it was written in.
+///
+/// Every model the section states — the exported one and both models under `definitions` —
+/// carries the DOCUMENTATION the schema package states for it, beside its title: an exported
+/// schema is the package's published documentation of the model, so a client reads what the
+/// package says about the document it is about to build.
 pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
     ::serde_json::json!({
         "title": model_name(parameters_schema),
+        "description": parameters_documentation(parameters_schema),
         "type": "object",
         "properties": {
             SCHEMA_HEADER_MEMBER: {
@@ -89,6 +145,7 @@ pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
         "definitions": {
             SCHEMA_HEADER_MODEL: {
                 "title": SCHEMA_HEADER_MODEL,
+                "description": SCHEMA_HEADER_DOCUMENTATION,
                 "type": "object",
                 "properties": {
                     NAME_MEMBER: { "title": member_title(NAME_MEMBER), "type": "string" },
@@ -101,6 +158,7 @@ pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
             },
             PARADIGM_MODEL: {
                 "title": PARADIGM_MODEL,
+                "description": PARADIGM_DOCUMENTATION,
                 "type": "object",
                 "properties": {
                     SCHEMA_HEADER_MEMBER: {
@@ -122,6 +180,46 @@ pub(super) fn published_schema(parameters_schema: &str) -> ::serde_json::Value {
             },
         },
     })
+}
+
+/// The documentation the schema package states for the device-parameters model named by
+/// `parameters_schema`: what the model is for, the member a document of it must carry, and a
+/// document of THAT model being read back — so the example names the device's own
+/// parameters-schema name and the model that name designates, while the rest of the text is
+/// the package's and identical for every device.
+fn parameters_documentation(parameters_schema: &str) -> String {
+    let model = model_name(parameters_schema);
+    [
+        "This defines the parameters common to all the gatemodel devices.\n",
+        "\n",
+        "Attributes:\n",
+        "    paradigmParameters: Parameters that are common to gatemodel paradigm\n",
+        "\n",
+        "Examples:\n",
+        "    >>> import json\n",
+        "    >>> input_json = {\n",
+        "    ...    \"braketSchemaHeader\": {\n",
+        "    ...        \"name\": \"",
+        parameters_schema,
+        "\",\n",
+        "    ...        \"version\": \"",
+        SCHEMA_VERSION,
+        "\",\n",
+        "    ...    },\n",
+        "    ...    \"paradigmParameters\": {\"braketSchemaHeader\": {\n",
+        "    ...        \"name\": \"",
+        GATE_MODEL_PARAMETERS_SCHEMA,
+        "\",\n",
+        "    ...        \"version\": \"",
+        SCHEMA_VERSION,
+        "\",\n",
+        "    ...    },\"qubitCount\": 1},\n",
+        "    ... }\n",
+        "    >>> ",
+        &model,
+        ".parse_raw_schema(json.dumps(input_json))",
+    ]
+    .concat()
 }
 
 /// How an exported schema titles a described MEMBER the model does not title itself: from
@@ -448,6 +546,135 @@ mod tests {
             "case the published catalog: expected the inventory to describe members in both \
              published forms, got {checked_members} described and {referenced_members} \
              published as a reference"
+        );
+    }
+
+    /// The members a model's documentation NAMES: the lines of its `Attributes:` block, up
+    /// to the blank line that closes the block, each reduced to the member it names.
+    fn documented_attributes(documentation: &str) -> Vec<String> {
+        documentation
+            .lines()
+            .skip_while(|line| line.trim() != "Attributes:")
+            .skip(1)
+            .take_while(|line| !line.trim().is_empty())
+            .map(|line| {
+                line.trim()
+                    .split([' ', ':'])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// RULE: a schema exported from a Braket device-schema model publishes the
+    /// DOCUMENTATION the schema package states for every model it states — the exported
+    /// model and each model it defines — so the section names what a document of the model
+    /// must carry and shows one being read back, and that text is the package's: the same
+    /// bytes in every device's section except where it names the device's own model.
+    ///
+    /// The table is the whole published inventory, whose rows differ in device type and in
+    /// provider — so the exported model, its name and the schema name its example states
+    /// differ per row — and it walks every model each row's section states rather than one
+    /// model of one device.
+    #[test]
+    fn an_exported_schema_carries_the_documentation_of_every_model_it_states() {
+        let mut defined_text: Vec<(String, String)> = Vec::new();
+        let mut exported_text: Vec<String> = Vec::new();
+        for (arn, device) in seeded_devices() {
+            let case = format!("device {arn}");
+            let document: Value = ::serde_json::from_str(&device.device_capabilities)
+                .unwrap_or_else(|error| panic!("case {case}: not JSON ({error})"));
+            let section = document
+                .get("deviceParameters")
+                .unwrap_or_else(|| panic!("case {case}: no deviceParameters: {document}"))
+                .clone();
+            let schema_name = device_parameters::parameters_schema(&device);
+
+            // Every model the section states: the exported one, under the name of the
+            // model it describes, and after it each model it defines.
+            let mut models: Vec<(String, Value)> = vec![(model_name(&schema_name), section)];
+            let definitions = models[0].1["definitions"].clone();
+            for (defined, schema) in definitions
+                .as_object()
+                .unwrap_or_else(|| panic!("case {case}: no definitions: {}", models[0].1))
+            {
+                models.push((defined.clone(), schema.clone()));
+            }
+
+            for (model, schema) in &models {
+                let documentation = schema["description"].as_str().unwrap_or_else(|| {
+                    panic!(
+                        "case {case}: expected the package's documentation of {model}, \
+                         got {schema}"
+                    )
+                });
+                // It documents the model it describes, by that model's own name.
+                assert!(
+                    documentation.contains(model.as_str()),
+                    "case {case}: expected the documentation of {model} to name it, \
+                     got {documentation:?}"
+                );
+                // It names every member a document of the model cannot leave out, so a
+                // client reads what the member is for and not only that it is required.
+                let attributes = documented_attributes(documentation);
+                for required in schema["required"].as_array().into_iter().flatten() {
+                    let required = required.as_str().unwrap_or_default();
+                    assert!(
+                        attributes.iter().any(|named| named == required),
+                        "case {case}: expected the documentation of {model} to name its \
+                         required member {required}, got {attributes:?}"
+                    );
+                }
+            }
+
+            // The exported model's documentation shows a document of THAT model: its
+            // example states the device's own parameters-schema name.
+            let exported = models[0].1["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                exported.contains(&format!("\"name\": \"{schema_name}\"")),
+                "case {case}: expected the example to state {schema_name}, got {exported:?}"
+            );
+            exported_text.push(exported);
+            for (defined, schema) in &models[1..] {
+                defined_text.push((
+                    defined.clone(),
+                    schema["description"].as_str().unwrap_or_default().to_string(),
+                ));
+            }
+        }
+
+        // The documentation of a model the package DEFINES is the package's own text: one
+        // text per defined model over the whole inventory, rather than anything the catalog
+        // row varies.
+        let defined_models: usize = {
+            let mut names: Vec<&String> = defined_text.iter().map(|(name, _)| name).collect();
+            names.sort_unstable();
+            names.dedup();
+            names.len()
+        };
+        defined_text.sort();
+        defined_text.dedup();
+        assert_eq!(
+            defined_text.len(),
+            defined_models,
+            "case the published catalog: expected one documentation text per defined model, \
+             got {:?}",
+            defined_text.iter().map(|(name, _)| name).collect::<Vec<_>>()
+        );
+
+        // The exported model's own documentation is not one text either: it names the
+        // model of the device it was exported for, which differs across the inventory.
+        exported_text.sort();
+        exported_text.dedup();
+        assert!(
+            exported_text.len() > 1,
+            "case the published catalog: expected the exported model's documentation to \
+             name each device's own model, got {} distinct texts",
+            exported_text.len()
         );
     }
 }

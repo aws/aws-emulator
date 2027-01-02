@@ -76,3 +76,37 @@ Every value quoted here is this device's published catalog value or the schema p
 5. Diff the two documents from the first byte AFTER the `forbiddenArrayOperations` member of the `braket.ir.openqasm.program` entry - everything up to and including that member already agrees with the printed expected prefix. Check, in order: the remainder of the OpenQASM entry (the constraint flags and `supportedResultTypes`); the `braket.ir.jaqcd.program` entry; the `deviceParameters` exported schema - its member set, its titles, and whether the exported model, each model under `definitions` and each described member carry a `description` the emulator never emits; then the document-level `braketSchemaHeader`; then the `paradigm` section.
 6. Compare the raw text, not parsed values: member ORDER and the inter-token framing are part of the published document.
 7. Expected after a fix: the body's `deviceCapabilities` text equals the published document for that device byte for byte, and step task#2 passes (39/39 steps, no divergence cluster).
+
+## Resolution (what was fixed, and what the replay still withholds)
+
+The hypothesis this report names was taken, over EVERY published device rather than the
+cited one: the `deviceParameters` section is a schema exported from a Braket device-schema
+model, and an exported schema publishes the DOCUMENTATION the schema package carries for
+every model it states — the exported model and each model under `definitions` — directly
+after that model's title. The section used to carry titles, types, properties, required and
+definitions and no documentation at all
+(`src/state/published_device_parameters.rs`, `published_schema`); it now carries, beside
+each title, the package's text for that model: a summary, the `Attributes:` block naming the
+members a document of the model carries, and an `Examples:` block showing a document of that
+model being read back. The exported model's text names the device's OWN parameters-schema
+name and the model that name designates, so it differs per device, while the text of the two
+models the section defines (`BraketSchemaHeader`, `GateModelParameters`) is the package's and
+identical in every device's section. No described member carries documentation: the package
+documents a model's members in the model's own `Attributes:` block, not per member.
+
+Pinned by `an_exported_schema_carries_the_documentation_of_every_model_it_states`
+(`src/state/published_device_parameters.rs`), which walks every model of every published
+device's section, asserts each carries the documentation of the model it describes, that the
+documentation names every member a document of the model cannot leave out, that the exported
+model's example states that device's own parameters-schema name, and that the text of a
+model the package defines is one text across the whole inventory.
+
+Residue: the replay withholds the recorded `deviceCapabilities` text and this report's
+printed expected text is clipped inside `forbiddenArrayOperations`, so byte equality of the
+whole member cannot be confirmed from the replay — the key
+`braket|GetDevice|2xx->2xx|$.deviceCapabilities` is still reported as diverging. The other
+tail sections (the OpenQASM constraint flags and `supportedResultTypes`, the legacy
+`braket.ir.jaqcd.program` entry, the document-level `braketSchemaHeader` and the `paradigm`
+section) were re-read against the published device-schema layout and left unchanged: nothing
+in the recording is printed that contradicts them. A later report that carries more of the
+recorded tail should reopen this one.
