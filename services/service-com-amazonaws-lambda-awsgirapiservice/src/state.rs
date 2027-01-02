@@ -656,9 +656,9 @@ pub mod durable_callbacks;
 pub use durable_callbacks::{
     callback_address, callback_data_key, callbacks_updated_since_last_checkpoint,
     mint_callback_id, signal_callback, CallbackAddress, CallbackRecord, CallbackRefusal,
-    CallbackSignal, CALLBACK_CLOSED_MESSAGE, CALLBACK_TYPE, EVENT_TYPE_CALLBACK_FAILED,
-    EVENT_TYPE_CALLBACK_STARTED, EVENT_TYPE_CALLBACK_SUCCEEDED, EVENT_TYPE_CALLBACK_TIMED_OUT,
-    INVALID_CALLBACK_ID_MESSAGE,
+    CallbackSignal, RunningInvocation, CALLBACK_CLOSED_MESSAGE, CALLBACK_TYPE,
+    EVENT_TYPE_CALLBACK_FAILED, EVENT_TYPE_CALLBACK_STARTED, EVENT_TYPE_CALLBACK_SUCCEEDED,
+    EVENT_TYPE_CALLBACK_TIMED_OUT, EVENT_TYPE_INVOCATION_COMPLETED, INVALID_CALLBACK_ID_MESSAGE,
 };
 
 /// The EventBridge events a durable execution's status changes OWE the account's default
@@ -2413,78 +2413,6 @@ pub fn execution_instant(instant: SystemTime) -> SystemTime {
     SystemTime::UNIX_EPOCH
         .checked_add(Duration::from_millis(millis))
         .unwrap_or(instant)
-}
-
-/// A fresh durable execution NAME, for a start that named none.
-///
-/// `Invoke$DurableExecutionName` is optional and documents the default: "If not
-/// specified, Lambda generates a unique identifier automatically." The generated name is
-/// a fresh UUID's hexadecimal, which is unique and satisfies that member's own
-/// `@length(1, 64)` and `^[a-zA-Z0-9-_]+$`.
-#[must_use]
-pub fn mint_durable_execution_name() -> String {
-    ::uuid::Uuid::new_v4().simple().to_string()
-}
-
-/// What the RUN of a durable execution's function came to, which is what the execution is
-/// settled on ([`DurableExecutionRecord::settle`]).
-#[derive(Debug, Clone)]
-pub enum DurableOutcome {
-    /// The handler returned; the JSON result it produced, when it produced text at all.
-    Succeeded(Option<String>),
-    /// The run did not produce a result: the error it ended on.
-    Failed(ErrorObject),
-    /// The run was ended by a bound of TIME rather than by the handler
-    /// ([`execution::Stop::out_of_time`]): the error that stop was reported as.
-    ///
-    /// It is held apart from [`DurableOutcome::Failed`] because the span one invocation of
-    /// the function was given is not the span its EXECUTION has: `ExecutionTimeout` "applies
-    /// to the entire durable execution, not individual function invocations", so an execution
-    /// that still owes that timeout is ended by it — as the `TIMED_OUT` the clock makes due
-    /// ([`DurableExecutionRecord::materialize`]) — and not by one run of its handler running
-    /// out of time.
-    OutOfTime(ErrorObject),
-}
-
-/// What the INVOCATION that starts a durable execution contributes to it, beside the name, the
-/// version and the payload: the facts about the call that are kept on the execution it starts.
-///
-/// Held as one value rather than as a run of parameters because both are properties of the
-/// invocation, decided before the execution exists and never changed afterwards.
-#[derive(Debug, Clone, Default)]
-pub struct DurableExecutionStartContext<'a> {
-    /// The `TenantId` the invocation named, and `None` for one that named no tenant: part of
-    /// WHOSE execution a held name is
-    /// ([`FunctionRecord::start_durable_execution_for_tenant`]).
-    pub tenant_id: Option<&'a str>,
-    /// The X-Ray tracing header the invocation runs under, which the execution keeps and
-    /// `GetDurableExecution$TraceHeader` reports
-    /// ([`DurableExecutionRecord::trace_header`]).
-    pub trace_header: Option<&'a str>,
-}
-
-/// What became of a [`FunctionRecord::start_durable_execution`] call.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DurableExecutionStart {
-    /// A new execution was stored; the ARN it is addressed by.
-    Started(String),
-    /// The function already held an execution of that name carrying the same payload, so
-    /// nothing was stored and that execution answers the start: "Lambda returns the
-    /// existing execution instead of creating a duplicate."
-    AlreadyStarted(String),
-    /// The function already held an execution of that name carrying a DIFFERENT payload,
-    /// which is the state the modelled `DurableExecutionAlreadyStartedException`
-    /// describes. Nothing was stored.
-    ///
-    /// The ARN is the EXISTING execution's, which the refusal names so the caller can reach
-    /// the execution already running under the name it asked for. It is absent when the name
-    /// is held by ANOTHER tenant: an execution is one tenant's work, so nothing of it —
-    /// including the ARN it is addressed by — is reported to a caller it does not belong to
-    /// ([`FunctionRecord::start_durable_execution_for_tenant`]).
-    NameAlreadyStarted(Option<String>),
-    /// The function already holds [`MAX_DURABLE_EXECUTIONS`], so the start was refused
-    /// and nothing was stored.
-    LimitExceeded,
 }
 
 /// The most aliases this emulator keeps for one function.
@@ -4995,4 +4923,10 @@ pub mod durable_jobs;
 /// [`account_concurrency`]; see the module's own header. Its items are inherent members of
 /// this store's own type, so a handler reaches them through it as before.
 mod account_concurrency;
+
+/// What STARTING a durable execution takes and what became of the start lives in
+/// [`durable_execution_start`]; see the module's own header. Every item is re-exported here,
+/// so a handler names them as `crate::state::…`.
+mod durable_execution_start;
+pub use durable_execution_start::*;
 pub use durable_jobs::*;

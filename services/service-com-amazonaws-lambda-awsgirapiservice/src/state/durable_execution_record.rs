@@ -40,11 +40,11 @@ pub struct DurableExecutionRecord {
     /// The `TenantId` the invocation that started it carried, and `None` for one started by
     /// an invocation that named no tenant.
     ///
-    /// An execution is the state of ONE tenant's work: "Lambda returns the existing
-    /// execution instead of creating a duplicate" is an answer only the tenant that started
-    /// it may be given, so a start under a name another tenant holds is refused rather than
-    /// de-duplicated onto that tenant's execution, and nothing of it is reported to anyone
-    /// else ([`FunctionRecord::start_durable_execution_for_tenant`]).
+    /// It is whose work the execution is — the tenant every run of it is served for — and not
+    /// part of how it is NAMED: "each durable execution name must be unique within the
+    /// function", so a start naming an execution the function already holds is de-duplicated
+    /// onto it whatever tenant it carries
+    /// ([`FunctionRecord::start_durable_execution_for_tenant`]).
     pub tenant_id: Option<String>,
     /// The id this emulator derives for the execution, which its ARN carries beside the
     /// name; see [`durable_execution_id`].

@@ -396,13 +396,20 @@ async fn a_durable_execution_ends_in_the_status_its_run_produced() {
             ),
         }
 
-        // The history records what happened: the start it opened with, then the terminal
-        // event the run produced, with ids increasing.
+        // The history records what happened: the start it opened with, the end of the
+        // INVOCATION that ran the execution — a durable execution outlives the invocations
+        // that run it (`crate::durable_suspended_invocation_completed_event` pins that rule) —
+        // and then the terminal event the run produced, with ids increasing.
         let history = get_history(&router, &arn).await;
         assert_eq!(
             event_types(&history),
-            vec![EVENT_EXECUTION_STARTED.to_string(), (*terminal).to_string()],
-            "case {case:?}: expected the start and the terminal event, got {}",
+            vec![
+                EVENT_EXECUTION_STARTED.to_string(),
+                "InvocationCompleted".to_string(),
+                (*terminal).to_string(),
+            ],
+            "case {case:?}: expected the start, the invocation's end and the terminal event, \
+             got {}",
             String::from_utf8_lossy(&history.body)
         );
     }

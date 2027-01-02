@@ -77,6 +77,11 @@ const FUNCTION_TIMEOUT: u64 = 30;
 /// shape="EventType")`.
 const EVENT_EXECUTION_STARTED: &str = "ExecutionStarted";
 const EVENT_EXECUTION_SUCCEEDED: &str = "ExecutionSucceeded";
+/// The `EventType` of the end of the INVOCATION that ran the execution: a durable execution
+/// outlives the invocations that run it, so the one that ran it to its terminal status is
+/// recorded as having ended (`crate::durable_suspended_invocation_completed_event` pins the
+/// rule).
+const EVENT_INVOCATION_COMPLETED: &str = "InvocationCompleted";
 const EVENT_STEP_STARTED: &str = "StepStarted";
 const EVENT_STEP_SUCCEEDED: &str = "StepSucceeded";
 const EVENT_STEP_FAILED: &str = "StepFailed";
@@ -348,6 +353,7 @@ async fn a_durable_handlers_wait_is_recorded_in_its_history() {
                 EVENT_WAIT_SUCCEEDED,
                 EVENT_STEP_STARTED,
                 EVENT_STEP_SUCCEEDED,
+                EVENT_INVOCATION_COMPLETED,
                 EVENT_EXECUTION_SUCCEEDED,
             ],
             waits: vec![WaitExpectation {
@@ -363,6 +369,7 @@ async fn a_durable_handlers_wait_is_recorded_in_its_history() {
                 EVENT_EXECUTION_STARTED,
                 EVENT_WAIT_STARTED,
                 EVENT_WAIT_SUCCEEDED,
+                EVENT_INVOCATION_COMPLETED,
                 EVENT_EXECUTION_SUCCEEDED,
             ],
             waits: vec![WaitExpectation {
@@ -380,6 +387,7 @@ async fn a_durable_handlers_wait_is_recorded_in_its_history() {
                 EVENT_WAIT_SUCCEEDED,
                 EVENT_WAIT_STARTED,
                 EVENT_WAIT_SUCCEEDED,
+                EVENT_INVOCATION_COMPLETED,
                 EVENT_EXECUTION_SUCCEEDED,
             ],
             waits: vec![
@@ -401,6 +409,7 @@ async fn a_durable_handlers_wait_is_recorded_in_its_history() {
                 EVENT_EXECUTION_STARTED,
                 EVENT_STEP_STARTED,
                 EVENT_STEP_SUCCEEDED,
+                EVENT_INVOCATION_COMPLETED,
                 EVENT_EXECUTION_SUCCEEDED,
             ],
             waits: Vec::new(),

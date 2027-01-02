@@ -979,6 +979,11 @@ pub struct DurableStepJournal {
     function: String,
     /// The execution's own name.
     execution: String,
+    /// The INVOCATION this run is, where the caller that built the journal stated it: what the
+    /// history needs to record that invocation's own end
+    /// ([`durable_callbacks::RunningInvocation`]). `None` for a journal built for no invocation
+    /// of this service's, which ends none.
+    invocation: Option<durable_callbacks::RunningInvocation>,
 }
 
 impl ::std::fmt::Debug for DurableStepJournal {
@@ -1005,7 +1010,21 @@ impl DurableStepJournal {
             state: ::engine::ServiceState::clone(state),
             function: function.to_string(),
             execution: execution.to_string(),
+            invocation: None,
         }
+    }
+
+    /// The same journal, for the INVOCATION `invocation` states.
+    ///
+    /// The invocation is what the execution's history records an end for when the handler
+    /// suspends on work outside the execution
+    /// ([`durable_callbacks::EVENT_TYPE_INVOCATION_COMPLETED`]), and neither the id nor the
+    /// instant is derivable from the execution — both are the run's own — so the caller that
+    /// starts the run states them here.
+    #[must_use]
+    pub fn of_invocation(mut self, invocation: durable_callbacks::RunningInvocation) -> Self {
+        self.invocation = Some(invocation);
+        self
     }
 
     /// What is LEFT of the `ExecutionTimeout` of the execution this journal writes to, at
@@ -1049,11 +1068,12 @@ impl DurableStepJournal {
             })
             .to_string();
         }
-        super::durable_callbacks::answered_for_run(
+        super::durable_callbacks::answered_for_run_of_invocation(
             &self.state,
             &self.function,
             &self.execution,
             document,
+            self.invocation.as_ref(),
         )
     }
 

@@ -872,21 +872,20 @@ impl FunctionRecord {
     /// answers: "if you invoke a durable function using a name that already exists with the
     /// same payload, Lambda returns the existing execution instead of creating a duplicate."
     /// So a name this function already holds never starts a second execution and never
-    /// replaces the one held, and what the repeat is ANSWERED with turns on the input it
-    /// carries: a repeat carrying the input the held execution was started with is that
-    /// execution's own ARN ([`DurableExecutionStart::AlreadyStarted`]), and a repeat carrying
-    /// any other input is [`DurableExecutionStart::NameAlreadyStarted`] — the name stands for
-    /// work the caller did not ask for, so it is reported as already taken rather than
-    /// silently answered for other work. That holds however the held execution stands: one
-    /// still open (waiting on a callback) and one already closed terminally are both an
-    /// execution the name is taken by.
+    /// replaces the one held, and what the repeat is ANSWERED with turns on what the invocation
+    /// ASKS FOR: a start that WAITS for the execution's outcome
+    /// ([`DurableExecutionStartContext::awaits_the_outcome`]) and carries an input other than
+    /// the held execution's is [`DurableExecutionStart::NameAlreadyStarted`] — the name stands
+    /// for work the caller did not ask for, so it cannot be answered that work's outcome —
+    /// while every other start is [`DurableExecutionStart::AlreadyStarted`], the execution the
+    /// name addresses answered again. That holds however the held execution stands: one still
+    /// open (waiting on a callback) and one already closed terminally are both an execution the
+    /// name is taken by.
     ///
     /// [`DurableExecutionStart::NameAlreadyStarted`] is the state the modelled
     /// `DurableExecutionAlreadyStartedException` describes — the name is taken within the
-    /// function by an execution this start is not a repeat of. It carries that execution's ARN
-    /// where the execution is the caller's own, and none where it is another TENANT's, since
-    /// nothing of that tenant's execution is this caller's to be told
-    /// ([`FunctionRecord::start_durable_execution_for_tenant`]). A function already
+    /// function by an execution this start is not a repeat of — and it carries that execution's
+    /// ARN, which is the handle the refusal hands the caller. A function already
     /// holding [`MAX_DURABLE_EXECUTIONS`] of them answers
     /// [`DurableExecutionStart::LimitExceeded`], the ceiling that keeps the map (and the
     /// per-read walk over it in [`FunctionRecord::materialize`]) bounded.
@@ -896,8 +895,8 @@ impl FunctionRecord {
     /// stored here once rather than recomputed on every read.
     ///
     /// Started for NO tenant: the start an invocation carrying a `TenantId` makes is
-    /// [`FunctionRecord::start_durable_execution_for_tenant`], which scopes the whole rule
-    /// above to the tenant that owns the execution.
+    /// [`FunctionRecord::start_durable_execution_for_tenant`], which records that tenant on the
+    /// execution it starts.
     pub fn start_durable_execution(
         &mut self,
         name: &str,
@@ -918,13 +917,14 @@ impl FunctionRecord {
     /// everything else the starting invocation contributes to the execution
     /// ([`DurableExecutionStartContext`]).
     ///
-    /// An execution is the state of ONE tenant's work, and what a de-duplicated repeat is
-    /// answered with is that execution's own ARN and, later, its own result — so the
-    /// de-duplication above holds only between starts of the SAME tenant. A start under a name
-    /// another tenant already holds is [`DurableExecutionStart::NameAlreadyStarted`]: the name
-    /// is taken within the function, which is the state the modelled
-    /// `DurableExecutionAlreadyStartedException` describes, and nothing of the other tenant's
-    /// execution is reported to this caller.
+    /// A durable execution NAME is not scoped by the tenant: "each durable execution name must
+    /// be unique within the function" (`DurableExecutionAlreadyStartedException`), so a start
+    /// naming an execution the function already holds is de-duplicated onto that execution and
+    /// answered its ARN whatever `TenantId` it carries — and the refusal a start that cannot be
+    /// answered it draws names that same ARN. What the execution keeps the tenant for is whose
+    /// work it is: the tenant the invocation that STARTED it named
+    /// ([`DurableExecutionRecord::tenant_id`]), which is the tenant every run of it is served
+    /// for.
     pub fn start_durable_execution_for_tenant(
         &mut self,
         name: &str,
@@ -935,18 +935,16 @@ impl FunctionRecord {
     ) -> DurableExecutionStart {
         let tenant_id = context.tenant_id;
         if let Some(held) = self.durable_executions.get(name) {
-            if held.tenant_id.as_deref() != tenant_id {
-                return DurableExecutionStart::NameAlreadyStarted(None);
-            }
-            // The name is the execution's identity within the function, and what a repeat is
-            // answered with turns on the INPUT it carries: a repeat carrying the input the
-            // execution was started with is that execution answered again, while a repeat
-            // carrying another input describes work the held name cannot stand for, so the
-            // name is reported as already taken by the execution it names.
-            if held.input_payload != payload {
-                return DurableExecutionStart::NameAlreadyStarted(Some(
+            // The name is the execution's identity within the FUNCTION, and what a repeat is
+            // answered with turns on what it ASKED FOR: a start that waits for the outcome of
+            // the work it describes cannot be answered the outcome of the work the name is
+            // already bound to, so one carrying another input is reported as a name already
+            // taken by the execution it addresses. A start that asks only to have its request
+            // accepted is answered that execution, which is the one the name addresses.
+            if context.awaits_the_outcome && held.input_payload != payload {
+                return DurableExecutionStart::NameAlreadyStarted(
                     self.durable_execution_arn(held),
-                ));
+                );
             }
             return DurableExecutionStart::AlreadyStarted(self.durable_execution_arn(held));
         }

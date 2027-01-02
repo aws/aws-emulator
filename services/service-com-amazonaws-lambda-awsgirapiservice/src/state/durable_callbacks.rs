@@ -59,6 +59,32 @@ pub const EVENT_TYPE_CALLBACK_FAILED: &str = "CallbackFailed";
 /// [`EVENT_TYPE_CALLBACK_STARTED`].
 pub const EVENT_TYPE_CALLBACK_TIMED_OUT: &str = "CallbackTimedOut";
 
+/// The model's `EventType` for an INVOCATION of the function that ENDED
+/// (`smithy_query(query="shape", shape="EventType")`, which declares it beside the events of the
+/// operations an invocation takes).
+///
+/// A durable execution outlives the invocations that run it: the execution's own `Status` says
+/// where the EXECUTION stands, and this event says where one INVOCATION of it ended — which is
+/// how a client reconstructing the timeline tells an invocation that suspended and returned from
+/// one still running. The invocation a handler suspends in is the one this records
+/// ([`record_suspended_invocation`]).
+pub const EVENT_TYPE_INVOCATION_COMPLETED: &str = "InvocationCompleted";
+
+/// The INVOCATION one run of a durable function IS, as far as the execution's history is
+/// concerned: what it takes to record that invocation's own end
+/// ([`EVENT_TYPE_INVOCATION_COMPLETED`]).
+///
+/// Neither value is derivable from the execution: the request id is the invocation's own (the one
+/// the run reports as `context.aws_request_id`) and the instant is when that invocation began, so
+/// both travel with the run ([`super::DurableStepJournal::of_invocation`]).
+#[derive(Debug, Clone)]
+pub struct RunningInvocation {
+    /// The invocation's own request id, which `InvocationCompletedDetails$RequestId` reports.
+    pub request_id: String,
+    /// When the invocation started, which `InvocationCompletedDetails$StartTimestamp` reports.
+    pub started: SystemTime,
+}
+
 /// How many callbacks ONE execution may mint.
 ///
 /// Every callback a handler takes is held on the execution for as long as the execution is
@@ -147,6 +173,10 @@ pub struct CallbackRecord {
     /// operation "updated since the last checkpoint"
     /// (`CheckpointDurableExecution$NewExecutionState`), so one completion is reported once.
     pub reported: bool,
+    /// Whether the INVOCATION that suspended on this callback has already been recorded as
+    /// ENDED ([`EVENT_TYPE_INVOCATION_COMPLETED`]), so one suspension is one end however many
+    /// times the suspended run reads the callback it is waiting on.
+    pub suspended_invocation: bool,
     /// The `TimeoutSeconds` the callback was configured with, and `None` for one configured
     /// with none: "if not specified or set to 0, the callback has no timeout".
     pub timeout_seconds: Option<i32>,
@@ -336,16 +366,35 @@ pub fn callback_answer(callback: &CallbackRecord) -> ::serde_json::Value {
 /// ONE call the RUN of a durable execution made about a callback of it, answered as the
 /// document the runtime's own durable SDK reads ([`super::execution::durable_sdk_guest`]).
 ///
-/// Two calls: `START` MINTS the callback the handler is about to wait on — registering it,
-/// appending the `CallbackStarted` event its id travels in, and answering that id — and `POLL`
-/// answers what that callback has come to while the handler waits. A run of an execution this
-/// store no longer holds mints nothing and polls nothing.
+/// Made by a run whose own invocation is not stated, so a suspension it reports ends no
+/// invocation in the history ([`answered_for_run_of_invocation`]).
 #[must_use]
 pub fn answered_for_run(
     state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
     function: &str,
     execution: &str,
     document: &str,
+) -> String {
+    answered_for_run_of_invocation(state, function, execution, document, None)
+}
+
+/// [`answered_for_run`] for a run whose own INVOCATION is stated, which is every run this
+/// service makes.
+///
+/// Two calls: `START` MINTS the callback the handler is about to wait on — registering it,
+/// appending the `CallbackStarted` event its id travels in, and answering that id — and `POLL`
+/// answers what that callback has come to while the handler waits. A run of an execution this
+/// store no longer holds mints nothing and polls nothing.
+///
+/// A `POLL` that finds the run still WAITING is that invocation SUSPENDING on the callback, so
+/// the invocation ends there and the history records it ([`record_suspended_invocation`]).
+#[must_use]
+pub fn answered_for_run_of_invocation(
+    state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
+    function: &str,
+    execution: &str,
+    document: &str,
+    invocation: Option<&RunningInvocation>,
 ) -> String {
     let asked = ::serde_json::from_str::<::serde_json::Value>(document).unwrap_or_default();
     let action = asked
@@ -354,7 +403,7 @@ pub fn answered_for_run(
         .unwrap_or_default();
     let answered = match action {
         "START" => started_for_run(state, function, execution, &asked),
-        "POLL" => polled_for_run(state, function, execution, &asked),
+        "POLL" => polled_for_run(state, function, execution, &asked, invocation),
         other => Err(format!(
             "{other} is not a call a run makes about a callback of its execution"
         )),
@@ -520,6 +569,7 @@ pub fn open_callback(
             started: now,
             ended: None,
             reported: false,
+            suspended_invocation: false,
             timeout_seconds: opening.timeout_seconds,
             heartbeat_timeout_seconds: opening.heartbeat_timeout_seconds,
             timeout_due: due(opening.timeout_seconds),
@@ -568,11 +618,16 @@ pub fn reported_callback(
 /// Reading it is also what applies whatever the CLOCK already made due, so a handler waiting
 /// past the callback's window is told the callback timed out — at the instant it timed out —
 /// rather than waiting for something that can no longer arrive.
+///
+/// `invocation` is the run's own invocation, where the caller stated it: a reading that reports
+/// the run as still WAITING is that invocation suspending on the callback, which ENDS it
+/// ([`record_suspended_invocation`]).
 fn polled_for_run(
     state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
     function: &str,
     execution: &str,
     asked: &::serde_json::Value,
+    invocation: Option<&RunningInvocation>,
 ) -> Result<::serde_json::Value, String> {
     let callback_id = asked
         .get("callbackId")
@@ -614,10 +669,82 @@ fn polled_for_run(
         .callbacks
         .get(&callback_id)
         .ok_or_else(|| "this run holds no such callback".to_string())?;
-    if paused {
-        return Ok(waiting_callback_answer());
+    let answered = match paused {
+        true => waiting_callback_answer(),
+        false => callback_answer(callback),
+    };
+    // A reading that reports the run as still waiting is the run SUSPENDING on this callback:
+    // the invocation running the handler ends there and the execution waits for something
+    // outside itself, so the invocation's end is recorded — once, however many readings the
+    // suspended run takes.
+    let suspends = paused || callback.is_waiting();
+    if let Some(invocation) = invocation.filter(|_| suspends) {
+        record_suspended_invocation(held, &callback_id, invocation, now);
     }
-    Ok(callback_answer(callback))
+    Ok(answered)
+}
+
+/// Record that the invocation `invocation` ENDED suspended on the callback `callback_id` of
+/// `execution`, at `now`.
+///
+/// A durable execution outlives the invocations that run it: an invocation whose handler waits
+/// for something outside the execution ends there, and the execution continues when that wait
+/// does. So the history takes the invocation's own end as the event it is
+/// ([`record_invocation_completed`]).
+///
+/// Recorded ONCE per suspension: the callback the run suspended on remembers that the end was
+/// recorded ([`CallbackRecord::suspended_invocation`]), so a run that reads the callback it is
+/// waiting on in a loop ends one invocation rather than one per reading.
+fn record_suspended_invocation(
+    execution: &mut DurableExecutionRecord,
+    callback_id: &str,
+    invocation: &RunningInvocation,
+    now: SystemTime,
+) {
+    match execution.callbacks.get_mut(callback_id) {
+        Some(callback) if !callback.suspended_invocation => callback.suspended_invocation = true,
+        _ => return,
+    }
+    // The invocation ended by SUSPENDING rather than by failing, so it ended with no error.
+    record_invocation_completed(execution, invocation, None, now);
+}
+
+/// Record that the invocation `invocation` of `execution` ENDED at `now`, carrying the error it
+/// ended with where it ended with one.
+///
+/// A durable execution outlives the invocations that run it, and this is the one place an
+/// invocation's own end is appended to the execution's history
+/// ([`EVENT_TYPE_INVOCATION_COMPLETED`]): the invocation that SUSPENDS on work outside the
+/// execution ([`record_suspended_invocation`]) and the one that runs the execution to its
+/// terminal status ([`super::durable_run::settle_of_invocation`]) are each an invocation that
+/// ended, and each is recorded the same way. `InvocationCompletedDetails$RequestId`,
+/// `$StartTimestamp` and `$EndTimestamp` are the invocation's own.
+///
+/// Bounded by the same ceiling the run's own checkpoints are
+/// ([`durable_steps::MAX_STEP_EVENTS`]): past it the invocation still ends and is not recorded.
+pub fn record_invocation_completed(
+    execution: &mut DurableExecutionRecord,
+    invocation: &RunningInvocation,
+    error: Option<&ErrorObject>,
+    now: SystemTime,
+) {
+    if execution.history.len() >= durable_steps::MAX_STEP_EVENTS {
+        return;
+    }
+    let mut event = execution.next_event(EVENT_TYPE_INVOCATION_COMPLETED, now);
+    event.invocation_completed_details = Some(crate::ops::InvocationCompletedDetails {
+        start_timestamp: ::aws_smithy_types::DateTime::from(invocation.started),
+        end_timestamp: ::aws_smithy_types::DateTime::from(now),
+        request_id: invocation.request_id.clone(),
+        // `InvocationCompletedDetails$Error` is OPTIONAL and states the error an invocation
+        // ended WITH: an invocation that ended by suspending on work outside the execution
+        // ended with none, and one whose handler raised ended with the error it raised.
+        error: error.map(|error| crate::ops::EventError {
+            payload: Some(error.clone()),
+            truncated: Some(false),
+        }),
+    });
+    execution.history.push(event);
 }
 
 /// The answer a reading of a callback the run is still WAITING on carries, as

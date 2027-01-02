@@ -293,7 +293,10 @@ struct SurfaceCase {
     source: &'static str,
     event: fn() -> Value,
     expected: fn() -> Value,
-    /// The `EventType` of every event the execution's history must carry, in order.
+    /// The `EventType` of every event the execution's history must carry, in order — the
+    /// `InvocationCompleted` of the invocation that ran the execution to its terminal status
+    /// included, because a durable execution outlives the invocations that run it
+    /// (`crate::durable_suspended_invocation_completed_event` pins that rule).
     recorded: Vec<&'static str>,
     /// Whether the operations the handler took run INSIDE a child context, which is what their
     /// events' `ParentId` must name.
@@ -316,7 +319,7 @@ fn surface_cases() -> Vec<SurfaceCase> {
                     "next_marker": Value::Null,
                 })
             },
-            recorded: vec!["ExecutionStarted", "ExecutionSucceeded"],
+            recorded: vec!["ExecutionStarted", "InvocationCompleted", "ExecutionSucceeded"],
             nested: false,
         },
         SurfaceCase {
@@ -333,7 +336,11 @@ fn surface_cases() -> Vec<SurfaceCase> {
             recorded: vec![
                 "ExecutionStarted",
                 "CallbackStarted",
+                // The invocation that SUSPENDED on the callback ended there, and the one that
+                // ran on once its window had closed ended with the execution.
+                "InvocationCompleted",
                 "CallbackTimedOut",
+                "InvocationCompleted",
                 "ExecutionSucceeded",
             ],
             nested: false,
@@ -349,6 +356,7 @@ fn surface_cases() -> Vec<SurfaceCase> {
                 "StepStarted",
                 "StepSucceeded",
                 "ContextSucceeded",
+                "InvocationCompleted",
                 "ExecutionSucceeded",
             ],
             nested: true,
@@ -362,6 +370,7 @@ fn surface_cases() -> Vec<SurfaceCase> {
                 "ExecutionStarted",
                 "ContextStarted",
                 "ContextFailed",
+                "InvocationCompleted",
                 "ExecutionSucceeded",
             ],
             nested: false,
@@ -380,7 +389,12 @@ fn surface_cases() -> Vec<SurfaceCase> {
                     "over_wide_parent_id": "ValidationException",
                 })
             },
-            recorded: vec!["ExecutionStarted", "StepStarted", "ExecutionSucceeded"],
+            recorded: vec![
+                "ExecutionStarted",
+                "StepStarted",
+                "InvocationCompleted",
+                "ExecutionSucceeded",
+            ],
             nested: false,
         },
     ]

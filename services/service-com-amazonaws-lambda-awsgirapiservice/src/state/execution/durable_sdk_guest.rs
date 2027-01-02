@@ -599,6 +599,77 @@ def _result_payload(value):
         return None
 
 
+def _value_of_payload(payload):
+    """The value a checkpointed result CARRIES, read back: the inverse of
+    [`_result_payload`].
+
+    An invocation that CONTINUES an execution is handed the operations it has already taken, and
+    an operation that has already succeeded is answered its own recorded result rather than run
+    again — so the payload that result was checkpointed as is read back here, with a TYPED value
+    decoded to the value it carries and every other payload read as the plain JSON it is. A
+    payload that is no JSON at all is the text it is.
+    """
+    if payload is None:
+        return None
+    try:
+        held = _json.loads(payload)
+    except BaseException:
+        return payload
+    return _untyped_value(held)
+
+
+def _untyped_value(held):
+    """One node of a checkpointed result as the value it carries; see [`_typed_value`]."""
+    if isinstance(held, dict) and set(held.keys()) == set((_TYPED_TAG, _TYPED_VALUE)):
+        tag = held.get(_TYPED_TAG)
+        value = held.get(_TYPED_VALUE)
+        if tag == _TAG_MAP and isinstance(value, dict):
+            return dict(
+                (member, _untyped_value(inner)) for member, inner in value.items()
+            )
+        if tag == _TAG_SEQUENCE and isinstance(value, list):
+            return [_untyped_value(inner) for inner in value]
+        return value
+    return held
+
+
+# The `OperationStatus` values an operation of the execution has REACHED: one a replay answers
+# from the record rather than taking again (`smithy_query(query="shape",
+# shape="OperationStatus")`).
+_OPERATION_SUCCEEDED = "SUCCEEDED"
+_OPERATION_TERMINAL = (
+    _OPERATION_SUCCEEDED,
+    "FAILED",
+    "TIMED_OUT",
+    "CANCELLED",
+    "STOPPED",
+)
+
+
+def _replayed_operations(event):
+    """The operations this execution has ALREADY taken, keyed by their own id.
+
+    A durable execution outlives the invocations that run it, so an invocation is handed the
+    state it BEGINS FROM — `InitialExecutionState`, the same `Operations` every read of the
+    execution's state reports — and every operation in it that has reached a terminal status is
+    answered from that record rather than taken a second time. That is what makes a further
+    invocation of a durable function a REPLAY of the execution rather than a second run of its
+    work. A run handed no state at all replays nothing.
+    """
+    if not isinstance(event, dict):
+        return {}
+    held = event.get("InitialExecutionState")
+    operations = held.get("Operations") if isinstance(held, dict) else None
+    replayed = {}
+    for operation in operations or []:
+        if not isinstance(operation, dict):
+            continue
+        identifier = operation.get("Id")
+        if isinstance(identifier, str):
+            replayed[identifier] = operation
+    return replayed
+
+
 # What ONE chained invocation is: the same `Invoke` call a client makes, made through the one
 # seam a run reaches another service by, and made SYNCHRONOUSLY because the answer is what the
 # handler that took the invocation reads back.
@@ -1024,7 +1095,7 @@ class DurableContext:
     names two operations alike.
     """
 
-    def __init__(self, context, parent=None, root=None):
+    def __init__(self, context, parent=None, root=None, replay=None):
         self._context = context
         self._parent = parent
         self._root = root if root is not None else self
@@ -1033,6 +1104,14 @@ class DurableContext:
         self._callbacks = 0
         self._invokes = 0
         self._contexts = 0
+        # The operations this execution has ALREADY taken, which a further invocation of the
+        # handler resumes past rather than taking again ([`_replayed_operations`]). A child
+        # context replays from the same record as the context the run began with, because the
+        # operations of a child are the execution's own.
+        if root is not None:
+            self._replay = root._replay
+        else:
+            self._replay = replay if replay is not None else {}
 
     def __getattr__(self, name):
         return getattr(self._context, name)
@@ -1069,6 +1148,22 @@ class DurableContext:
         held = getattr(root, "_" + kind, 0) + 1
         setattr(root, "_" + kind, held)
         return "%s-%d" % (kind[:-1] if kind.endswith("s") else kind, held)
+
+    def _replayed(self, identifier):
+        """What this execution ALREADY recorded for the operation `identifier`, where that
+        operation has REACHED a status, and `None` for one still to be taken.
+
+        The ids are the execution's own ([`_numbered`]), so a handler that takes the same path
+        names the same operations: an invocation that continues the execution therefore finds
+        each operation it reaches already recorded and is answered from the record, and the
+        first one that is not recorded is where the execution carries on.
+        """
+        operation = self._replay.get(identifier)
+        if not isinstance(operation, dict):
+            return None
+        if operation.get("Status") not in _OPERATION_TERMINAL:
+            return None
+        return operation
 
     def run_in_child_context(self, work, *args, **kwargs):
         """Run `work` inside a CHILD CONTEXT of this execution and answer what it returned.
@@ -1165,6 +1260,17 @@ class DurableContext:
         if name is None:
             name = _member(held, "name")
         identifier = self._numbered("callbacks")
+        # A callback this execution has ALREADY minted is not minted a second time: the id a
+        # client signals it by was handed to the external system by the invocation that minted
+        # it, so a further invocation waits on THAT id ([`_replayed`] reads the operations
+        # already taken, and a callback still waiting is one of them). What it came to is
+        # answered by the wait itself, which reads the callback the service holds.
+        recorded = self._replay.get(identifier)
+        if isinstance(recorded, dict):
+            details = recorded.get("CallbackDetails") or {}
+            held_id = details.get("CallbackId")
+            if isinstance(held_id, str) and held_id:
+                return Callback(self, held_id)
         asked = {
             "action": "START",
             "id": identifier,
@@ -1238,6 +1344,10 @@ class DurableContext:
         if seconds < 0:
             seconds = 0.0
         identifier = self._numbered("waits")
+        # A wait this execution has ALREADY taken has already elapsed: a further invocation
+        # resumes past it rather than waiting it out again ([`_replayed`]).
+        if self._replayed(identifier) is not None:
+            return
         self._checkpoint(
             "START", identifier, name, 1, operation="WAIT", wait_seconds=seconds
         )
@@ -1530,6 +1640,18 @@ class DurableContext:
         strategy = _retry_strategy_of(config)
         attempts = _max_attempts_of(strategy)
         identifier = self._numbered("steps")
+        # A step this execution has ALREADY taken is answered what it came to, and its work is
+        # not run a second time: "the result of a step is checkpointed, so a replay resumes
+        # past it" is the whole of what a durable step is for ([`_replayed`]).
+        replayed = self._replayed(identifier)
+        if replayed is not None:
+            details = replayed.get("StepDetails") or {}
+            if replayed.get("Status") == _OPERATION_SUCCEEDED:
+                return _value_of_payload(details.get("Result"))
+            error = details.get("Error") or {}
+            raise CallableRuntimeError(
+                error.get("ErrorMessage") or error.get("ErrorType") or ""
+            )
         self._checkpoint("START", identifier, name, 1)
         attempt = 1
         # Every attempt, and every interval between two of them, is spent INSIDE the
@@ -1655,7 +1777,11 @@ def durable_execution(handler=None, **options):
 
     def decorate(target):
         def invoke(event, context):
-            return target(event, DurableContext(context))
+            # The state the run BEGINS FROM travels in the event: an invocation that continues
+            # an execution is handed the operations it has already taken, and the context
+            # answers each of them from that record rather than taking it again
+            # ([`_replayed_operations`]).
+            return target(event, DurableContext(context, replay=_replayed_operations(event)))
 
         invoke.durable_execution = True
         return _named_like(invoke, target)

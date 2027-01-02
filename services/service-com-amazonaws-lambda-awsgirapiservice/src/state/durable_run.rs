@@ -64,42 +64,171 @@ const OPERATIONS_MEMBER: &str = "Operations";
 /// See [`OPERATIONS_MEMBER`].
 const NEXT_MARKER_MEMBER: &str = "NextMarker";
 
-/// The `OperationStatus` of the execution's own operation while the execution is running
-/// (`smithy_query(query="shape", shape="OperationStatus")`: `STARTED`, …), which is the status
-/// `GetDurableExecutionState` reports it in from its `ExecutionStarted` event.
-const OPERATION_STATUS_STARTED: &str = "STARTED";
-
 /// The EXECUTION STATE a run begins from: the operations the execution has already taken, as
 /// the `Operation` documents every reader of them reports.
 ///
-/// A run is handed its event when the execution STARTS, and the one operation an execution
-/// holds then is the execution ITSELF — the operation `GetDurableExecutionState` reports under
-/// the execution's own id, folded from the `ExecutionStarted` event the start appends
-/// ([`super::FunctionRecord::start_durable_execution`]) — so that is what this document
-/// carries. It is read off the stored execution rather than composed from the request: an
-/// execution whose history does not open with that event reports no operation at all.
+/// A durable execution outlives the invocations that run it, and a run is handed the state it
+/// BEGINS FROM so the handler resumes past the operations already taken rather than taking them
+/// again: that is what makes a further invocation of a durable function a REPLAY. So the
+/// document carries every operation the execution holds, folded from its history exactly as
+/// `GetDurableExecutionState` reports them
+/// ([`crate::ops::get_durable_execution_state::operations_of`], which is also where a context
+/// that has completed hides the children a replay does not resume from). A freshly started
+/// execution holds one operation, the execution ITSELF, folded from the `ExecutionStarted`
+/// event its start appended.
+///
+/// Nothing is composed from the request: an execution whose history does not open with that
+/// event reports no operation at all.
 #[must_use]
 pub fn initial_execution_state(execution: &DurableExecutionRecord) -> ::serde_json::Value {
-    let operations: Vec<::serde_json::Value> = execution
-        .history
-        .iter()
-        .filter_map(|event| {
-            let details = event.execution_started_details.as_ref()?;
-            Some(::serde_json::json!({
-                "Id": execution.execution_id,
-                "Type": super::durable_steps::EXECUTION_TYPE,
-                "Status": OPERATION_STATUS_STARTED,
-                "StartTimestamp": event.event_timestamp.map(|at| at.as_secs_f64()),
-                "ExecutionDetails": { "InputPayload": details.input.payload },
-            }))
-        })
-        .collect();
+    let operations: Vec<::serde_json::Value> =
+        crate::ops::get_durable_execution_state::operations_of(execution)
+            .iter()
+            .map(operation_document)
+            .collect();
     ::serde_json::json!({
         OPERATIONS_MEMBER: operations,
         // Every operation the execution holds is reported in the one document, so no further
         // page of them is announced.
         NEXT_MARKER_MEMBER: ::serde_json::Value::Null,
     })
+}
+
+/// ONE operation of that state, under the MODEL's own member names
+/// (`smithy_query(query="shape", shape="Operation")`): what identifies it, where it stands, and
+/// the one details member of its own type.
+///
+/// The members are the model's because the state a run is handed is the state every reader of
+/// the execution is answered — a handler replaying from it and a client reading
+/// `GetDurableExecutionState` read one description of one operation.
+fn operation_document(operation: &crate::ops::Operation) -> ::serde_json::Value {
+    let mut document = ::serde_json::Map::new();
+    let mut text = |member: &str, value: Option<&String>| {
+        if let Some(value) = value {
+            document.insert(
+                member.to_string(),
+                ::serde_json::Value::String(value.clone()),
+            );
+        }
+    };
+    text("Id", Some(&operation.id));
+    text("Type", Some(&operation.r#type));
+    text("Status", Some(&operation.status));
+    text("Name", operation.name.as_ref());
+    text("ParentId", operation.parent_id.as_ref());
+    text("SubType", operation.sub_type.as_ref());
+    document.insert(
+        "StartTimestamp".to_string(),
+        ::serde_json::json!(operation.start_timestamp.as_secs_f64()),
+    );
+    if let Some(ended) = operation.end_timestamp {
+        document.insert(
+            "EndTimestamp".to_string(),
+            ::serde_json::json!(ended.as_secs_f64()),
+        );
+    }
+    if let Some(details) = &operation.execution_details {
+        document.insert(
+            "ExecutionDetails".to_string(),
+            ::serde_json::json!({ "InputPayload": details.input_payload }),
+        );
+    }
+    if let Some(details) = &operation.context_details {
+        document.insert(
+            "ContextDetails".to_string(),
+            ::serde_json::json!({
+                "ReplayChildren": details.replay_children,
+                "Result": details.result,
+                "Error": details.error.as_ref().map(error_members),
+            }),
+        );
+    }
+    if let Some(details) = &operation.step_details {
+        document.insert(
+            "StepDetails".to_string(),
+            ::serde_json::json!({
+                "Attempt": details.attempt,
+                "Result": details.result,
+                "Error": details.error.as_ref().map(error_members),
+            }),
+        );
+    }
+    if let Some(details) = &operation.wait_details {
+        document.insert(
+            "WaitDetails".to_string(),
+            ::serde_json::json!({
+                "ScheduledEndTimestamp": details
+                    .scheduled_end_timestamp
+                    .map(|at| at.as_secs_f64()),
+            }),
+        );
+    }
+    if let Some(details) = &operation.callback_details {
+        document.insert(
+            "CallbackDetails".to_string(),
+            ::serde_json::json!({
+                "CallbackId": details.callback_id,
+                "Result": details.result,
+                "Error": details.error.as_ref().map(error_members),
+            }),
+        );
+    }
+    if let Some(details) = &operation.chained_invoke_details {
+        document.insert(
+            "ChainedInvokeDetails".to_string(),
+            ::serde_json::json!({
+                "Result": details.result,
+                "Error": details.error.as_ref().map(error_members),
+            }),
+        );
+    }
+    ::serde_json::Value::Object(document)
+}
+
+/// The members of the `ErrorObject` an operation that FAILED carries, under the model's own
+/// names ([`ERROR_MESSAGE_MODELLED`] and the rest) — the same error object every read of that
+/// operation reports.
+fn error_members(error: &ErrorObject) -> ::serde_json::Value {
+    ::serde_json::json!({
+        ERROR_MESSAGE_MODELLED: error.error_message,
+        ERROR_TYPE_MODELLED: error.error_type,
+        ERROR_DATA_MODELLED: error.error_data,
+        STACK_TRACE_MODELLED: error.stack_trace,
+    })
+}
+
+/// The EVENT the invocation that CONTINUES the durable execution `name` of `function` is
+/// handed, and `None` for an execution the store no longer holds or that can take no further
+/// run.
+///
+/// A durable execution outlives the invocations that run it: an invocation the platform ended
+/// at a bound of TIME leaves an execution that still owes its own `ExecutionTimeout` RUNNING,
+/// and what continues it is a further invocation of the handler — handed the execution's own
+/// handle, its CURRENT checkpoint token and the operations it has already taken
+/// ([`initial_execution_state`]), so the handler resumes past them rather than taking them
+/// again. The event is composed from the payload the execution was STARTED with, which is the
+/// input every invocation of it runs on.
+#[must_use]
+pub fn continuation_event(
+    state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
+    function: &str,
+    name: &str,
+) -> Option<Vec<u8>> {
+    let store = state.lock();
+    let record = store.functions.get(function)?;
+    let execution = record.durable_executions.get(name)?;
+    if !execution.is_live() {
+        return None;
+    }
+    let arn = record.durable_execution_arn(execution);
+    let token = execution.current_checkpoint_token()?.to_string();
+    let begins_from = initial_execution_state(execution);
+    Some(durable_handler_event(
+        &execution.input_payload,
+        &arn,
+        &token,
+        &begins_from,
+    ))
 }
 
 /// The EVENT the handler of a durable invocation is given: the payload the caller sent, with
@@ -400,14 +529,33 @@ pub fn run_outcome(run: &Result<Invoked, Unrunnable>) -> DurableOutcome {
 /// Settle the durable execution `name` of `function` on `outcome`, if the store still holds
 /// it, and report what the execution came to: its `Status` and the error it holds.
 ///
-/// Nothing is created here: an execution the store no longer holds — a function deleted
-/// while its invocation ran — is one there is nothing to settle, and nothing is reported for
-/// it.
+/// Reported by a run whose own invocation is not stated, so the invocation's end is not
+/// recorded ([`settle_of_invocation`]).
 pub fn settle(
     state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
     function: &str,
     name: &str,
     outcome: &DurableOutcome,
+) -> Option<(String, Option<ErrorObject>)> {
+    settle_of_invocation(state, function, name, outcome, None)
+}
+
+/// [`settle`] for a run whose own INVOCATION is stated, which is every run this service makes.
+///
+/// Nothing is created here: an execution the store no longer holds — a function deleted
+/// while its invocation ran — is one there is nothing to settle, and nothing is reported for
+/// it.
+///
+/// The invocation ENDED by producing this outcome, so the execution's history records its end
+/// before what the execution came to ([`super::durable_callbacks::record_invocation_completed`]):
+/// a durable execution outlives the invocations that run it, so the invocation that ran it to a
+/// terminal status is recorded as having ended exactly as one that suspended on a callback is.
+pub fn settle_of_invocation(
+    state: &::engine::ServiceState<ComAmazonawsLambdaAwsgirapiserviceState>,
+    function: &str,
+    name: &str,
+    outcome: &DurableOutcome,
+    invocation: Option<&super::durable_callbacks::RunningInvocation>,
 ) -> Option<(String, Option<ErrorObject>)> {
     let mut store = state.lock();
     let now = SystemTime::now();
@@ -420,6 +568,21 @@ pub fn settle(
     // at that earlier instant, and a run a bound of time ended just before that instant
     // leaves the execution to the timeout it still owes ([`DurableOutcome::OutOfTime`]).
     execution.materialize(now);
+    // The invocation's own end, recorded while the history is still the one this run's
+    // execution keeps: an execution that has already ended takes no further event, so an
+    // invocation reporting an outcome to a closed execution records nothing.
+    if let Some(invocation) = invocation.filter(|_| execution.is_live()) {
+        let ended_with = match outcome {
+            DurableOutcome::Succeeded(_) => None,
+            DurableOutcome::Failed(error) | DurableOutcome::OutOfTime(error) => Some(error),
+        };
+        super::durable_callbacks::record_invocation_completed(
+            execution,
+            invocation,
+            ended_with,
+            super::execution_instant(now),
+        );
+    }
     execution.settle(outcome, now);
     Some((execution.status.clone(), execution.error.clone()))
 }

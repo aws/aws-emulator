@@ -67,10 +67,10 @@
 //! (`smithy_query(query="operation",operation="InvokeAsync")`), and it carries nothing a
 //! durable invocation is made with: no `InvocationType`, no `DurableExecutionName` to name the
 //! execution it would start, and no header for the `DurableExecutionArn` the start answers. So
-//! a durable function does not support being invoked that way at all, which is the modelled
-//! `ModeNotSupportedException` (400, "the Lambda function doesn't support the invocation mode
-//! requested") rather than a parameter's fault
-//! ([`durable_invoke_async_refusal`]). An invocation Lambda refuses queues nothing and starts
+//! a durable function is not invoked that way at all: the request body names work this entry
+//! point cannot start, which is the modelled `InvalidRequestContentException` (400) carrying the
+//! sentence AWS words that refusal with ([`DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE`], applied
+//! by [`durable_invoke_async_refusal`]). An invocation Lambda refuses queues nothing and starts
 //! no execution.
 
 use super::*;
@@ -177,18 +177,17 @@ pub const DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE: &str =
      30 minutes.";
 
 /// The sentence a durable function invoked through the deprecated `InvokeAsync` entry point is
-/// refused with: AWS's own fixed text for this error class, which the modelled exception's own
-/// documentation states — `smithy_query(query="shape",shape="ModeNotSupportedException")`: "The
-/// Lambda function doesn't support the invocation mode requested." It carries nothing of the
-/// request, because what it refuses is the function being durable at all rather than any value
-/// the request names, and it names no operation, because the sentence is the class's.
+/// refused with: AWS's own fixed text for this refusal, which names the entry point and the kind
+/// of function it cannot invoke and nothing of the request — what it refuses is the function
+/// being durable at all rather than any value the request names.
 ///
 /// Recorded behaviour: corpus `simparity-behavioral-aws-v1`, trace
-/// `lambda.invoke-async-of-durable-function-rejected`, where the call is REFUSED rather than
-/// answered the deprecated operation's own `202`. The recording's own assertion does not
-/// disclose the sentence it expects, so the text here is the model's.
+/// `lambda.invoke-async-of-durable-function-rejected`, where `InvokeAsync` of a function
+/// configured with a `DurableConfig` — by bare name and as `<name>:$LATEST` alike — is answered
+/// `400 InvalidRequestContentException` with `message` exactly this, rather than the deprecated
+/// operation's own `202`.
 pub const DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE: &str =
-    "The Lambda function doesn't support the invocation mode requested.";
+    "You cannot invoke a durable function using InvokeAsync.";
 
 /// The refusal an `InvokeAsync` owes for the function it addresses, and `None` when the
 /// invocation may be queued.
@@ -196,8 +195,8 @@ pub const DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE: &str =
 /// `durable_config` is the durable configuration of the version the invocation RESOLVED: a
 /// durable function is invoked through `Invoke`, which carries the members a durable invocation
 /// is made with and answers the handle the execution is addressed by, so the deprecated entry
-/// point supports no invocation of one at all
-/// ([`DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE`]). Every other function takes the event as it
+/// point invokes none of them at all ([`DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE`], carried by
+/// the modelled `InvalidRequestContentException`). Every other function takes the event as it
 /// always did.
 ///
 /// A READ of the configuration: it decides, and changes nothing.
@@ -450,8 +449,8 @@ mod tests {
             if *refused {
                 assert_eq!(
                     stated.as_deref(),
-                    Some(DURABLE_INVOKE_ASYNC_UNSUPPORTED_MESSAGE),
-                    "case {case:?}: expected the service's own sentence, got {stated:?}"
+                    Some("You cannot invoke a durable function using InvokeAsync."),
+                    "case {case:?}: expected AWS's own sentence, got {stated:?}"
                 );
             }
         }

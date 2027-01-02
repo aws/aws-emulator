@@ -2,21 +2,24 @@
 
 //! The TENANT a durable execution belongs to, end to end over `Invoke`.
 //!
-//! RULE: a durable execution is the state of ONE tenant's work. "If you invoke a durable
-//! function using a name that already exists with the same payload, Lambda returns the
-//! existing execution instead of creating a duplicate. If the payload differs, Lambda returns
-//! a DurableExecutionAlreadyStartedException error" (`Invoke$DurableExecutionName`) — and
-//! being answered with an existing execution's ARN and its stored result is an answer only the
-//! tenant that started it may be given. So a start under a name another tenant already holds
-//! is the modelled `DurableExecutionAlreadyStartedException` (HTTP 409), carrying nothing of
-//! that other tenant's execution, while a repeat of the SAME tenant is de-duplicated onto its
-//! own execution and answered with it where it carries that execution's own payload, and
-//! refused — naming that execution — where it carries another.
+//! RULE: a durable execution's NAME identifies it within the FUNCTION and not within a tenant —
+//! "each durable execution name must be unique within the function"
+//! (`Invoke$DurableExecutionAlreadyStartedException`) — so an invocation naming an execution the
+//! function already holds starts nothing whatever `TenantId` it carries, and is answered that
+//! execution's own `DurableExecutionArn`. What the repeat CARRIES is weighed only where the
+//! invocation waits for the outcome of the work it describes: a synchronous one carrying another
+//! payload than the held execution was started with cannot be answered that execution's outcome,
+//! so it is the modelled `DurableExecutionAlreadyStartedException` (HTTP 409) naming that
+//! execution's ARN, while an asynchronous one — whose "API response only includes a status
+//! code" — is de-duplicated onto it. What the execution keeps the tenant for is whose work it
+//! is: every run of it is served for that tenant, and what it came to is answered to that tenant
+//! alone.
 //!
 //! The rows differ along what the rule generalises over: which tenant invokes (the one that
 //! started the execution, another tenant, a third one), whether the name is one already held,
-//! and whether the payload is the same one. The function is configured for TENANT ISOLATION,
-//! because an invocation that names a tenant is an invocation of such a function.
+//! whether the payload is the same one, and whether the invocation waits for the outcome. The
+//! function is configured for TENANT ISOLATION, because an invocation that names a tenant is an
+//! invocation of such a function.
 //!
 //! The test RUNS handlers, so it takes the one invocation stream the suites that run handlers
 //! share ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]): this emulator serves
@@ -212,16 +215,21 @@ async fn create_function(engine: &Arc<engine::InMemoryEngine>, router: &MultiSer
     }
 }
 
-/// One `Invoke` naming a durable execution, as `tenant` when it names one.
-async fn invoke(
+/// One `Invoke` naming a durable execution, as `tenant` when it names one; `invocation_type` is
+/// the mode it is made in, and an empty one leaves the header off (the default, `RequestResponse`).
+async fn invoke_as(
     router: &MultiServiceRouter,
     name: &str,
     tenant: Option<&str>,
     mark: &str,
+    invocation_type: &str,
 ) -> Answer {
     let mut headers: Vec<(&str, &str)> = vec![("x-amz-durable-execution-name", name)];
     if let Some(tenant) = tenant {
         headers.push(("x-amz-tenant-id", tenant));
+    }
+    if !invocation_type.is_empty() {
+        headers.push(("x-amz-invocation-type", invocation_type));
     }
     call(
         router,
@@ -233,8 +241,18 @@ async fn invoke(
     .await
 }
 
+/// The same, synchronously — the mode whose caller waits for the execution's outcome.
+async fn invoke(
+    router: &MultiServiceRouter,
+    name: &str,
+    tenant: Option<&str>,
+    mark: &str,
+) -> Answer {
+    invoke_as(router, name, tenant, mark, "").await
+}
+
 #[tokio::test]
-async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
+async fn a_durable_execution_name_is_the_functions_and_not_one_tenants() {
     let _stream = crate::invoke_request_id::one_invocation_stream_at_a_time().await;
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
@@ -263,45 +281,86 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         "case \"the tenant that starts it\": expected the handler's own answer, got {alpha_result}"
     );
 
-    // ANOTHER tenant naming the same execution with the same payload is refused the name, and
-    // is told nothing of the execution the first tenant holds.
-    let refused = invoke(&router, SHARED_NAME, Some(TENANT_BETA), TENANT_ALPHA).await;
+    // ANOTHER tenant naming the same execution with the same payload is answered that
+    // execution: the name is the function's, so nothing of a second one is started. What that
+    // execution CAME TO is its own tenant's, so the repeat is answered the handle and no
+    // payload of the work another tenant's invocation did.
+    let shared = invoke(&router, SHARED_NAME, Some(TENANT_BETA), TENANT_ALPHA).await;
+    assert_eq!(
+        (
+            shared.status,
+            shared.header("x-amz-durable-execution-arn"),
+            shared.text(),
+        ),
+        (200, Some(alpha_arn.clone()), String::new()),
+        "case \"another tenant, the same name and payload\": expected the execution the name \
+         addresses and none of its data, got {} {}",
+        shared.status,
+        shared.text()
+    );
+
+    // …and so is an invocation of a THIRD tenant: one name names one execution within the
+    // function, whoever started it.
+    let third = invoke(&router, SHARED_NAME, Some(TENANT_GAMMA), TENANT_ALPHA).await;
+    assert_eq!(
+        (
+            third.status,
+            third.header("x-amz-durable-execution-arn"),
+            third.text(),
+        ),
+        (200, Some(alpha_arn.clone()), String::new()),
+        "case \"a third tenant, the same name and payload\": expected the execution the name \
+         addresses and none of its data, got {} {}",
+        third.status,
+        third.text()
+    );
+
+    // Another tenant naming it with ANOTHER payload, asynchronously, is answered that same
+    // execution too: an invocation whose answer "only includes a status code" waits for no
+    // outcome, so nothing of the work it describes is being asked for.
+    let unwaited = invoke_as(
+        &router,
+        SHARED_NAME,
+        Some(TENANT_BETA),
+        "another-payload",
+        "Event",
+    )
+    .await;
+    assert_eq!(
+        (
+            unwaited.status,
+            unwaited.header("x-amz-durable-execution-arn"),
+        ),
+        (202, Some(alpha_arn.clone())),
+        "case \"another tenant, another payload, not waited for\": expected the execution the \
+         name addresses, got {} {}",
+        unwaited.status,
+        unwaited.text()
+    );
+
+    // But a SYNCHRONOUS invocation naming it with another payload cannot be answered that
+    // execution's outcome, so it is refused the name — and the refusal carries the ARN of the
+    // execution already started, whichever tenant started it.
+    let refused = invoke(&router, SHARED_NAME, Some(TENANT_BETA), "another-payload").await;
     assert_eq!(
         (refused.status, refused.error_code().as_str()),
         (CONFLICT_STATUS, ALREADY_STARTED),
-        "case \"another tenant, the same name\": expected {CONFLICT_STATUS} {ALREADY_STARTED}, \
-         got {} {}",
+        "case \"another tenant, another payload, waited for\": expected {CONFLICT_STATUS} \
+         {ALREADY_STARTED}, got {} {}",
         refused.status,
         refused.text()
     );
-    assert_eq!(
-        refused.header("x-amz-durable-execution-arn"),
-        None,
-        "case \"another tenant, the same name\": expected no ARN of the other tenant's \
-         execution, got {}",
-        refused.text()
-    );
     assert!(
-        !refused.text().contains(&alpha_arn),
-        "case \"another tenant, the same name\": expected nothing of {alpha_arn} in the \
-         refusal, got {}",
+        refused
+            .text()
+            .contains(&format!("Execution already started: {alpha_arn}")),
+        "case \"another tenant, another payload, waited for\": the refusal must name the \
+         execution already started, got {}",
         refused.text()
     );
 
-    // And so is an invocation of a THIRD tenant: each tenant's namespace is its own, and a
-    // name one of them holds is held against every other.
-    let untenanted = invoke(&router, SHARED_NAME, Some(TENANT_GAMMA), TENANT_ALPHA).await;
-    assert_eq!(
-        (untenanted.status, untenanted.error_code().as_str()),
-        (CONFLICT_STATUS, ALREADY_STARTED),
-        "case \"a third tenant, the same name\": expected {CONFLICT_STATUS} {ALREADY_STARTED}, \
-         got {} {}",
-        untenanted.status,
-        untenanted.text()
-    );
-
-    // The tenant that started it is still de-duplicated onto its OWN execution: the same ARN
-    // and the same answer, with no second run.
+    // The tenant that started it is de-duplicated onto that execution the same way: the same
+    // ARN and the same answer, with no second run.
     let repeated = invoke(&router, SHARED_NAME, Some(TENANT_ALPHA), TENANT_ALPHA).await;
     assert_eq!(
         repeated.status,
@@ -322,8 +381,8 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         "case \"the same tenant again\": expected the answer that execution already came to"
     );
 
-    // A tenant refused one name is not shut out of the function: a name nobody holds starts
-    // its own execution, under an ARN of its own.
+    // A name NOBODY holds starts its own execution, under an ARN of its own, whichever tenant
+    // names it: the name is the function's and an unheld one is free.
     let own = invoke(&router, OWN_NAME, Some(TENANT_BETA), TENANT_BETA).await;
     assert_eq!(
         own.status,
@@ -348,9 +407,9 @@ async fn a_durable_execution_name_is_scoped_to_the_tenant_that_started_it() {
         own.text()
     );
 
-    // A repeat of the owner's own name carrying ANOTHER payload starts no duplicate either: it
-    // describes work the held name does not stand for, so the name is reported as already taken
-    // by the execution it addresses, which the refusal names.
+    // A repeat of the starting tenant's own name carrying ANOTHER payload, waited for, starts no
+    // duplicate either: it describes work the held name does not stand for, so the name is
+    // reported as already taken by the execution it addresses, which the refusal names.
     let differing = invoke(&router, SHARED_NAME, Some(TENANT_ALPHA), "another-payload").await;
     assert_eq!(
         (differing.status, differing.error_code().as_str()),

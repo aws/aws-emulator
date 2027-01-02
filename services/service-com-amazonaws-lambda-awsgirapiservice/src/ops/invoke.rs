@@ -22,9 +22,10 @@
 //! answers the ARN that execution is addressed by: "The ARN of the durable execution that
 //! was started. This is returned when invoking a durable function and provides a unique
 //! identifier for tracking the execution." `ListDurableExecutionsByFunction` reports the
-//! execution from that moment on, a repeat of a live name carrying the same payload
-//! answers the execution already started rather than a duplicate, and one carrying a
-//! different payload is the modelled `DurableExecutionAlreadyStartedException`.
+//! execution from that moment on, and a start naming an execution the function already
+//! holds starts no duplicate: it answers that execution, except where the call WAITS for the
+//! outcome of other work than the execution was started with, which is the modelled
+//! `DurableExecutionAlreadyStartedException` (see [`start_durable_execution`]).
 //!
 //! Whether the invocation happens AT ALL is decided before any of that, by Lambda's
 //! recursive-loop guardrail: an invocation that arrives as part of a request chain which
@@ -889,6 +890,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &crate::state::DurableExecutionStartContext {
                     tenant_id: input.tenant_id.as_deref(),
                     trace_header: Some(invocation_trace.header.as_str()),
+                    // "The API response only includes a status code": this invocation is
+                    // answered that its request was accepted rather than the outcome of the
+                    // execution it names, so a name the function already holds is answered
+                    // with that execution whatever payload this call carries
+                    // (`crate::state::FunctionRecord::start_durable_execution_for_tenant`).
+                    awaits_the_outcome: false,
                 },
                 now,
             )?;
@@ -1270,8 +1277,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this invocation is answered, however it ends. "Keep the connection open until the
         // function returns a response or times out": this caller's own call is what the
         // execution's span is spent inside, so the answer is where its capacity goes back
-        // (`crate::state::execution_slot`).
-        let _slot = slot;
+        // (`crate::state::execution_slot`). The run of a DURABLE execution outlives this call,
+        // so the slot travels onto the task that makes it and is released when the RUN ends
+        // rather than when the connection does.
+        let mut slot = Some(slot);
         let executed_version = invocation.executed_version.clone();
         // The invocation is admitted to the function at this point, so it is metered before
         // the run is attempted: the datapoint counts this invocation request, and reports
@@ -1324,6 +1333,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .trace
                             .as_ref()
                             .map(|trace| trace.header.as_str()),
+                        // "Keep the connection open until the function returns a response":
+                        // this invocation is answered the OUTCOME of the execution it names, so
+                        // a name the function already holds carrying other work than that
+                        // execution was started with cannot be answered at all
+                        // (`crate::state::FunctionRecord::start_durable_execution_for_tenant`).
+                        awaits_the_outcome: true,
                     },
                     now,
                 )?,
@@ -1412,28 +1427,78 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checkpointed onto that execution's history as it takes them
         // (`crate::state::durable_steps`), which is how the durable-execution SDK this
         // runtime ships records what the handler did.
+        //
+        // THIS invocation, whose own end the execution's history records — when the handler
+        // suspends on work outside the execution, and when the run it is settles that
+        // execution (`crate::state::durable_callbacks::record_invocation_completed`).
+        let running = crate::state::RunningInvocation {
+            request_id: invocation.request_id.clone(),
+            started: ::std::time::SystemTime::now(),
+        };
         let journal = started_durable.execution_name.as_ref().map(|name| {
             crate::state::DurableStepJournal::new(&state, &function_name, name)
+                .of_invocation(running.clone())
         });
-        let invoked = crate::state::run_invocation(invocation, journal).await;
         // The run was the durable execution's own, so the execution ends in the status this
         // invocation came to: a caller polling the handle it was answered sees a terminal
         // status rather than `RUNNING` for ever (`crate::state::durable_run`).
-        let settled = match &started_durable.execution_name {
+        //
+        // A durable execution OUTLIVES the call that started it — it is the handle "for tracking
+        // the execution", which every durable-execution operation addresses and which a client
+        // reads long after this response — so the run and the settling it owes do not belong to
+        // this REQUEST: they happen on a task of their own, and this call awaits the answer from
+        // it. A caller that goes away (a timed-out client, a dropped connection) therefore leaves
+        // the execution settled on what its run came to rather than parked `RUNNING` with nothing
+        // left to end it.
+        //
+        // The task adds no unbounded work: this invocation has already been ADMITTED into the
+        // function's concurrency slot above, and what the task does is the one run that admission
+        // allows — bounded by its own span, its memory claim and this host's ceiling on a run
+        // (`crate::state::execution::run_invocation`), which is also what ends it if nobody is
+        // waiting for its answer any more.
+        let (invoked, settled) = match started_durable.execution_name.clone() {
             Some(name) => {
-                let settled = crate::state::durable_run::settle(
-                    &state,
-                    &function_name,
-                    name,
-                    &crate::state::durable_run::run_outcome(&invoked),
-                );
+                let settling = ::engine::ServiceState::clone(&state);
+                let settling_function = function_name.clone();
+                let settling_invocation = running.clone();
+                // The slot follows the RUN: an execution that outlives this call holds the
+                // function's capacity for as long as its run does, so a caller that goes away
+                // does not hand that capacity back while the handler is still running
+                // (`crate::state::execution_slot::hold_for_the_rest_of_the_execution`).
+                let held = slot.take();
+                let run = ::tokio::spawn(async move {
+                    let _slot = held;
+                    let invoked = crate::state::run_invocation(invocation, journal).await;
+                    let settled = crate::state::durable_run::settle_of_invocation(
+                        &settling,
+                        &settling_function,
+                        &name,
+                        &crate::state::durable_run::run_outcome(&invoked),
+                        Some(&settling_invocation),
+                    );
+                    (invoked, settled)
+                });
+                let (invoked, settled) = run.await.unwrap_or_else(|error| {
+                    (
+                        Err(crate::state::Unrunnable::Internal(format!(
+                            "the run of this durable execution could not be awaited: {error}"
+                        ))),
+                        None,
+                    )
+                });
                 // Both statuses the execution moved into during this call — `RUNNING` and the
                 // one its run settled on — are recorded here, and the clock this store runs
-                // publishes each as its own event off this response path.
+                // publishes each as its own event off this response path. The clock armed when
+                // the execution was registered is what publishes the terminal one for a caller
+                // that has gone away: it stands down only once no execution is still in flight
+                // and nothing is left unpublished (`crate::state::durable_events`).
                 crate::state::durable_events::publish(&*self.engine, ctx.callback());
-                settled
+                (invoked, settled)
             }
-            None => None,
+            None => (
+                crate::state::run_invocation(invocation, journal).await,
+                None,
+            ),
         };
         let invoked = invoked.map_err(unrunnable)?;
         // What a SYNCHRONOUS invocation answers is what the execution it started came to, and
@@ -1511,12 +1576,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// execution that has reached neither — one still running, started by an asynchronous
 /// invocation — has produced no answer yet, so there is none to report.
 ///
-/// `tenant_id` is the `TenantId` the repeat carried: an execution is one tenant's own work, so
-/// only the tenant that started it is answered from it. A start can reach this at all only
-/// when it de-duplicated onto an execution of the same tenant
-/// ([`crate::state::FunctionRecord::start_durable_execution_for_tenant`]), and the same
-/// reading is made again here, so no answer of one tenant's execution is ever rendered for
-/// another.
+/// The execution is the one the NAME addresses within the function, whoever started it: a
+/// durable execution name "must be unique within the function", so the handle a repeat is
+/// answered is that one execution's
+/// ([`crate::state::FunctionRecord::start_durable_execution_for_tenant`]).
+///
+/// What it came to is the answer of the TENANT whose work it is: `tenant_id` is the `TenantId`
+/// the repeat carried, and a repeat from another tenant is answered the handle and nothing of
+/// the data that tenant's work produced — the recorded behaviour of a cross-tenant repeat is an
+/// asynchronous one, whose answer "only includes a status code" and carries no payload at all,
+/// so nothing here renders one tenant's result for another.
 fn deduplicated_answer(
     state: &::engine::ServiceState<crate::state::ComAmazonawsLambdaAwsgirapiserviceState>,
     function: &str,
@@ -1734,14 +1803,15 @@ fn unrunnable(why: crate::state::Unrunnable) -> InvokeError {
 ///
 /// The name is the one the request named, or a generated one: "If not specified, Lambda
 /// generates a unique identifier automatically." A name the function already holds never
-/// starts a second execution — the one already started answers the repeat that carries the
-/// same payload, and the repeat whose payload differs is the modelled
-/// `DurableExecutionAlreadyStartedException`. `tenant_id` is the `TenantId` the invocation
-/// named, which is part of whose execution a held name is (see
-/// [`crate::state::FunctionRecord::start_durable_execution`]). `context` carries what else the
-/// starting invocation contributes to the execution: the `TenantId` it named, which is part of
-/// whose execution a held name is, and the X-Ray tracing header it runs under, which the
-/// execution keeps and `GetDurableExecution` reports.
+/// starts a second execution — the one already started answers the repeat — and a SYNCHRONOUS
+/// start, which is answered that execution's outcome, carrying another payload than the held
+/// execution was started with is the modelled `DurableExecutionAlreadyStartedException`.
+/// `context` carries what else the
+/// starting invocation contributes to the execution: the `TenantId` it named, which is the
+/// tenant whose work the execution is, the X-Ray tracing header it runs under, which the
+/// execution keeps and `GetDurableExecution` reports, and whether this invocation waits for the
+/// execution's outcome (see
+/// [`crate::state::FunctionRecord::start_durable_execution_for_tenant`]).
 ///
 /// `executed_version` is the version THIS invocation resolved to and runs on — a version
 /// number or `$LATEST`, never the qualifier the call named, since the modelled
@@ -1813,14 +1883,7 @@ fn start_durable_execution(
                     // ALREADY STARTED under the name the request asked for — which is how a
                     // client recovers the in-flight execution from the refusal, since the
                     // ARN is the handle every read of a durable execution is addressed by.
-                    // A name another TENANT holds carries no ARN here, because nothing of
-                    // that tenant's execution is this caller's to be told
-                    // (`crate::state::DurableExecutionStart::NameAlreadyStarted`): the
-                    // refusal then names the execution the caller itself asked for.
-                    message: Some(format!(
-                        "{ALREADY_STARTED_PREFIX}{}",
-                        existing.as_deref().unwrap_or(&name)
-                    )),
+                    message: Some(format!("{ALREADY_STARTED_PREFIX}{existing}")),
                 },
             )
             .into(),

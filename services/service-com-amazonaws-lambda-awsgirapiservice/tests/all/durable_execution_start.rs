@@ -187,12 +187,16 @@ pub(crate) fn is_execution_name(name: &str) -> bool {
 
 /// Create the function `name`, publishing a version and an alias so every qualifier form
 /// resolves, and bring it to the state an invocation needs. `durable` gives it the
-/// `DurableConfig` that makes it a durable function.
-async fn create_invokable_function(
+/// `DurableConfig` that makes it a durable function, bounded by `execution_timeout` seconds —
+/// which decides whether it may be invoked SYNCHRONOUSLY at all, since a durable execution
+/// allowed to run past thirty minutes takes asynchronous starts only
+/// (`state::durable_function_support`).
+async fn create_invokable_function_with(
     router: &smithy_server_runtime::MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
     name: &str,
     durable: bool,
+    execution_timeout: u64,
 ) {
     let mut body = json!({
         "FunctionName": name,
@@ -203,7 +207,8 @@ async fn create_invokable_function(
         "Code": { "ZipFile": zip_file(&package_bytes(64)) },
     });
     if durable {
-        body["DurableConfig"] = json!({ "KMSKeyArn": KMS_KEY, "ExecutionTimeout": 3_600 });
+        body["DurableConfig"] =
+            json!({ "KMSKeyArn": KMS_KEY, "ExecutionTimeout": execution_timeout });
     }
     let created = create_function(router, &body).await;
     assert_eq!(
@@ -228,6 +233,17 @@ async fn create_invokable_function(
         String::from_utf8_lossy(&alias.body)
     );
     make_activation_due(engine);
+}
+
+/// [`create_invokable_function_with`] under the longest `ExecutionTimeout` a durable execution
+/// may be given, which is what most of these rows start their executions under.
+async fn create_invokable_function(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
+    name: &str,
+    durable: bool,
+) {
+    create_invokable_function_with(router, engine, name, durable, 3_600).await;
 }
 
 /// One row of the start table: how the function is configured and addressed, the name the
@@ -505,11 +521,15 @@ async fn an_accepted_invocation_starts_the_durable_execution_it_addresses() {
 }
 
 /// One row of the repeat table: the payload the start carried, the payload the second
-/// invocation carries under the same name, and whether the two name the same work.
+/// invocation carries under the same name, and the `InvocationType` that second invocation is
+/// made with.
 struct RepeatCase {
     case: &'static str,
     first: &'static [u8],
     second: &'static [u8],
+    /// The `InvocationType` of the REPEAT: only a synchronous one waits for the outcome of the
+    /// work it describes, which is what a name bound to other work cannot be answered with.
+    repeat_type: &'static str,
 }
 
 impl RepeatCase {
@@ -518,63 +538,85 @@ impl RepeatCase {
     fn is_the_same_work(&self) -> bool {
         self.first == self.second
     }
+
+    /// Whether the repeat is the one the name cannot be answered for: other work than the held
+    /// execution was started with, asked for by a caller that waits for its outcome.
+    fn is_refused(&self) -> bool {
+        !self.is_the_same_work() && self.repeat_type == "RequestResponse"
+    }
 }
 
 /// The rows: a repeat with the identical payload (empty and non-empty), one carrying no payload
-/// where the start carried one and one carrying a payload where the start carried none, and one
-/// whose payload differs by a value and by its shape.
+/// where the start carried one and one carrying a payload where the start carried none, one
+/// whose payload differs by a value and by its shape — and, the other side of the rule, a
+/// differing payload asked for asynchronously, which is answered the execution the name
+/// addresses because nothing of its outcome is being waited for.
 fn repeat_cases() -> Vec<RepeatCase> {
     vec![
         RepeatCase {
             case: "the same empty payload",
             first: b"",
             second: b"",
+            repeat_type: "Event",
         },
         RepeatCase {
             case: "the same JSON payload",
             first: br#"{"wait_seconds":5}"#,
             second: br#"{"wait_seconds":5}"#,
+            repeat_type: "Event",
         },
         RepeatCase {
-            case: "a payload differing by one value",
+            case: "a payload differing by one value, waited for",
             first: br#"{"wait_seconds":5}"#,
             second: br#"{"wait_seconds":6}"#,
+            repeat_type: "RequestResponse",
         },
         RepeatCase {
-            case: "a payload of another shape",
+            case: "a payload of another shape, waited for",
             first: br#"{"wait_seconds":5}"#,
             second: b"[1,2,3]",
+            repeat_type: "RequestResponse",
         },
         RepeatCase {
-            case: "no payload at all where there was one",
+            case: "no payload at all where there was one, waited for",
             first: br#"{"wait_seconds":5}"#,
             second: b"",
+            repeat_type: "RequestResponse",
         },
         RepeatCase {
-            case: "a payload stated where the start stated none",
+            case: "a payload stated where the start stated none, waited for",
             first: b"",
             second: br#"{"wait_seconds":5}"#,
+            repeat_type: "RequestResponse",
+        },
+        RepeatCase {
+            case: "a payload differing by one value, not waited for",
+            first: br#"{"wait_seconds":5}"#,
+            second: br#"{"wait_seconds":6}"#,
+            repeat_type: "Event",
         },
     ]
 }
 
 /// RULE: a second invocation naming an execution the function already holds starts no duplicate
-/// — it is answered that execution's own ARN where it carries the input the execution was
-/// started with, and refused with the modelled `DurableExecutionAlreadyStartedException` (409),
-/// naming that execution, where it carries any other input. Either way the held execution keeps
-/// the input it was started with and nothing runs a second time.
+/// — it is answered that execution's own ARN, except where it WAITS for the outcome of other
+/// work than the execution was started with, which is refused with the modelled
+/// `DurableExecutionAlreadyStartedException` (409) naming that execution. Either way the held
+/// execution keeps the input it was started with and nothing runs a second time.
 ///
 /// The rows differ along what the rule generalises over: the payload the repeat carries against
 /// the one the start carried (identical, empty on either side, differing by one value and by its
-/// shape). The name another TENANT holds is refused too, carrying nothing of that tenant's
-/// execution, which `durable_execution_tenant_namespace` pins.
+/// shape) and the `InvocationType` the repeat is made with. The name is the FUNCTION's and not a
+/// tenant's, which `durable_execution_tenant_namespace` pins.
 #[tokio::test]
 async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
     for case in repeat_cases() {
         let engine = Arc::new(engine::InMemoryEngine::new());
         let router = router_on(&engine);
         let function = "durable-repeat";
-        create_invokable_function(&router, &engine, function, true).await;
+        // Bounded inside the span a synchronous durable invocation is served in, because the
+        // rows that are waited for are invoked that way.
+        create_invokable_function_with(&router, &engine, function, true, 900).await;
         let name = "repeated-execution";
 
         let first = invoke(&router, function, "", "Event", Some(name), case.first).await;
@@ -593,21 +635,19 @@ async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
             case.case
         );
 
-        let repeat = invoke(&router, function, "", "Event", Some(name), case.second).await;
-        if case.is_the_same_work() {
-            // "Lambda returns the existing execution instead of creating a duplicate": the
-            // repeat is answered the handle of the execution the name already addresses.
-            assert_eq!(
-                (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
-                (202, Some(arn.clone())),
-                "case {:?}: the repeat must answer the execution already started, got {} {}",
-                case.case,
-                repeat.status,
-                String::from_utf8_lossy(&repeat.body)
-            );
-        } else {
+        let repeat = invoke(
+            &router,
+            function,
+            "",
+            case.repeat_type,
+            Some(name),
+            case.second,
+        )
+        .await;
+        if case.is_refused() {
             // Another input under a name the function already holds is work the name does not
-            // stand for, so the name is reported as taken by the execution it names.
+            // stand for, so a caller waiting for that work's outcome is told the name is taken
+            // by the execution it names.
             assert_eq!(
                 (repeat.status, repeat.error_code()),
                 (409, "DurableExecutionAlreadyStartedException".to_string()),
@@ -623,6 +663,17 @@ async fn a_repeat_of_a_live_execution_name_starts_no_duplicate() {
                 Some(format!("Execution already started: {arn}")),
                 "case {:?}: the refusal must name the execution already started, got {}",
                 case.case,
+                String::from_utf8_lossy(&repeat.body)
+            );
+        } else {
+            // "Lambda returns the existing execution instead of creating a duplicate": the
+            // repeat is answered the handle of the execution the name already addresses.
+            assert_eq!(
+                (repeat.status, repeat.header(DURABLE_EXECUTION_ARN_HEADER)),
+                (202, Some(arn.clone())),
+                "case {:?}: the repeat must answer the execution already started, got {} {}",
+                case.case,
+                repeat.status,
                 String::from_utf8_lossy(&repeat.body)
             );
         }

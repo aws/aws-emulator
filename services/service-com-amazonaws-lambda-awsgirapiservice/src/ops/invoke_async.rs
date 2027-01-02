@@ -22,7 +22,7 @@
 //! A DURABLE function is not invoked through this entry point at all: it is the deprecated
 //! form of an asynchronous invocation ("for asynchronous function invocation, use Invoke")
 //! and carries nothing a durable invocation is made with, so such a request is refused with
-//! the modelled `ModeNotSupportedException` and queues nothing
+//! the modelled `InvalidRequestContentException` and queues nothing
 //! (`crate::state::durable_invoke_async_refusal`).
 //!
 //! ## Shape of an operation
@@ -400,8 +400,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) =
             crate::state::durable_invoke_async_refusal(resolved_config.durable_config.as_ref())
         {
-            return Err(InvokeAsyncErrorModeled::ModeNotSupportedException(
-                ModeNotSupportedException {
+            return Err(InvokeAsyncErrorModeled::InvalidRequestContentException(
+                InvalidRequestContentException {
                     r#type: None,
                     message: Some(message),
                 },

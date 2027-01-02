@@ -9,10 +9,10 @@
 //! own documentation says "for asynchronous function invocation, use `Invoke`", and it carries
 //! nothing a durable invocation is made with — no `InvocationType`, no `DurableExecutionName`
 //! naming the execution it would start, and no header for the `DurableExecutionArn` the start
-//! answers. So a durable function does not support being invoked that way at all, which is the
-//! modelled `ModeNotSupportedException` ("the Lambda function doesn't support the invocation
-//! mode requested"), and the refused request queues no event and starts no execution. Every
-//! function that is not durable takes the deprecated entry point exactly as it always did.
+//! answers. So a durable function is not invoked that way at all: the request is refused with the
+//! modelled `InvalidRequestContentException` carrying AWS's own sentence for that refusal, and it
+//! queues no event and starts no execution. Every function that is not durable takes the
+//! deprecated entry point exactly as it always did.
 //!
 //! The rows differ along what the rule generalises over: whether the addressed function is
 //! durable, how its name is spelled on the path (a bare name and the unqualified ARN), and what
@@ -41,10 +41,13 @@ const INVOCATION_TYPE_HEADER: &str = "x-amz-invocation-type";
 /// See [`INVOCATION_TYPE_HEADER`].
 const ARN_HEADER: &str = "x-amz-durable-execution-arn";
 
-/// The status the modelled `ModeNotSupportedException` is bound to (HTTP 400).
-const MODE_NOT_SUPPORTED_STATUS: u16 = 400;
+/// The status the modelled `InvalidRequestContentException` is bound to (HTTP 400).
+const REFUSED_STATUS: u16 = 400;
 /// Its wire error code.
-const MODE_NOT_SUPPORTED: &str = "ModeNotSupportedException";
+const INVALID_REQUEST_CONTENT: &str = "InvalidRequestContentException";
+/// The whole sentence AWS refuses a durable function's `InvokeAsync` with: fixed text, naming
+/// the entry point and the kind of function it cannot invoke and nothing of the request.
+const REFUSAL_MESSAGE: &str = "You cannot invoke a durable function using InvokeAsync.";
 
 /// The status `InvokeAsync` answers an accepted event ("a success response (202 Accepted)
 /// indicates that the request is queued for invocation").
@@ -181,18 +184,25 @@ async fn a_durable_function_is_not_invoked_through_invoke_async() {
         if row.durable {
             assert_eq!(
                 answered.status,
-                MODE_NOT_SUPPORTED_STATUS,
-                "case {:?}: expected the invocation to be refused {MODE_NOT_SUPPORTED_STATUS}, \
+                REFUSED_STATUS,
+                "case {:?}: expected the invocation to be refused {REFUSED_STATUS}, \
                  got {} {}",
                 row.case,
                 answered.status,
                 String::from_utf8_lossy(&answered.body)
             );
             assert!(
-                answered.error_code().contains(MODE_NOT_SUPPORTED),
-                "case {:?}: expected the modelled {MODE_NOT_SUPPORTED}, got {:?}",
+                answered.error_code().contains(INVALID_REQUEST_CONTENT),
+                "case {:?}: expected the modelled {INVALID_REQUEST_CONTENT}, got {:?}",
                 row.case,
                 answered.error_code()
+            );
+            assert_eq!(
+                answered.string("message").or_else(|| answered.string("Message")),
+                Some(REFUSAL_MESSAGE.to_string()),
+                "case {:?}: expected AWS's own sentence for the refusal, got {}",
+                row.case,
+                String::from_utf8_lossy(&answered.body)
             );
             // A refused invocation performs NOTHING: no event is queued for the function and no
             // durable execution is registered for a run that never happens.

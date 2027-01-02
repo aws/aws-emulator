@@ -148,6 +148,28 @@ pub const MAX_QUEUED_ASYNC_INVOCATIONS: usize = 100;
 /// being dropped here.
 pub const MAX_IN_FLIGHT_DELIVERIES: usize = 256;
 
+/// How many further invocations one event may make to CONTINUE the durable execution it is the
+/// run of.
+///
+/// A durable execution outlives the invocations that run it: an invocation the platform ended
+/// at a bound of TIME leaves the execution live, and a further one continues it from the
+/// operations it has already taken ([`super::durable_run::continuation_event`]). What bounds
+/// that in the end is the execution's own `ExecutionTimeout` — it ends the execution where it
+/// stands, and nothing continues an execution that has ended — but a configuration may allow
+/// an execution a year of it, so this is the EMULATOR's own ceiling on how many runs one
+/// execution's event may ask for, in the sense [`MAX_QUEUED_ASYNC_INVOCATIONS`] is the
+/// emulator's: past it the execution is left to the timeout it owes rather than continued
+/// again.
+pub const MAX_DURABLE_CONTINUATIONS: u32 = 16;
+
+/// How long after an invocation ENDED without ending its durable execution the invocation that
+/// continues it falls due.
+///
+/// The span is the queueing delay a continuation is owed rather than a span of its own: the
+/// execution is live and its next invocation is owed at once, so this is the same delay every
+/// accepted event waits through ([`ASYNC_DELIVERY_DELAY`]), looked at the same way.
+pub const DURABLE_CONTINUATION_DELAY: Duration = ASYNC_DELIVERY_DELAY;
+
 /// How many delivery attempts are in flight right now; see [`MAX_IN_FLIGHT_DELIVERIES`].
 static IN_FLIGHT_DELIVERIES: ::std::sync::atomic::AtomicUsize =
     ::std::sync::atomic::AtomicUsize::new(0);
@@ -238,6 +260,9 @@ pub fn deliver(
         // Moved into the task, so the slot is held for exactly as long as the task runs and
         // is released however it ends.
         let _permit = permit;
+        // The EVENT each attempt hands the function, which a CONTINUATION of a durable
+        // execution composes again from that execution's current state.
+        let mut invocation = invocation;
         // The delay the accepting call recorded on the entry, waited for here rather than
         // inside the request that queued the event, so a caller that looks straight after
         // that call still sees the event queued. No store guard is held across it.
@@ -247,6 +272,9 @@ pub fn deliver(
         // apart (`super::async_delivery`).
         let mut runs: u32 = 0;
         let mut throttles: u32 = 0;
+        // How many further invocations this event has already made to CONTINUE the durable
+        // execution it is the run of, bounded by [`MAX_DURABLE_CONTINUATIONS`].
+        let mut continuations: u32 = 0;
         // WHAT ends the event, which is the condition the record a destination reads reports:
         // the attempts it was allowed, until the retention window below is what runs out
         // first (`super::async_completion_delivery::Ending`).
@@ -260,9 +288,18 @@ pub fn deliver(
             let Some(claimed) = claim(&state, &function_name, &request_id) else {
                 return;
             };
-            let journal = durable_execution
-                .as_ref()
-                .map(|name| super::DurableStepJournal::new(&state, &function_name, name));
+            // THIS delivery attempt's invocation, whose own end the execution's history
+            // records — when the handler suspends on work outside the execution, and when the
+            // run it is settles that execution
+            // (`super::durable_callbacks::record_invocation_completed`).
+            let running = super::RunningInvocation {
+                request_id: invocation.request_id.clone(),
+                started: SystemTime::now(),
+            };
+            let journal = durable_execution.as_ref().map(|name| {
+                super::DurableStepJournal::new(&state, &function_name, name)
+                    .of_invocation(running.clone())
+            });
             // Lambda ADMITS an accepted event to the function only while the function's own
             // concurrency pool has room for it — "Lambda returns TooManyRequestsException if
             // running the function would cause you to exceed a concurrency limit at either
@@ -443,6 +480,56 @@ pub fn deliver(
                 None => None,
             };
             let Some(again) = again else {
+                // The run was the durable execution's, so the execution ends in the status
+                // the invocation came to — which is what makes a caller polling it see a
+                // terminal status rather than `RUNNING` for ever. It is settled on the LAST
+                // attempt only: an attempt the retry policy will make again has not ended
+                // the invocation.
+                let settled = match &durable_execution {
+                    Some(name) => super::durable_run::settle_of_invocation(
+                        &state,
+                        &function_name,
+                        name,
+                        &super::durable_run::run_outcome(&run),
+                        Some(&running),
+                    ),
+                    None => None,
+                };
+                // An execution the run did NOT end is one whose INVOCATION ended while the
+                // execution itself is still live: the platform ended that invocation at a
+                // bound of TIME, and `ExecutionTimeout` "applies to the entire durable
+                // execution, not individual function invocations", so the execution is
+                // CONTINUED by a further invocation of the handler rather than left RUNNING
+                // with nothing to end it. That invocation is handed the operations the
+                // execution has already taken, so the handler resumes past them instead of
+                // taking them again (`super::durable_run::continuation_event`) — the replay
+                // the programming model is built for.
+                //
+                // Bounded twice over: by [`MAX_DURABLE_CONTINUATIONS`], and by the execution's
+                // own `ExecutionTimeout`, which ends it where it stands
+                // (`DurableExecutionRecord::materialize`) and makes every later continuation
+                // find a terminal execution there is nothing to continue.
+                let continues = settled
+                    .as_ref()
+                    .is_some_and(|(status, _)| status == super::EXECUTION_STATUS_RUNNING)
+                    && continuations < MAX_DURABLE_CONTINUATIONS;
+                if let Some(event) = continues
+                    .then(|| {
+                        durable_execution.as_ref().and_then(|name| {
+                            super::durable_run::continuation_event(&state, &function_name, name)
+                        })
+                    })
+                    .flatten()
+                {
+                    continuations = continuations.saturating_add(1);
+                    // The event the continuation runs on is the execution's CURRENT state, so
+                    // it is composed again for each one rather than re-using the event the
+                    // invocation before it was handed.
+                    invocation.payload = event;
+                    requeue(&state, &function_name, &request_id, DURABLE_CONTINUATION_DELAY);
+                    wait_until_attempt_due(&state, &function_name, &request_id).await;
+                    continue;
+                }
                 settle(&state, &function_name, &request_id, outcome);
                 // The event's deliveries to the FUNCTION are over, so what the configuration
                 // of this qualifier and of this version asks for next is owed: the invocation
@@ -460,19 +547,6 @@ pub fn deliver(
                     },
                 )
                 .await;
-                // The run was the durable execution's, so the execution ends in the status
-                // the invocation came to — which is what makes a caller polling it see a
-                // terminal status rather than `RUNNING` for ever. It is settled on the LAST
-                // attempt only: an attempt the retry policy will make again has not ended
-                // the invocation.
-                if let Some(name) = &durable_execution {
-                    super::durable_run::settle(
-                        &state,
-                        &function_name,
-                        name,
-                        &super::durable_run::run_outcome(&run),
-                    );
-                }
                 return;
             };
             // The event has another attempt, and "Lambda returns the event to the queue"
