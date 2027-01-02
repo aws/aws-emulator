@@ -257,6 +257,29 @@ impl_live_source_view!(
     UpdateLiveSourceOutput,
 );
 
+/// The live source LIST item, whose `Arn`, `SourceLocationName`,
+/// `HttpPackageConfigurations` and `LiveSourceName` the model declares REQUIRED
+/// (`smithy_query(query="shape",shape="LiveSource",model_path="services/service-com-amazonaws-mediatailor-mediatailor/smithy-model/com-amazonaws-mediatailor-mediatailor.json")`)
+/// — every stored source carries all four, so they are rendered from the same
+/// record, unwrapped, exactly as [`VodSourceView for VodSource`](VodSourceView)
+/// does it for the other kind. Going through the same trait as the create and
+/// the read is what keeps the listed item and the described item from drifting
+/// apart.
+impl LiveSourceView for LiveSource {
+    fn from_record(record: &SourceRecord, tags: HashMap<String, String>) -> Self {
+        Self {
+            live_source_name: record.name.clone(),
+            source_location_name: record.source_location_name.clone(),
+            arn: record.arn.clone(),
+            creation_time: Some(record.creation_time),
+            last_modified_time: Some(record.last_modified_time),
+            http_package_configurations: record.http_package_configurations.clone(),
+            // Always present: the tag map, empty for an untagged source.
+            tags: Some(tags),
+        }
+    }
+}
+
 impl ComAmazonawsMediatailorMediatailorState {
     /// The store of sources of `kind`, read-only.
     pub fn sources(
