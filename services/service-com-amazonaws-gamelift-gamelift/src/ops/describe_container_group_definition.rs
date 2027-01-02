@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeContainerGroupDefinition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeContainerGroupDefinition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeContainerGroupDefinition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -158,20 +149,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeContainerGroupDefinition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeContainerGroupDefinitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeContainerGroupDefinition"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeContainerGroupDefinitionErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "Request options: Retrieve the latest version of a container group definition.
+        // Specify the container group definition name only, or use an ARN value without a
+        // version number. Retrieve a particular version. Specify the container group
+        // definition name and a version number, or use an ARN value that includes the version
+        // number." This operation reports ONE named resource rather than a collection, so an
+        // identifier that names no stored version is the modelled `NotFoundException` ("[t]he
+        // requested resource was not found. The resource was either not created yet or
+        // deleted"), not an empty success.
+        let Some(definition) =
+            state.resolve_container_group_definition(&input.name, input.version_number)
+        else {
+            return Err(
+                DescribeContainerGroupDefinitionErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(
+                            crate::state::container_group_definition_not_found_message(
+                                &input.name,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(DescribeContainerGroupDefinitionOutput {
+            container_group_definition: Some(definition.to_modelled()),
+        })
     }
 }

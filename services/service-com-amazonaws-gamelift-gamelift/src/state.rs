@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 pub mod build_uploads;
+pub mod container_group_definitions;
 pub mod fleet_events;
 pub mod game_server_groups;
 pub mod instance_limits;
@@ -29,6 +30,7 @@ pub mod storage_location_trust;
 pub mod upload_session;
 
 pub use build_uploads::*;
+pub use container_group_definitions::*;
 pub use fleet_events::*;
 pub use game_server_groups::*;
 pub use instance_limits::*;
@@ -3231,6 +3233,12 @@ pub struct ComAmazonawsGameliftGameliftState {
     /// Realtime scripts by `ScriptId`, "a unique identifier for the Realtime script",
     /// while script names "do not need to be unique" — so the id is the script's key.
     pub scripts: HashMap<String, ScriptRecord>,
+    /// Container group definitions by `Name`, which `CreateContainerGroupDefinition` keeps
+    /// unique ("[t]he name value must be unique in an Amazon Web Services Region"), each
+    /// holding the VERSIONS of that definition — "[y]ou can maintain multiple versions of a
+    /// container group definition" (see
+    /// [`container_group_definitions::ContainerGroupDefinitionRecord`]).
+    pub container_group_definitions: HashMap<String, Vec<ContainerGroupDefinitionRecord>>,
     /// Matchmaking rule sets by `RuleSetName`, which "a unique identifier for the
     /// matchmaking rule set" makes the record's key.
     pub matchmaking_rule_sets: HashMap<String, MatchmakingRuleSetRecord>,
@@ -3403,6 +3411,11 @@ impl ComAmazonawsGameliftGameliftState {
                 compute.auth_token = None;
             }
         }
+
+        // A container group definition whose container images have been copied is READY:
+        // "Amazon GameLift Servers has copied the registry images for all containers that are
+        // defined in the group" ([`container_group_definitions`]).
+        settle_due_container_group_definitions(&mut self.container_group_definitions, now);
 
         // A build whose files the service has finished reading is READY: "the game build
         // has been successfully uploaded. You can now create new fleets for this build."
@@ -4396,6 +4409,15 @@ impl ComAmazonawsGameliftGameliftState {
                 .get(id)
                 .filter(|group| group.game_server_group_arn == resource_arn)
                 .map(|group| &group.tags),
+            // A container group definition ARN names ONE VERSION of the definition ("[f]ormat
+            // is arn:aws:gamelift:[region]::containergroupdefinition/[container group
+            // definition name]:[version]"), so the tags it carries are that version's.
+            CONTAINER_GROUP_DEFINITION_ARN_KIND => self
+                .container_group_definitions
+                .values()
+                .flatten()
+                .find(|version| version.container_group_definition_arn == resource_arn)
+                .map(|version| &version.tags),
             _ => None,
         };
         tags.map(Vec::as_slice)
@@ -4451,6 +4473,13 @@ impl ComAmazonawsGameliftGameliftState {
                 .get_mut(id)
                 .filter(|group| group.game_server_group_arn == resource_arn)
                 .map(|group| &mut group.tags),
+            // See [`Self::tags_of`]: the ARN names one version of the definition.
+            CONTAINER_GROUP_DEFINITION_ARN_KIND => self
+                .container_group_definitions
+                .values_mut()
+                .flatten()
+                .find(|version| version.container_group_definition_arn == resource_arn)
+                .map(|version| &mut version.tags),
             _ => None,
         }
     }

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateContainerGroupDefinition
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateContainerGroupDefinition`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateContainerGroupDefinition::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -235,18 +226,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateContainerGroupDefinition` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateContainerGroupDefinitionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateContainerGroupDefinition"))
+        use crate::state::{
+            ContainerGroupDefinitionDraft, FIRST_CONTAINER_GROUP_DEFINITION_VERSION,
+            MAX_CONTAINER_GROUP_DEFINITIONS_PER_ACCOUNT,
+        };
+
+        // "Results If successful, this request creates a ContainerGroupDefinition resource":
+        // the group the request describes is settled BEFORE any state is locked, so a request
+        // that describes no container group stores nothing. Every check behind this is one the
+        // operation documents for the group itself ([`ContainerGroupDefinitionDraft`]); the
+        // modelled constraints on the request were already refused by the request walk.
+        let draft = ContainerGroupDefinitionDraft::from_request(
+            input.container_group_type.as_deref(),
+            &input.operating_system,
+            input.total_memory_limit_mebibytes,
+            input.total_vcpu_limit,
+            input.game_server_container_definition.as_ref(),
+            input.support_container_definitions.as_deref().unwrap_or(&[]),
+            input.version_description.as_deref(),
+        )
+        .map_err(|message| -> Self::Error {
+            CreateContainerGroupDefinitionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        })?;
+
+        // "Tags are developer-defined key-value pairs", so one key cannot carry two values;
+        // `TaggingFailedException`'s doc names the class: "This may be due to invalid tag
+        // format". The modelled `TagList` length (0..200) and each tag's own lengths were
+        // refused by the request walk.
+        let tags = input.tags.clone().unwrap_or_default();
+        if let Some(duplicate) = crate::state::first_repeated_tag_key(&tags) {
+            return Err(
+                CreateContainerGroupDefinitionErrorModeled::TaggingFailedException(
+                    TaggingFailedException {
+                        message: Some(crate::state::repeated_tag_key_message(duplicate)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let region = crate::state::request_region(ctx);
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateContainerGroupDefinitionErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
+
+        // "The name value must be unique in an Amazon Web Services Region": a name another
+        // definition already holds is the modelled `ConflictException` — "[t]he requested
+        // operation would cause a conflict with the current state of a service resource
+        // associated with the request" — rather than a second resource under one name.
+        if state.container_group_definitions.contains_key(&input.name) {
+            return Err(CreateContainerGroupDefinitionErrorModeled::ConflictException(
+                ConflictException {
+                    message: Some(crate::state::container_group_definition_name_taken_message(
+                        &input.name,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A definition lives until `DeleteContainerGroupDefinition` removes it, so the
+        // account's quota is what keeps the store bounded as well as what makes the modelled
+        // `LimitExceededException` reachable: "[t]he requested operation would cause the
+        // resource to exceed the allowed service limit."
+        if state.container_group_definition_version_count()
+            >= MAX_CONTAINER_GROUP_DEFINITIONS_PER_ACCOUNT
+        {
+            return Err(
+                CreateContainerGroupDefinitionErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "The account already holds the maximum of \
+                             {MAX_CONTAINER_GROUP_DEFINITIONS_PER_ACCOUNT} container group \
+                             definition versions; delete one before creating another."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "You can maintain multiple versions of a container group definition": a create
+        // records the FIRST version, which an update increments from.
+        let record = draft.into_record(
+            &input.name,
+            &region,
+            FIRST_CONTAINER_GROUP_DEFINITION_VERSION,
+            now,
+            tags,
+        );
+        state
+            .container_group_definitions
+            .insert(input.name.clone(), vec![record]);
+
+        // Report the STORED version, so this response and every later read of the same
+        // definition can only agree.
+        let Some(stored) = state.resolve_container_group_definition(&input.name, None) else {
+            return Err(
+                CreateContainerGroupDefinitionErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the new container group definition could not be read back"
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(CreateContainerGroupDefinitionOutput {
+            container_group_definition: Some(stored.to_modelled()),
+        })
     }
 }
