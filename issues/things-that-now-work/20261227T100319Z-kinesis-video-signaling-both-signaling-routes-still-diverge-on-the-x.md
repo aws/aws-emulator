@@ -71,3 +71,37 @@ Source evidence (same checkout): services/service-com-amazonaws-kinesisvideosign
 4. Cause 2 - step task#8. POST /v1/send-alexa-offer-to-master with a SendAlexaOfferToMasterRequest breaking an applied length bound (SenderClientId empty or past 256, MessagePayload empty). Same 400, same body, same header, same shape_mismatch.
 5. Before changing the served value, determine from the recording what KIND of value the header carries for this door-level refusal class (present vs absent, exception-name token vs something else). The five name spellings listed in Evidence have each already been served and each reported shape_mismatch, so a sixth name is not a test of anything.
 6. After fixing, re-replay BOTH bindings - kinesis-video-signaling-signaling-member-length-and-enum-limits#task#5 (Issue-Trace/Issue-Step, which also covers task#6) and kinesis-video-signaling-signaling-member-length-and-enum-limits#task#8 (Issue-Trace-Ids) - and confirm that $headers.x-amzn-errortype no longer diverges on EITHER route, with the 400 status and the "Invalid request body" message member still matching, before submitting.
+
+## Resolution
+
+The KIND of value this report asked to establish has been established, and it is a name after
+all - but one with a prefix no spelling of the MODEL's shapes produces. The behavioral corpus
+disclosed the value this wire corpus masks: a door-level body refusal of this endpoint is
+announced under the modelled shape for an invalid input value QUALIFIED with the Kinesis Video
+API namespace and its API version - `com.amazon.kinesis.video.v20170930.InvalidArgumentException`
+- which is neither this model's Smithy namespace nor a shape id, and is why every namespace
+taken from the model (and every locator-suffixed form) was reported `shape_mismatch`. That
+announcement landed with the resolution of
+20261230T120622Z-kinesis-video-signaling-3-net-new-causes-the.md (its Cause 1, which cites this
+report and says closing it should close this one), in `src/service/error_type_header.rs`
+(`API_NAMESPACE`/`qualified`) stamped onto the shared door's refusal by
+`src/service/body_rejection.rs`, with the status, the lowercase `message` member, the fixed
+sentence `Invalid request body` and the absent `__type` all unchanged, and with an operation's
+OWN modelled errors still announced by the bare name the framework's renderers write.
+
+Replayed against this checkout, both of this report's causes are closed: step task#8
+(SendAlexaOfferToMaster) reports the key `kinesis-video-signaling|SendAlexaOfferToMaster|4xx->4xx|$headers.x-amzn-errortype`
+as fixed, and step task#5 (GetIceServerConfig, Issue-Step) is no longer among the divergences at
+all. What that fixture still diverges on is step task#4, the 200-status relay URIs of
+`$.IceServerList[*]` - the separate open report
+20261228T213335Z-kinesis-video-signaling-geticeserverconfig-relay-uris-still-report-host-not-own.md,
+whose two keys this report does not carry.
+
+What this change adds is the proof that the established value cannot silently regress to a sixth
+spelling: the unit suites of the two components that own it pinned their expectations by calling
+`error_type_header::qualified` rather than by stating the recorded token, so a change to the
+namespace kept them green; they now state the recorded token (and the namespace) literally. The
+wire-form suite gains the client-visible half this report's "Why" names: on BOTH routes the two
+refusals answered with HTTP 400 - the door's refusal of a body and an operation's own refusal of
+a `ChannelARN` it cannot parse - announce DIFFERENT values that resolve to the one modelled
+shape, so a caller reading the whole value tells them apart.

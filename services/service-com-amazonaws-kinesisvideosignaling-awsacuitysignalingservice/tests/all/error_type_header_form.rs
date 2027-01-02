@@ -68,6 +68,12 @@ const INVALID_ARGUMENT: &str = "InvalidArgumentException";
 const QUALIFIED_INVALID_ARGUMENT: &str =
     "com.amazon.kinesis.video.v20170930.InvalidArgumentException";
 
+/// The API namespace, and the separator behind it, that the layer AHEAD of the operations
+/// qualifies a shape with — written out from the recorded refusal, as the other constants of
+/// this suite are, so a row reading the bare shape back out of an announced value does not
+/// read it through the implementation.
+const DOOR_API_NAMESPACE: &str = "com.amazon.kinesis.video.v20170930.";
+
 /// The emulator a row drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
     let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
@@ -297,6 +303,77 @@ async fn every_failure_names_its_shape_without_a_locator() {
             named, row.shape,
             "case {:?}: expected the header to name {:?}, got {:?}",
             row.case, row.shape, answered.error_type
+        );
+    }
+}
+
+/// RULE, the half a client BRANCHES on: the two refusals one route answers with HTTP 400 are
+/// told apart by the value this header carries — the layer AHEAD of the operations names the
+/// modelled shape QUALIFIED with this endpoint's API namespace, an operation's own refusal of
+/// a value it cannot use names that same shape BARE — so a caller reading the whole value
+/// distinguishes a door-level body refusal from a service-level invalid-argument refusal on
+/// one status, while both still resolve to the one shape this model declares for the class.
+///
+/// The rows are the two routes, each with one refusal from each layer, since a client that
+/// cannot make the distinction on either route cannot make it at all.
+#[tokio::test]
+async fn the_two_400_refusals_of_a_route_announce_different_values_for_one_shape() {
+    let (engine, router) = emulator();
+    seed(&engine, ARN);
+
+    let routes = [
+        (
+            "the viewer route",
+            GET_ICE_SERVER_CONFIG,
+            // A body member outside its modelled `@length`: the class the layer ahead of the
+            // operations answers for.
+            serde_json::json!({
+                "ChannelARN": ARN,
+                "ClientId": "c".repeat(CLIENT_ID_MAX + 1),
+            })
+            .to_string(),
+            // A value this service's own code cannot parse: the class an operation answers.
+            serde_json::json!({ "ChannelARN": "not-an-arn", "ClientId": "viewer-1" }).to_string(),
+        ),
+        (
+            "the offer route",
+            SEND_ALEXA_OFFER_TO_MASTER,
+            offer_body(ARN, "", "eA=="),
+            offer_body("not-an-arn", "alexa-1", "eA=="),
+        ),
+    ];
+
+    for (case, route, door_refused, operation_refused) in routes {
+        let at_the_door = call(&router, "POST", route, &door_refused).await;
+        let at_the_operation = call(&router, "POST", route, &operation_refused).await;
+        assert_eq!(
+            (at_the_door.status, at_the_operation.status),
+            (400, 400),
+            "case {case:?}: both refusals are answered with the modelled 400, got {at_the_door:?} \
+             and {at_the_operation:?}"
+        );
+
+        let announced_at_the_door = named_shape(case, &at_the_door);
+        let announced_at_the_operation = named_shape(case, &at_the_operation);
+        assert_eq!(
+            (
+                announced_at_the_door.as_str(),
+                announced_at_the_operation.as_str()
+            ),
+            (QUALIFIED_INVALID_ARGUMENT, INVALID_ARGUMENT),
+            "case {case:?}: expected the door's refusal qualified and the operation's bare, got \
+             {announced_at_the_door:?} and {announced_at_the_operation:?}"
+        );
+        assert_ne!(
+            announced_at_the_door, announced_at_the_operation,
+            "case {case:?}: a caller matching the whole value must tell the two 400s apart, got \
+             {announced_at_the_door:?} twice"
+        );
+        assert_eq!(
+            announced_at_the_door.strip_prefix(DOOR_API_NAMESPACE),
+            Some(announced_at_the_operation.as_str()),
+            "case {case:?}: both must name the one shape this model declares for the class, got \
+             {announced_at_the_door:?} and {announced_at_the_operation:?}"
         );
     }
 }

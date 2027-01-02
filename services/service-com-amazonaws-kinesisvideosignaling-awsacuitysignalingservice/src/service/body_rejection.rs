@@ -84,6 +84,19 @@ mod tests {
         "SessionExpiredException",
     ];
 
+    /// The WHOLE value this endpoint's wire announces a door-refused body under: the shape
+    /// this model declares for an invalid input value, qualified with the API namespace this
+    /// endpoint's wire declares a door-level refusal's shape under
+    /// ([`super::super::error_type_header`]).
+    ///
+    /// Written out here as the recorded value rather than composed through that module, so a
+    /// change to either half — the shape, or the namespace before it — fails this suite
+    /// instead of following the implementation. Five other spellings of an exception name
+    /// have been served on this wire and none of them classified this refusal, so what a
+    /// client reads here is pinned as a whole value.
+    const ANNOUNCED_BODY_REFUSAL_CODE: &str =
+        "com.amazon.kinesis.video.v20170930.InvalidArgumentException";
+
     /// RULE: a refused body is announced under the shape this MODEL declares for an invalid
     /// input value — the one a `restJson1` client can resolve from the error-type header —
     /// qualified with the API namespace this layer names a shape under.
@@ -92,10 +105,7 @@ mod tests {
         let answered = applied_body_wording(&[refused("clientId", ViolationKind::MinLength(1))])
             .expect("a length violation this endpoint applies is a body rejection");
         assert_eq!(
-            answered.code,
-            super::super::error_type_header::qualified(
-                super::super::channel_refusal::INVALID_ARGUMENT
-            ),
+            answered.code, ANNOUNCED_BODY_REFUSAL_CODE,
             "case \"an empty viewer client id\": expected the shape this model declares for an \
              invalid input value, qualified as this layer qualifies one, got {:?}",
             answered.code
@@ -226,13 +236,7 @@ mod tests {
             if let Some(answered) = answered {
                 assert_eq!(
                     (answered.code.as_str(), answered.message.as_str()),
-                    (
-                        super::super::error_type_header::qualified(
-                            super::super::channel_refusal::INVALID_ARGUMENT
-                        )
-                        .as_str(),
-                        INVALID_REQUEST_BODY
-                    ),
+                    (ANNOUNCED_BODY_REFUSAL_CODE, INVALID_REQUEST_BODY),
                     "case {case:?}: expected this model's shape for an invalid input value, \
                      qualified as this layer qualifies one, and the one fixed sentence"
                 );

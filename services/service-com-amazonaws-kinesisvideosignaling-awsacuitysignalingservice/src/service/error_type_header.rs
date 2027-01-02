@@ -82,6 +82,18 @@ pub fn shape_named(header_value: &str) -> &str {
 mod tests {
     use super::*;
 
+    /// The API namespace a door-level refusal of this endpoint is announced under, written
+    /// out here as the recorded value rather than read off [`API_NAMESPACE`], so a suite that
+    /// composes an expectation from it pins the wire value and not the implementation's own
+    /// spelling of it.
+    const RECORDED_API_NAMESPACE: &str = "com.amazon.kinesis.video.v20170930";
+
+    /// What a value of this header may NOT carry beside the shape's name: the separator a
+    /// locator would hang off, a path separator, and the separator a Smithy shape id names a
+    /// namespace with. A client reads the shape off the whole value, so any of these makes the
+    /// announcement a value it classifies differently.
+    const NOT_IN_AN_ANNOUNCED_NAME: [char; 3] = [':', '/', '#'];
+
     /// RULE: a qualified value carries the namespace and the shape's own name, and reading
     /// it back gives the bare shape — whichever form the value arrived in.
     #[test]
@@ -103,7 +115,7 @@ mod tests {
             let qualified = qualified(shape);
             assert_eq!(
                 qualified,
-                format!("{API_NAMESPACE}.{shape}"),
+                format!("{RECORDED_API_NAMESPACE}.{shape}"),
                 "case {shape:?}: expected the namespace before the shape, got {qualified:?}"
             );
             assert_eq!(
@@ -115,6 +127,37 @@ mod tests {
                 shape_named(shape),
                 shape,
                 "case {shape:?}: a bare value must read back as itself"
+            );
+        }
+    }
+
+    /// RULE: the value the layer AHEAD of the operations announces is the WHOLE token a
+    /// client classifies that refusal by — the API namespace and the shape's own name, and
+    /// nothing else — so it carries no locator, no path and no shape-id separator, and it is
+    /// not the bare shape name the operations' own errors carry.
+    ///
+    /// The rows are the shapes that layer could name; each is checked as the whole value,
+    /// because a client matching the value it reads matches all of it.
+    #[test]
+    fn a_door_refusals_value_is_the_one_token_a_client_classifies_it_by() {
+        for shape in ["InvalidArgumentException", "ClientLimitExceededException"] {
+            let announced = qualified(shape);
+            let namespace_and_separator = format!("{RECORDED_API_NAMESPACE}.");
+            assert!(
+                !announced.contains(NOT_IN_AN_ANNOUNCED_NAME),
+                "case {shape:?}: expected the namespace and the name alone, with none of \
+                 {NOT_IN_AN_ANNOUNCED_NAME:?} in it, got {announced:?}"
+            );
+            assert_ne!(
+                announced, shape,
+                "case {shape:?}: the layer ahead of the operations names the qualified \
+                 value, not the bare shape, got {announced:?}"
+            );
+            assert_eq!(
+                announced.strip_suffix(shape),
+                Some(namespace_and_separator.as_str()),
+                "case {shape:?}: expected the shape's own name behind the namespace and its \
+                 separator, got {announced:?}"
             );
         }
     }
