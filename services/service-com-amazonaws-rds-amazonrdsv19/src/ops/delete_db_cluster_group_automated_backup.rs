@@ -165,18 +165,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The automated backup of the DB cluster group isn't in a valid state": the backups of
         // a group this store still holds go with that group — `DeleteDBClusterGroup` is what
-        // retires them — so this call refuses them and deletes nothing.
-        let active = store
+        // retires them — so this call refuses them and deletes nothing, in Aurora's own fixed
+        // wording, which names neither the group nor the resource id
+        // ([`crate::state::CLUSTER_GROUP_AUTOMATED_BACKUP_ACTIVE_MESSAGE`]).
+        if store
             .cluster_group_with_automated_backup_named(&region, requested)
-            .map(|group| group.identifier.clone());
-        if let Some(identifier) = active {
+            .is_some()
+        {
             return Err(
                 DeleteDBClusterGroupAutomatedBackupErrorModeled::InvalidDBClusterGroupAutomatedBackupStateFault(
                     InvalidDBClusterGroupAutomatedBackupStateFault {
                         message: Some(
-                            crate::state::cluster_group_automated_backup_active_message(
-                                &identifier,
-                            ),
+                            crate::state::CLUSTER_GROUP_AUTOMATED_BACKUP_ACTIVE_MESSAGE
+                                .to_string(),
                         ),
                     },
                 )

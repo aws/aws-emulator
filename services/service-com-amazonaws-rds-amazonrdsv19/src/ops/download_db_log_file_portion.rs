@@ -246,33 +246,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // portion starts at and the byte offset that line begins at, joined by a colon
         // ([`crate::state::engine_log::log_portion_marker`]) — so it is checked against the
         // file it names a position in, and a value that is NOT a position of this file is a
-        // position with nothing in it: answered with no data and with NO `Marker`, since
-        // there is no position past it to resume from, and never refused. That covers every
-        // way a token can fail to name one — a position whose two halves disagree, one past
-        // the end of the file, and a value of no such form at all — because the caller cannot
-        // act differently on any of them: a token this file does not hold has nothing behind
-        // it. The token itself comes BACK, though — the operation is paginated on that one
-        // member, so the `Marker` a read answers with is the whole of what a client has to
-        // resume from, and a client whose cursor has run past the end of the log it tails
-        // keeps the position it asked from rather than being sent back to the start of the
-        // file.
+        // position with nothing in it: answered with no data, with nothing pending, and never
+        // refused. What comes BACK then follows from the token's own FORM, because `Marker` is
+        // this operation's `outputToken` — the cursor the next request resumes from:
+        //
+        // * a token of the `<digits>:<digits>` form Amazon RDS mints is a position, so a caller
+        //   whose cursor has run past the end of the log it tails is answered with that cursor
+        //   again and keeps it, rather than being sent back to the start of the file;
+        // * a value of NO such form is no token this service ever issued, so there is no
+        //   position to hand back and the member is OMITTED — the response never advertises a
+        //   cursor by echoing a string the caller made up.
         let start = match input.marker.as_deref() {
             None | Some("") => None,
             Some(crate::state::engine_log::LOG_PORTION_START_MARKER) => Some(0usize),
             Some(marker) => {
-                let held = crate::state::engine_log::parse_log_portion_marker(marker)
-                    .and_then(|(line_index, byte_offset)| {
-                        usize::try_from(line_index)
-                            .ok()
-                            .and_then(|line| log.byte_offset_of(line).map(|offset| (line, offset)))
-                            .filter(|(_, offset)| *offset == byte_offset)
-                    });
+                let position = crate::state::engine_log::parse_log_portion_marker(marker);
+                let held = position.and_then(|(line_index, byte_offset)| {
+                    usize::try_from(line_index)
+                        .ok()
+                        .and_then(|line| log.byte_offset_of(line).map(|offset| (line, offset)))
+                        .filter(|(_, offset)| *offset == byte_offset)
+                });
                 match held {
                     Some((line, _)) => Some(line),
                     None => {
                         return Ok(DownloadDBLogFilePortionOutput {
                             log_file_data: Some(String::new()),
-                            marker: input.marker.clone(),
+                            marker: position.map(|_| marker.to_string()),
                             additional_data_pending: Some(false),
                         })
                     }

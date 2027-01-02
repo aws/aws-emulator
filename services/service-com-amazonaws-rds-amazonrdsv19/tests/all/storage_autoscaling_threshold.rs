@@ -6,21 +6,25 @@
 //! THE RULE: `MaxAllocatedStorage` is "the upper limit in gibibytes (GiB) to which Amazon RDS can
 //! automatically scale the storage of the DB instance", so a threshold BELOW the allocation is no
 //! upper limit of it at all and is refused with `InvalidParameterCombination` (HTTP 400) and the
-//! fixed sentence Amazon RDS answers — which names neither the threshold nor the allocation — with
-//! the refused call storing nothing. A threshold at or above the allocation is accepted: a create
-//! keeps what it was given, including a threshold EQUAL to the allocation, and
-//! `DescribeDBInstances` reports it; while a MODIFICATION that sets the threshold to the storage
-//! the instance has turns autoscaling off, which the instance carries by holding no threshold at
-//! all ("To turn off autoscaling, set the maximum storage threshold to the currently allocated
-//! storage", Amazon RDS User Guide, "Managing capacity automatically with Amazon RDS storage
-//! autoscaling", the page the member points at) — and it does so at once, even where the request
-//! asks for no immediate application.
+//! fixed sentence Amazon RDS answers for that — which names neither the threshold nor the
+//! allocation — with the refused call storing nothing. A threshold that asks Amazon RDS to SCALE
+//! has to leave it the published headroom to scale into: "the maximum storage threshold must be at
+//! least 10 percent greater than the currently allocated storage" (Amazon RDS User Guide,
+//! "Managing capacity automatically with Amazon RDS storage autoscaling", the page the member
+//! points at), so one that clears the allocation by less than a tenth of it is refused too, under
+//! the same code and in its own fixed sentence. A threshold EQUAL to the allocation asks for no
+//! scaling at all and is accepted: a create keeps it and `DescribeDBInstances` reports it, while a
+//! MODIFICATION that sets the threshold to the storage the instance has turns autoscaling off,
+//! which the instance carries by holding no threshold at all ("To turn off autoscaling, set the
+//! maximum storage threshold to the currently allocated storage", the same page) — and it does so
+//! at once, even where the request asks for no immediate application.
 //!
 //! One rule, held wherever the pair is carried: the create that provisions the instance and the
 //! modification that re-aims it are both tables below. The rows span what the rule generalises
-//! over: the size of the allocation (a small volume and three larger ones), and where the
-//! threshold sits relative to it — far below, one GiB below, exactly at it, one GiB above, and
-//! well above — plus a create that asks for no autoscaling at all.
+//! over: the size of the allocation (a small volume and three larger ones, including one whose
+//! tenth is not a whole gibibyte), and where the threshold sits relative to it — far below, one
+//! GiB below, exactly at it, inside the headroom band, on the headroom floor, and well above —
+//! plus a create that asks for no autoscaling at all.
 //!
 //! Every call goes over the wire through the harness `db_instances.rs` keeps, and every accepted
 //! threshold is read back through `DescribeDBInstances`, so a row that passes passes because the
@@ -33,13 +37,19 @@ use crate::lifecycle_poll_loops::poll_until;
 /// together, which is this Query API's `InvalidParameterCombination`.
 const INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
 
-/// The whole sentence that refusal carries, written out here rather than read off the crate
-/// under test: the wording is part of what this suite pins, so a drift away from it must fail.
-/// It has no variable part at all.
+/// The whole sentence a threshold BELOW the allocation is refused with, written out here rather
+/// than read off the crate under test: the wording is part of what this suite pins, so a drift
+/// away from it must fail. It has no variable part at all.
 const BELOW_ALLOCATION_MESSAGE: &str = "Max storage size must be greater than storage size";
 
+/// The whole sentence a threshold that asks for scaling but clears the allocation by less than
+/// the published tenth is refused with, written out here for the same reason. It too has no
+/// variable part: neither the threshold nor the allocation appears in it.
+const HEADROOM_MESSAGE: &str = "The maximum allocated storage must be increased by at least 10 \
+                                percent.";
+
 /// One row of the create table: the storage the instance asks for, the threshold it asks for,
-/// and whether that pair is one Amazon RDS accepts.
+/// and the sentence the pair is refused with where Amazon RDS does not accept it.
 struct ThresholdRow {
     case: &'static str,
     identifier: &'static str,
@@ -47,92 +57,134 @@ struct ThresholdRow {
     allocated: i32,
     /// `MaxAllocatedStorage`, in GiB, or `None` for a create that asks for no autoscaling.
     threshold: Option<i32>,
-    /// Whether the create is accepted.
-    accepted: bool,
+    /// The whole sentence the create is refused with, or `None` where it is accepted.
+    refusal: Option<&'static str>,
 }
 
 /// The rows span the classes the rule generalises over: where the threshold sits relative to the
-/// allocation (far below, one GiB below, exactly at it, one GiB above, far above), the size of
-/// the allocation, and a create that names no threshold at all.
+/// allocation (far below, one GiB below, exactly at it, inside the published headroom, on the
+/// headroom floor, far above), the size of the allocation — including one whose tenth is not a
+/// whole gibibyte — and a create that names no threshold at all.
 const CREATE_ROWS: &[ThresholdRow] = &[
     ThresholdRow {
         case: "a threshold one GiB below the allocation",
         identifier: "emu-maxstore-below",
         allocated: 20,
         threshold: Some(19),
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ThresholdRow {
         case: "a threshold far below the allocation",
         identifier: "emu-maxstore-far-below",
         allocated: 100,
         threshold: Some(21),
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ThresholdRow {
         case: "a threshold equal to the allocation, which a create keeps",
         identifier: "emu-maxstore-equal",
         allocated: 20,
         threshold: Some(20),
-        accepted: true,
+        refusal: None,
     },
     ThresholdRow {
-        case: "a threshold one GiB above the allocation",
+        case: "a threshold one GiB above the allocation, inside the headroom",
         identifier: "emu-maxstore-one-above",
         allocated: 20,
         threshold: Some(21),
-        accepted: true,
+        refusal: Some(HEADROOM_MESSAGE),
+    },
+    ThresholdRow {
+        case: "a threshold exactly the headroom above the allocation",
+        identifier: "emu-maxstore-headroom",
+        allocated: 20,
+        threshold: Some(22),
+        refusal: None,
     },
     ThresholdRow {
         case: "a threshold far above the allocation",
         identifier: "emu-maxstore-far",
         allocated: 20,
         threshold: Some(1000),
-        accepted: true,
+        refusal: None,
     },
     ThresholdRow {
         case: "a larger allocation one GiB short of itself",
         identifier: "emu-maxstore-large-short",
         allocated: 100,
         threshold: Some(99),
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ThresholdRow {
         case: "a larger allocation whose threshold is one GiB above it",
         identifier: "emu-maxstore-large-above",
         allocated: 100,
         threshold: Some(101),
-        accepted: true,
+        refusal: Some(HEADROOM_MESSAGE),
     },
     ThresholdRow {
-        // The old emulator rule asked for a tenth of headroom, so a threshold a few GiB above
-        // the allocation was refused: it is accepted, and the instance carries it.
-        case: "an allocation whose threshold is three GiB above it",
+        case: "a larger allocation one GiB short of the headroom",
+        identifier: "emu-maxstore-large-short-headroom",
+        allocated: 100,
+        threshold: Some(109),
+        refusal: Some(HEADROOM_MESSAGE),
+    },
+    ThresholdRow {
+        case: "a larger allocation on the headroom floor",
+        identifier: "emu-maxstore-large-headroom",
+        allocated: 100,
+        threshold: Some(110),
+        refusal: None,
+    },
+    ThresholdRow {
+        // A tenth of 21 GiB is not a whole gibibyte, so the floor is the next one up: 24.
+        case: "an allocation whose tenth is not a whole gibibyte, one GiB short of the floor",
         identifier: "emu-maxstore-three-above",
         allocated: 21,
+        threshold: Some(23),
+        refusal: Some(HEADROOM_MESSAGE),
+    },
+    ThresholdRow {
+        case: "an allocation whose tenth is not a whole gibibyte, on its floor",
+        identifier: "emu-maxstore-four-above",
+        allocated: 21,
         threshold: Some(24),
-        accepted: true,
+        refusal: None,
     },
     ThresholdRow {
         case: "a four-hundred gibibyte allocation one GiB short of itself",
         identifier: "emu-maxstore-400-short",
         allocated: 400,
         threshold: Some(399),
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ThresholdRow {
         case: "a four-hundred gibibyte allocation at its own size",
         identifier: "emu-maxstore-400-equal",
         allocated: 400,
         threshold: Some(400),
-        accepted: true,
+        refusal: None,
+    },
+    ThresholdRow {
+        case: "a four-hundred gibibyte allocation inside its headroom",
+        identifier: "emu-maxstore-400-inside",
+        allocated: 400,
+        threshold: Some(439),
+        refusal: Some(HEADROOM_MESSAGE),
+    },
+    ThresholdRow {
+        case: "a four-hundred gibibyte allocation on its headroom floor",
+        identifier: "emu-maxstore-400-headroom",
+        allocated: 400,
+        threshold: Some(440),
+        refusal: None,
     },
     ThresholdRow {
         case: "no threshold at all, which asks for no autoscaling",
         identifier: "emu-maxstore-none",
         allocated: 20,
         threshold: None,
-        accepted: true,
+        refusal: None,
     },
 ];
 
@@ -155,17 +207,17 @@ async fn create(
 }
 
 #[tokio::test]
-async fn a_create_refuses_a_threshold_below_the_allocation_and_keeps_every_other() {
+async fn a_create_refuses_a_threshold_that_leaves_no_room_and_keeps_every_other() {
     let router = emulator();
 
     for row in CREATE_ROWS {
         let case = row.case;
         let answer = create(&router, row).await;
-        if !row.accepted {
+        if let Some(refusal) = row.refusal {
             let body = expect_error(case, answer, 400, INVALID_PARAMETER_COMBINATION);
             let message = text(&body, "Message");
             assert_eq!(
-                message, BELOW_ALLOCATION_MESSAGE,
+                message, refusal,
                 "case {case:?}: expected the published refusal, got {message:?}"
             );
             // The refusal is a refusal: nothing it named came into existence, so the
@@ -212,13 +264,13 @@ async fn a_create_refuses_a_threshold_below_the_allocation_and_keeps_every_other
 }
 
 /// One row of the modification table: the threshold a modification of the SAME instance asks
-/// for, and whether it is accepted.
+/// for, and the sentence it is refused with where Amazon RDS does not accept it.
 struct ModifyRow {
     case: &'static str,
     /// `MaxAllocatedStorage`, in GiB.
     threshold: i32,
-    /// Whether the modification is accepted.
-    accepted: bool,
+    /// The whole sentence the modification is refused with, or `None` where it is accepted.
+    refusal: Option<&'static str>,
 }
 
 /// The storage the instance the modifications run against carries, in GiB.
@@ -232,32 +284,37 @@ const MODIFY_ROWS: &[ModifyRow] = &[
     ModifyRow {
         case: "a modification to a threshold one GiB above the allocation",
         threshold: MODIFIED_ALLOCATION + 1,
-        accepted: true,
+        refusal: Some(HEADROOM_MESSAGE),
+    },
+    ModifyRow {
+        case: "a modification to a threshold exactly the headroom above the allocation",
+        threshold: MODIFIED_ALLOCATION + 2,
+        refusal: None,
     },
     ModifyRow {
         case: "a modification to a threshold one GiB below the allocation",
         threshold: MODIFIED_ALLOCATION - 1,
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ModifyRow {
         case: "a modification to a threshold far below the allocation",
         threshold: 1,
-        accepted: false,
+        refusal: Some(BELOW_ALLOCATION_MESSAGE),
     },
     ModifyRow {
         case: "a modification to a threshold far above the allocation",
         threshold: 500,
-        accepted: true,
+        refusal: None,
     },
     ModifyRow {
         case: "a modification to the allocation itself, which turns autoscaling off",
         threshold: MODIFIED_ALLOCATION,
-        accepted: true,
+        refusal: None,
     },
     ModifyRow {
         case: "a modification that asks for autoscaling again",
-        threshold: MODIFIED_ALLOCATION + 2,
-        accepted: true,
+        threshold: MODIFIED_ALLOCATION * 2,
+        refusal: None,
     },
 ];
 
@@ -269,7 +326,7 @@ fn carried_after(threshold: i32) -> Option<i32> {
 }
 
 #[tokio::test]
-async fn a_modification_refuses_a_threshold_below_the_allocation_and_clears_one_equal_to_it() {
+async fn a_modification_refuses_a_threshold_that_leaves_no_room_and_clears_one_equal_to_it() {
     let router = emulator();
     let identifier = "emu-maxstore-modified";
     expect_ok(
@@ -281,7 +338,7 @@ async fn a_modification_refuses_a_threshold_below_the_allocation_and_clears_one_
                 identifier,
                 allocated: MODIFIED_ALLOCATION,
                 threshold: None,
-                accepted: true,
+                refusal: None,
             },
         )
         .await,
@@ -310,16 +367,16 @@ async fn a_modification_refuses_a_threshold_below_the_allocation_and_clears_one_
             ],
         )
         .await;
-        if row.accepted {
-            expect_ok(case, answer);
-            carried = carried_after(row.threshold);
-        } else {
+        if let Some(refusal) = row.refusal {
             let body = expect_error(case, answer, 400, INVALID_PARAMETER_COMBINATION);
             let message = text(&body, "Message");
             assert_eq!(
-                message, BELOW_ALLOCATION_MESSAGE,
+                message, refusal,
                 "case {case:?}: expected the published refusal, got {message:?}"
             );
+        } else {
+            expect_ok(case, answer);
+            carried = carried_after(row.threshold);
         }
         // Whatever the answer, the instance carries what the last accepted modification left it
         // with — a refused modification stores nothing, and one that named the allocation
@@ -360,7 +417,7 @@ async fn setting_the_threshold_to_the_allocation_clears_it_without_apply_immedia
                 identifier,
                 allocated: MODIFIED_ALLOCATION,
                 threshold: Some(MODIFIED_ALLOCATION * 5),
-                accepted: true,
+                refusal: None,
             },
         )
         .await,

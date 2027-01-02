@@ -120,6 +120,29 @@ pub fn allocated_bytes_in_use(allocated_gib: i32, stored_bytes: i64) -> i64 {
 pub const MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE: &str =
     "Max storage size must be greater than storage size";
 
+/// What a `MaxAllocatedStorage` that asks for GROWTH but leaves less than
+/// [`MAX_ALLOCATED_STORAGE_HEADROOM_PERCENT`] of the allocation above it is refused with: the
+/// fixed sentence Amazon RDS answers, which names neither the threshold nor the allocation.
+pub const MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE: &str =
+    "The maximum allocated storage must be increased by at least 10 percent.";
+
+/// How far above the allocated storage a threshold that asks for autoscaling has to sit, as a
+/// percentage of that allocation: "the maximum storage threshold must be at least 10 percent
+/// greater than the currently allocated storage" (Amazon RDS User Guide, "Managing capacity
+/// automatically with Amazon RDS storage autoscaling", the page
+/// `CreateDBInstanceMessage$MaxAllocatedStorage` points at).
+pub const MAX_ALLOCATED_STORAGE_HEADROOM_PERCENT: u64 = 10;
+
+/// The SMALLEST threshold above `allocated_gib` that asks Amazon RDS for autoscaling, in GiB:
+/// the allocation raised by [`MAX_ALLOCATED_STORAGE_HEADROOM_PERCENT`], rounded UP, since a
+/// share of a gibibyte is not a storage size the member takes.
+#[must_use]
+pub fn min_autoscaling_threshold(allocated_gib: i32) -> i32 {
+    let allocated = u64::try_from(allocated_gib.max(0)).unwrap_or_default();
+    let raised = allocated.saturating_mul(100 + MAX_ALLOCATED_STORAGE_HEADROOM_PERCENT);
+    i32::try_from(raised.div_ceil(100)).unwrap_or(i32::MAX)
+}
+
 /// Hold a requested autoscaling ceiling to the storage the instance ends up with.
 ///
 /// `MaxAllocatedStorage` is "the upper limit in gibibytes (GiB) to which Amazon RDS can
@@ -128,10 +151,17 @@ pub const MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE: &str =
 /// pair: the create that provisions the instance, the modification that re-aims it, the replica
 /// and the restores. A ceiling EQUAL to the allocation is accepted — it is the value that names
 /// no room to grow into, which is how autoscaling is turned off
-/// ([`stored_max_allocated_storage`]). One rule and one sentence, so no two doors can drift.
+/// ([`stored_max_allocated_storage`]) rather than a request to scale at all. One that DOES ask
+/// for growth has to leave Amazon RDS the published headroom to scale into
+/// ([`min_autoscaling_threshold`]), so a threshold between the allocation and that floor is
+/// refused too, in its own wording. One rule and one sentence per refusal, so no two doors can
+/// drift.
 pub fn check_max_allocated_storage(allocated_gib: i32, max_gib: i32) -> Result<(), String> {
     if max_gib < allocated_gib {
         return Err(MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE.to_string());
+    }
+    if max_gib > allocated_gib && max_gib < min_autoscaling_threshold(allocated_gib) {
+        return Err(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE.to_string());
     }
     Ok(())
 }
@@ -541,6 +571,74 @@ mod tests {
                      storage on, got {target}"
                 );
             }
+        }
+    }
+
+    /// RULE: a threshold under the allocation is refused as no upper limit of it, one EQUAL to
+    /// the allocation is accepted (it asks for no growth and so turns autoscaling off), and one
+    /// that asks for growth is accepted only from the published headroom above the allocation
+    /// upwards — the floor being that allocation raised by a tenth, rounded up to a whole
+    /// gibibyte.
+    #[test]
+    fn a_threshold_clears_the_allocation_by_the_published_headroom() {
+        // The rows span what the rule generalises over: where the threshold sits relative to
+        // the allocation (far below, one below, equal, inside the headroom band, on its floor,
+        // and far above) and the size of the allocation — including one whose tenth is not a
+        // whole gibibyte, and one with no storage allocated at all.
+        let rows: &[(&str, i32, i32, Option<&str>)] = &[
+            (
+                "far below the allocation",
+                20,
+                1,
+                Some(MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE),
+            ),
+            (
+                "one gibibyte below the allocation",
+                20,
+                19,
+                Some(MAX_ALLOCATED_STORAGE_BELOW_ALLOCATION_MESSAGE),
+            ),
+            ("equal to the allocation, which asks for no growth", 20, 20, None),
+            (
+                "one gibibyte above the allocation, inside the headroom",
+                20,
+                21,
+                Some(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE),
+            ),
+            ("exactly the headroom above the allocation", 20, 22, None),
+            ("far above the allocation", 20, 1_000, None),
+            (
+                "a hundred gibibytes, one short of the headroom",
+                100,
+                109,
+                Some(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE),
+            ),
+            ("a hundred gibibytes, on the headroom floor", 100, 110, None),
+            (
+                "an allocation whose tenth is not a whole gibibyte, one short",
+                21,
+                23,
+                Some(MAX_ALLOCATED_STORAGE_HEADROOM_MESSAGE),
+            ),
+            (
+                "an allocation whose tenth is not a whole gibibyte, on its floor",
+                21,
+                24,
+                None,
+            ),
+            ("no storage allocated at all", 0, 1, None),
+        ];
+        for (case, allocated, max, refusal) in rows {
+            let observed = check_max_allocated_storage(*allocated, *max);
+            let expected: Result<(), String> = match refusal {
+                Some(message) => Err((*message).to_string()),
+                None => Ok(()),
+            };
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: {max} GiB over {allocated} GiB expected {expected:?}, got \
+                 {observed:?}"
+            );
         }
     }
 

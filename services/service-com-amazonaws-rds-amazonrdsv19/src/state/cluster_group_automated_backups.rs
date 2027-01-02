@@ -116,15 +116,15 @@ pub const DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE: &str =
 ///
 /// `InvalidDBClusterGroupAutomatedBackupStateFault` is "the automated backup of the DB cluster
 /// group isn't in a valid state": the backups of a group this store still holds go with that
-/// group — `DeleteDBClusterGroup` is what retires them — so a call naming them deletes
-/// nothing. Worded as this service words the same refusal for a DB cluster's own backup, with
-/// the group that holds them named, which is the fact the refusal rests on.
-pub fn cluster_group_automated_backup_active_message(identifier: &str) -> String {
-    format!(
-        "The automated backups are associated with the active DB cluster group {identifier} \
-         and can't be deleted."
-    )
-}
+/// group — `DeleteDBClusterGroup` is what retires them — so a call naming them deletes nothing.
+/// Aurora words the refusal as WHY it cannot be served and what the caller may delete instead,
+/// and the two sentences have no variable part: neither the identifier nor the resource id the
+/// request named appears in them, so this is a constant rather than a `format!` over the
+/// request, the way this service holds every refusal whose text interpolates nothing
+/// ([`DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE`]).
+pub const CLUSTER_GROUP_AUTOMATED_BACKUP_ACTIVE_MESSAGE: &str =
+    "Aurora can't delete the cluster group automated backup because the cluster group still \
+     exists. You can only delete automated backups of deleted cluster groups.";
 
 /// A RETAINED set of DB cluster group automated backups: the backup settings of a group that
 /// has been deleted with `DeleteAutomatedBackups` turned off, kept after the group itself is

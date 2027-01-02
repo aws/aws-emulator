@@ -33,8 +33,8 @@
 //! `false`, `true` and nothing at all.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    cluster_group_automated_backup_active_message, db_cluster_group_already_deleting_message,
-    unrecognized_filter_name_message, CLUSTER_GROUP_AUTOMATED_BACKUP_RESOURCE,
+    db_cluster_group_already_deleting_message, unrecognized_filter_name_message,
+    CLUSTER_GROUP_AUTOMATED_BACKUP_RESOURCE,
     DB_CLUSTER_GROUP_AUTOMATED_BACKUP_NOT_FOUND_MESSAGE, DB_CLUSTER_GROUP_NOT_FOUND_MESSAGE,
     DELETION_PROTECTED_CLUSTER_GROUP_MESSAGE,
 };
@@ -48,6 +48,14 @@ use crate::lifecycle_poll_loops::poll_until;
 /// The canonical account id every generated emulator presents, which the ARNs below are read
 /// against.
 const ACCOUNT: &str = "000000000000";
+
+/// The whole sentence a delete of a LIVE group's automated backups is refused with, written out
+/// here rather than read off the crate under test: the wording is part of what this suite pins,
+/// so a drift away from it must fail. It has no variable part at all — neither the group's
+/// identifier nor its resource id appears in it.
+const LIVE_GROUP_MESSAGE: &str = "Aurora can't delete the cluster group automated backup \
+                                  because the cluster group still exists. You can only delete \
+                                  automated backups of deleted cluster groups.";
 
 /// `DBClusterGroupAutomatedBackup$Status` while the group itself is still being created.
 const CREATING: &str = "creating";
@@ -532,65 +540,79 @@ async fn a_group_delete_keeps_its_automated_backups_only_when_the_request_asks()
 
 /// RULE: the automated backups of a group this service still holds go WITH that group — the
 /// group's own delete is what retires them — so a call naming them is refused and removes
-/// nothing.
+/// nothing, in the one fixed sentence Aurora answers, which carries no part of the request.
 #[tokio::test]
 async fn the_automated_backups_of_a_live_group_cannot_be_reclaimed() {
     let router = emulator();
-    let identifier = "emu-cluster-group-live-backups";
-    expect_ok(
-        "the create",
-        call(
-            &router,
-            "CreateDBClusterGroup",
-            &params![
-                "DBClusterGroupIdentifier" => identifier,
-                "Engine" => "aurora-mysql",
-            ],
+    // Two groups, so the refusal is read for more than one request: a different identifier —
+    // one of them spelled in mixed case — on each of the two engines a DB cluster group takes,
+    // which is what the sentence must not vary with.
+    let groups: &[(&str, &str)] = &[
+        ("emu-cluster-group-live-backups", "aurora-mysql"),
+        ("EMU-Cluster-Group-Live-PG", "aurora-postgresql"),
+    ];
+    for (identifier, engine) in groups {
+        expect_ok(
+            "the create",
+            call(
+                &router,
+                "CreateDBClusterGroup",
+                &params![
+                    "DBClusterGroupIdentifier" => *identifier,
+                    "Engine" => *engine,
+                ],
+            )
+            .await,
+        );
+        // Read while the group is still coming up: its backups are `creating` then `active`, as
+        // their own status list reads, and both are statuses of a LIVE group.
+        let (live, _polls) = poll_until(
+            "the live group",
+            "the group's automated backups to be reported",
+            || read_backups_by_identifier(&router, identifier),
+            |status, body| {
+                status == 200
+                    && [CREATING, ACTIVE].contains(&text(&the_backup("the live group", body), "Status").as_str())
+            },
         )
-        .await,
-    );
-    // Read while the group is still coming up: its backups are `creating` then `active`, as
-    // their own status list reads, and both are statuses of a LIVE group.
-    let (live, _polls) = poll_until(
-        "the live group",
-        "the group's automated backups to be reported",
-        || read_backups_by_identifier(&router, identifier),
-        |status, body| {
-            status == 200
-                && [CREATING, ACTIVE].contains(&text(&the_backup("the live group", body), "Status").as_str())
-        },
-    )
-    .await;
-    let resource_id = text(&the_backup("the live group", &live), "DBClusterGroupResourceId");
+        .await;
+        let resource_id = text(&the_backup("the live group", &live), "DBClusterGroupResourceId");
 
-    let refused = expect_error(
-        "the live group's backups",
-        call(
-            &router,
-            "DeleteDBClusterGroupAutomatedBackup",
-            &params!["DBClusterGroupResourceId" => resource_id.clone()],
-        )
-        .await,
-        400,
-        INVALID_BACKUP_STATE,
-    );
-    let expected = cluster_group_automated_backup_active_message(identifier);
-    let message = text(&refused, "Message");
-    assert_eq!(
-        message, expected,
-        "expected {expected:?}, got {message:?} in {refused}"
-    );
-    // Nothing was removed: the backups are still the live group's own.
-    let still_there = expect_ok(
-        "the live group's backups after the refusal",
-        read_backups_by_resource_id(&router, &resource_id).await,
-    );
-    let status = text(&the_backup("the live group", &still_there), "Status");
-    assert!(
-        [CREATING, ACTIVE].contains(&status.as_str()),
-        "expected the refused call to leave the live group's backups, got {status:?} in \
-         {still_there}"
-    );
+        let refused = expect_error(
+            "the live group's backups",
+            call(
+                &router,
+                "DeleteDBClusterGroupAutomatedBackup",
+                &params!["DBClusterGroupResourceId" => resource_id.clone()],
+            )
+            .await,
+            400,
+            INVALID_BACKUP_STATE,
+        );
+        let message = text(&refused, "Message");
+        assert_eq!(
+            message, LIVE_GROUP_MESSAGE,
+            "case {identifier:?}: expected {LIVE_GROUP_MESSAGE:?}, got {message:?} in {refused}"
+        );
+        // And it carries nothing of the request: the sentence is the same whatever the group is
+        // called, so a client keying on it is not reading a per-run name.
+        assert!(
+            !message.contains(identifier) && !message.contains(&resource_id),
+            "case {identifier:?}: expected a refusal that names neither the group nor its \
+             resource id, got {message:?}"
+        );
+        // Nothing was removed: the backups are still the live group's own.
+        let still_there = expect_ok(
+            "the live group's backups after the refusal",
+            read_backups_by_resource_id(&router, &resource_id).await,
+        );
+        let status = text(&the_backup("the live group", &still_there), "Status");
+        assert!(
+            [CREATING, ACTIVE].contains(&status.as_str()),
+            "case {identifier:?}: expected the refused call to leave the live group's backups, \
+             got {status:?} in {still_there}"
+        );
+    }
 }
 
 /// RULE: a delete is refused where the group's own `DeletionProtection` conflicts with it,

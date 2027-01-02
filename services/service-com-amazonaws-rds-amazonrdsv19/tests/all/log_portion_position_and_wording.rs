@@ -9,9 +9,10 @@
 //! * The `Marker` is a POSITION inside the log file, written as two decimal integers joined
 //!   by a colon — the number of lines already served and the byte offset those lines end at —
 //!   and never an ordinal of the pages a caller happened to ask for. Fed back as the request
-//!   `Marker` it continues exactly after the last line served, and a `Marker` that names no
-//!   position of the file is answered with no data, no refusal, and the token the request
-//!   carried, echoed back. The operation is modelled
+//!   `Marker` it continues exactly after the last line served; a `Marker` OF THAT FORM that the
+//!   file does not hold is answered with no data, no refusal, and the same position back, so a
+//!   tailing caller keeps its cursor, while a value of no such form — a token this service could
+//!   never have issued — is answered with no `Marker` member at all. The operation is modelled
 //!   paginated on that one member (`smithy_query(query="operation",
 //!   operation="DownloadDBLogFilePortion")`: `inputToken`/`outputToken` `Marker`, `pageSize`
 //!   `NumberOfLines`), so the token a page hands back is the only thing a client has to resume
@@ -28,8 +29,9 @@
 //!
 //! The rows below span what each rule generalises over — for the `Marker`, the page sizes a
 //! caller may ask for (one line at a time, several, more than the file holds, and no bound at
-//! all) and the ways a token can fail to name a position of the file (halves that disagree, a
-//! line past its end, digits larger than any position, and values of no such form); for
+//! all) and the ways a token can fail to name a position of the file, in both forms (halves that
+//! disagree, a line past its end, digits larger than any position, and values of no such form);
+//! for
 //! `NumberOfLines`, the non-positive counts a client sends, each from the documented start token
 //! and with no `Marker` at all; for the
 //! refusal, HOW the name comes to be one the instance does not have (a file no engine writes,
@@ -297,9 +299,11 @@ async fn the_marker_is_a_position_the_next_page_resumes_from() {
     }
 }
 
-/// RULE: a `Marker` that names no position of the file is answered with no data, no refusal,
-/// and the token the request carried — so a client whose cursor has run past the end of the log
-/// keeps it instead of being sent back to the start of the file.
+/// RULE: a `Marker` that names no position of the file is answered with no data and no refusal,
+/// and what comes back follows the token's own FORM: a position Amazon RDS could have issued —
+/// two decimal runs joined by a colon — comes back as the cursor the caller keeps, while a value
+/// of no such form is no token this service ever issued, so the response carries no `Marker`
+/// member at all rather than echoing what the client sent.
 #[tokio::test]
 async fn a_position_the_file_does_not_hold_is_answered_with_no_data() {
     let router = emulator();
@@ -307,27 +311,30 @@ async fn a_position_the_file_does_not_hold_is_answered_with_no_data() {
     available_instance(&router, "the unissued-marker instance", identifier).await;
     let log_file = engine_log::log_file_name(ENGINE);
 
-    // The rows span the ways a token can fail to name a position of this file: a line past
-    // its end, a line of it at the wrong byte offset, the start of the file at an offset no
-    // line begins at, digits naming a number past any position, and the values that are of no
-    // such form at all — including the bare ordinal a page counter would have issued.
-    let unissued: &[(&str, &str)] = &[
-        ("a line far past the end of the file", "4096:131072"),
-        ("the second line, at an offset no line begins at", "1:0"),
-        ("the start of the file, at a non-zero offset", "0:7"),
+    // The rows span the ways a token can fail to name a position of this file, and the two
+    // forms it can take: a POSITION of Amazon RDS's own form that the file does not hold (a line
+    // past its end, a line of it at the wrong byte offset, the start of the file at an offset no
+    // line begins at, digits naming a number past any position), and values of no such form at
+    // all — including the bare ordinal a page counter would have issued. `echoed` is whether the
+    // answer carries the token back.
+    let unissued: &[(&str, &str, bool)] = &[
+        ("a line far past the end of the file", "4096:131072", true),
+        ("the second line, at an offset no line begins at", "1:0", true),
+        ("the start of the file, at a non-zero offset", "0:7", true),
         (
             "digits naming a position no file could hold",
             "99999999999999999999:99999999999999999999",
+            true,
         ),
-        ("a bare ordinal", "1"),
-        ("a word", "not-a-marker"),
-        ("a position missing its offset", "1:"),
-        ("a position missing its line", ":1"),
-        ("three halves", "1:2:3"),
-        ("a negative line", "-1:0"),
-        ("an offset that is not a decimal run", "1:0x10"),
+        ("a bare ordinal", "1", false),
+        ("a word", "not-a-marker", false),
+        ("a position missing its offset", "1:", false),
+        ("a position missing its line", ":1", false),
+        ("three halves", "1:2:3", false),
+        ("a negative line", "-1:0", false),
+        ("an offset that is not a decimal run", "1:0x10", false),
     ];
-    for (case, marker) in unissued {
+    for (case, marker, echoed) in unissued {
         let answered = download(
             &router,
             case,
@@ -347,11 +354,12 @@ async fn a_position_the_file_does_not_hold_is_answered_with_no_data() {
             "case {case:?}: nothing is pending at a position this file does not hold: \
              {answered}"
         );
+        let expected = echoed.then_some(*marker);
         assert_eq!(
             optional_text(&answered, "Marker").as_deref(),
-            Some(*marker),
-            "case {case:?}: a token that names no position of the file comes back as it was \
-             sent, so the caller keeps its cursor: {answered}"
+            expected,
+            "case {case:?}: expected the answer to carry {expected:?} as its cursor: \
+             {answered}"
         );
     }
 
