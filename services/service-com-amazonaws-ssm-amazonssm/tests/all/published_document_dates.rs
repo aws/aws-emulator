@@ -304,6 +304,51 @@ pub(crate) const RECORDED_PUBLICATION_DATES_MILLIS: &[(&str, i64)] = &[
     ("AWSSupport-TroubleshootSSH", 1_728_550_923_741),
 ];
 
+/// The instants the recorded catalogue pins for the DOCUMENT itself — the `CreatedDate`
+/// `ListDocuments` reports, "the date the SSM document was created"
+/// (`DocumentIdentifier$CreatedDate`) — in epoch milliseconds, for the documents it reports no
+/// younger revision of.
+///
+/// Source: the same corpus' `ListDocuments` over the Amazon-owned documents. A document the
+/// corpus DOES report a younger revision of is pinned once, in
+/// [`RECORDED_REVISED_DOCUMENTS`], which is the one source of truth for that pair of facts.
+pub(crate) const RECORDED_DOCUMENT_CREATION_DATES_MILLIS: &[(&str, i64)] = &[
+    ("AWS-AttachEBSVolume", 1_518_822_218_693),
+    ("AWS-AttachIAMToInstance", 1_518_661_801_114),
+];
+
+/// Every identity read of a document whose CREATION instant the catalogue pins reports THAT
+/// instant, whatever the date of the revision the version listing reports for it.
+#[tokio::test]
+async fn a_pinned_creation_instant_is_what_the_identity_reads_report() {
+    let router = router();
+    let listed = list_documents(&router).await;
+
+    for (name, created_millis) in RECORDED_DOCUMENT_CREATION_DATES_MILLIS {
+        let identifier = listed.get(*name).unwrap_or_else(|| {
+            panic!("case {name}: a listing must report every published document, got {listed:?}")
+        });
+        assert_eq!(
+            millis_of(name, identifier),
+            *created_millis,
+            "case {name}: expected the document created at {created_millis} in epoch \
+             milliseconds, got {identifier}"
+        );
+
+        let (status, response) = call(&router, "DescribeDocument", &json!({ "Name": name })).await;
+        assert_eq!(
+            status, 200,
+            "case {name}: DescribeDocument must resolve it, got {status} {response}"
+        );
+        assert_eq!(
+            millis_of(name, &response["Document"]),
+            *created_millis,
+            "case {name}: the describe reports the same creation instant {created_millis}, got \
+             {response}"
+        );
+    }
+}
+
 /// The documents the recorded catalogue reports a REVISION of that is younger than the
 /// document itself: the name, and the instant the document was created where the corpus pins
 /// that too (`None` where it pins only the revision).
@@ -315,6 +360,10 @@ pub(crate) const RECORDED_PUBLICATION_DATES_MILLIS: &[(&str, i64)] = &[
 /// revision date it pins, without pinning the creation instant itself.
 pub(crate) const RECORDED_REVISED_DOCUMENTS: &[(&str, Option<i64>)] = &[
     ("AWS-ApplyAnsiblePlaybooks", Some(1_568_312_907_315)),
+    // The Distributor-package command document, whose two instants the same recording pins: the
+    // document listing reports it created in 2017 and the version listing reports the revision
+    // Amazon last published in 2024.
+    ("AWS-ConfigureAWSPackage", Some(1_509_752_027_349)),
     ("AWS-InstallWindowsUpdates", None),
     ("AWS-PatchInstanceWithRollback", None),
     ("AWS-RunInspecChecks", None),

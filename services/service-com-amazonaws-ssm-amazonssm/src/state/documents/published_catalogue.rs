@@ -470,12 +470,16 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         EC2_INSTANCE,
         revision!(1_794_961_519_313)
     ),
+    // The Distributor package document, whose TWO dates the recorded catalogue pins: Amazon
+    // created it in 2017 and last republished it in 2024, so the younger instant rides on the
+    // version ([`revision!`]) and the document keeps the instant it was created at.
     authored!(
         "AWS-ConfigureAWSPackage",
         COMMAND,
         published_command_documents::CONFIGURE_AWS_PACKAGE,
-        1_706_038_480_989,
-        None
+        1_509_752_027_349,
+        None,
+        revision!(1_706_038_480_989)
     ),
     authored!(
         "AWS-InstallApplication",
@@ -710,19 +714,28 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
         1_701_968_842_777,
         &[]
     ),
-    runbook!("AWS-AttachEBSVolume", EBS_VOLUME),
+    // The two runbooks below carry the creation instant the recorded catalogue pins for each,
+    // which is Amazon's own publication fact rather than the catalogue's declared stand-in.
+    runbook!("AWS-AttachEBSVolume", EBS_VOLUME, 1_518_822_218_693, &[]),
     yaml_runbook!("AWS-AttachExcludeConditionToS3DenyPolicies"),
-    yaml_runbook!("AWS-AttachIAMToInstance", EC2_INSTANCE),
+    yaml_runbook!(
+        "AWS-AttachIAMToInstance",
+        EC2_INSTANCE,
+        1_518_661_801_114,
+        &[]
+    ),
     yaml_runbook!("AWS-BulkDeleteAssociation"),
     yaml_runbook!("AWS-BulkEditOpsItems"),
-    runbook!("AWS-BulkResolveOpsItems"),
-    runbook!("AWS-ChangeDDBRWCapacityMode"),
+    yaml_runbook!("AWS-BulkResolveOpsItems"),
+    yaml_runbook!("AWS-ChangeDDBRWCapacityMode"),
     yaml_runbook!("AWS-CloseSecurityGroup"),
-    runbook!("AWS-ConfigureCloudTrailLogging"),
+    yaml_runbook!("AWS-ConfigureCloudTrailLogging"),
     runbook!("AWS-ConfigureCloudWatchOnEC2Instance", EC2_INSTANCE),
-    runbook!("AWS-ConfigureMaintenanceWindows"),
+    yaml_runbook!("AWS-ConfigureMaintenanceWindows"),
     runbook!("AWS-ConfigureS3BucketLogging", S3_BUCKET),
-    runbook!("AWS-CopySnapshot"),
+    // Copying a snapshot acts on the SNAPSHOT, which is the resource type the catalogue names
+    // for it — a snapshot is a resource of its own rather than the volume it was taken of.
+    runbook!("AWS-CopySnapshot", EBS_SNAPSHOT),
     runbook!("AWS-CreateDSManagementInstance"),
     runbook!("AWS-CreateDynamoDbBackup"),
     runbook!("AWS-CreateEKSClusterWithFargateProfile"),
@@ -733,7 +746,7 @@ pub const PUBLISHED_DOCUMENTS: &[PublishedDocument] = &[
     runbook!("AWS-CreateManagedLinuxInstanceWithApproval"),
     runbook!("AWS-CreateManagedWindowsInstance"),
     runbook!("AWS-CreateManagedWindowsInstanceWithApproval"),
-    runbook!("AWS-CreateRdsSnapshot"),
+    yaml_runbook!("AWS-CreateRdsSnapshot"),
     runbook!("AWS-CreateS3PolicyToExpireMultipartUploads", S3_BUCKET),
     runbook!("AWS-CreateServiceNowIncident"),
     runbook!("AWS-CreateWorkspace"),
@@ -1946,6 +1959,18 @@ const PATCH_MANAGEMENT: &str = "PatchManagement";
 /// to a managed node.
 const CONFIGURATION_MANAGEMENT: &str = "ConfigurationManagement";
 
+/// The `CategoryEnum` of a document whose use is installing or removing the SOFTWARE a managed
+/// node carries — a Distributor package, an application, a PowerShell module, or the Systems
+/// Manager agent itself — rather than managing the node that software runs on.
+///
+/// The recorded catalogue publishes the Distributor-package command document under it, which is
+/// what says installing software is not the same use as managing a node.
+const APPLICATION_MANAGEMENT: &str = "ApplicationManagement";
+
+/// The `CategoryEnum` of a document whose use is acting on ANOTHER service's resource rather
+/// than on a managed node — turning a trail's logging on, for one.
+const RESOURCE_MANAGEMENT: &str = "ResourceManagement";
+
 /// The classifications Systems Manager publishes a catalogue document under, as
 /// `CategoryEnum` values in the order a read reports them, for every entry this crate holds
 /// them for.
@@ -1994,41 +2019,51 @@ const PUBLISHED_DOCUMENT_CATEGORIES: &[(&str, &[&str])] = &[
     ("AWS-CreateSnapshot", &[INSTANCE_MANAGEMENT]),
     ("AWS-DeleteSnapshot", &[INSTANCE_MANAGEMENT]),
     ("AWS-UpdateLinuxAmi", &[INSTANCE_MANAGEMENT]),
-    // The command documents that act ON a managed node — installing an application, a
-    // PowerShell module or a Distributor package on it, configuring its CloudWatch agent,
-    // joining it to a directory domain, running a script fetched onto it, or refreshing the
-    // associations applied to it. Each one does its work on the node itself, which is the
-    // use the classification above names.
-    ("AWS-ConfigureAWSPackage", &[INSTANCE_MANAGEMENT]),
+    // The command documents that install or remove the SOFTWARE a node carries — a Distributor
+    // package, an MSI application, a PowerShell module. The recorded catalogue publishes
+    // `AWS-ConfigureAWSPackage` under the application classification rather than the
+    // node-management one, and what the other two do with the node is the same: they put
+    // software on it.
+    ("AWS-ConfigureAWSPackage", &[APPLICATION_MANAGEMENT]),
+    ("AWS-InstallApplication", &[APPLICATION_MANAGEMENT]),
+    ("AWS-InstallPowerShellModule", &[APPLICATION_MANAGEMENT]),
+    // The command documents that act on the NODE itself — joining it to a directory domain,
+    // running a script fetched onto it, or refreshing the associations applied to it.
     ("AWS-ConfigureCloudWatch", &[INSTANCE_MANAGEMENT]),
-    ("AWS-InstallApplication", &[INSTANCE_MANAGEMENT]),
-    ("AWS-InstallPowerShellModule", &[INSTANCE_MANAGEMENT]),
     ("AWS-JoinDirectoryServiceDomain", &[INSTANCE_MANAGEMENT]),
     ("AWS-RefreshAssociation", &[INSTANCE_MANAGEMENT]),
     ("AWS-RunRemoteScript", &[INSTANCE_MANAGEMENT]),
     // The HYBRID runbooks of the Google Cloud family, which the recorded catalogue publishes
-    // under a classification where it publishes the Microsoft Azure family under none: each
-    // one brings a node another provider runs under Systems Manager management — installing
-    // and activating the agent on it, applying its OS policy, verifying its status, or
-    // installing a Distributor package through that agent — which is managing that node.
-    ("AWS-InstallDistributorPackageOnGcp", &[INSTANCE_MANAGEMENT]),
+    // under a classification where it publishes the Microsoft Azure family under none: every
+    // one of them INSTALLS software on a node another provider runs — the agent itself, the
+    // activation and OS policy that installation needs, a Distributor package through that
+    // agent, or the verification of what was installed — so each carries the classification of
+    // the package document above rather than the node-management one. That classification is
+    // DERIVED from the rule the package document's own recorded classification states, not
+    // pinned per document: a later recording of these entries replaces it without the argument
+    // having to be made again.
+    ("AWS-InstallDistributorPackageOnGcp", &[APPLICATION_MANAGEMENT]),
     (
         "AWS-InstallDistributorPackageOnGcp-VerifyInstallation",
-        &[INSTANCE_MANAGEMENT],
+        &[APPLICATION_MANAGEMENT],
     ),
-    ("AWS-InstallSSMAgentOnGCP", &[INSTANCE_MANAGEMENT]),
+    ("AWS-InstallSSMAgentOnGCP", &[APPLICATION_MANAGEMENT]),
     (
         "AWS-InstallSSMAgentOnGCP-ApplyOSPolicy",
-        &[INSTANCE_MANAGEMENT],
+        &[APPLICATION_MANAGEMENT],
     ),
     (
         "AWS-InstallSSMAgentOnGCP-SetupAndActivation",
-        &[INSTANCE_MANAGEMENT],
+        &[APPLICATION_MANAGEMENT],
     ),
     (
         "AWS-InstallSSMAgentOnGCP-VerifyVMStatus",
-        &[INSTANCE_MANAGEMENT],
+        &[APPLICATION_MANAGEMENT],
     ),
+    // A runbook that acts on ANOTHER service's resource rather than on a node: the recorded
+    // catalogue publishes the one that turns a trail's logging on under the resource
+    // classification.
+    ("AWS-ConfigureCloudTrailLogging", &[RESOURCE_MANAGEMENT]),
     // The configuration-management command documents: `AWS-ApplyAnsiblePlaybooks`' category
     // is the one the recorded catalogue pins, and the other entries of that family apply
     // another tool's content the same way.

@@ -19,5 +19,4 @@
 //! compiled with denied, so it goes too. Nothing it asserted is unasserted: every row lives
 //! in the owning crates' own suites.
 //!
-//! The file is left without items because the fixer tool set that wrote this can write a file
-//! but not remove one, and the next change able to delete a path should delete it.
+//! The file is left without items; the next change able to delete a path should delete it.

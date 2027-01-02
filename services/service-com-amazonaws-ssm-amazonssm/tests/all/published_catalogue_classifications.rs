@@ -20,8 +20,9 @@
 //! The rows differ along what the rule generalises over: how many classifications a document
 //! carries (none, one, two), which classification it is (each one the catalogue uses), the
 //! document TYPE that carries it (an Automation runbook, a command document, a session
-//! document, a template), and whether the document shares its family with one classified
-//! differently.
+//! document, a template), what the document's USE is (putting software on a node, acting on the
+//! node itself, acting on another service's resource, patching, applying a configuration
+//! tool's content), and whether the document shares its family with one classified differently.
 
 use serde_json::{json, Value};
 
@@ -48,11 +49,41 @@ const ROWS: &[Row] = &[
     Row {
         case: "a command document that installs a package on a managed node",
         name: "AWS-ConfigureAWSPackage",
-        categories: &["InstanceManagement"],
-        labels: &["Instance management"],
+        categories: &["ApplicationManagement"],
+        labels: &["Application management"],
     },
     Row {
-        case: "a command document that acts on the same node a different way",
+        case: "a command document that installs an application on a Windows node",
+        name: "AWS-InstallApplication",
+        categories: &["ApplicationManagement"],
+        labels: &["Application management"],
+    },
+    Row {
+        case: "the hybrid runbook that installs the agent on a Google Cloud node",
+        name: "AWS-InstallSSMAgentOnGCP",
+        categories: &["ApplicationManagement"],
+        labels: &["Application management"],
+    },
+    Row {
+        case: "a child runbook of that same family, which activates what it installed",
+        name: "AWS-InstallSSMAgentOnGCP-SetupAndActivation",
+        categories: &["ApplicationManagement"],
+        labels: &["Application management"],
+    },
+    Row {
+        case: "the sibling of that runbook for a Microsoft Azure node, classified under none",
+        name: "AWS-InstallSSMAgentOnAzure",
+        categories: &[],
+        labels: &[],
+    },
+    Row {
+        case: "a runbook that acts on another service's resource rather than on a node",
+        name: "AWS-ConfigureCloudTrailLogging",
+        categories: &["ResourceManagement"],
+        labels: &["Resource management"],
+    },
+    Row {
+        case: "a command document that acts on the node itself",
         name: "AWS-JoinDirectoryServiceDomain",
         categories: &["InstanceManagement"],
         labels: &["Instance management"],
@@ -230,6 +261,16 @@ fn the_rows_span_more_than_one_classification_per_family() {
             "two command documents of the one reference",
             "AWS-ApplyChefRecipes",
             "AWS-ConfigureDocker",
+        ),
+        (
+            "a command document that puts software on a node against one that acts on the node",
+            "AWS-ConfigureAWSPackage",
+            "AWS-JoinDirectoryServiceDomain",
+        ),
+        (
+            "the hybrid agent-install runbooks of two providers",
+            "AWS-InstallSSMAgentOnGCP",
+            "AWS-InstallSSMAgentOnAzure",
         ),
     ];
     for (case, left, right) in pairs {

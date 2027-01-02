@@ -65,7 +65,7 @@ const ROWS: &[Row] = &[
         schema_version: "0.3",
         platforms: &["Windows", "Linux", "MacOS"],
         target_type: None,
-        categories: &["InstanceManagement"],
+        categories: &["ApplicationManagement"],
     },
     Row {
         case: "a child runbook of that same family",
@@ -75,7 +75,7 @@ const ROWS: &[Row] = &[
         schema_version: "0.3",
         platforms: &["Windows", "Linux", "MacOS"],
         target_type: None,
-        categories: &["InstanceManagement"],
+        categories: &["ApplicationManagement"],
     },
     Row {
         case: "the sibling of that runbook for a Microsoft Azure node, authored in JSON",
@@ -106,6 +106,16 @@ const ROWS: &[Row] = &[
         platforms: &["Windows", "Linux", "MacOS"],
         target_type: Some("/AWS::EC2::Volume"),
         categories: &["InstanceManagement"],
+    },
+    Row {
+        case: "a runbook that acts on a snapshot rather than on the volume it was taken of",
+        name: "AWS-CopySnapshot",
+        format: "JSON",
+        document_type: "Automation",
+        schema_version: "0.3",
+        platforms: &["Windows", "Linux", "MacOS"],
+        target_type: Some("/AWS::EC2::Snapshot"),
+        categories: &[],
     },
     Row {
         case: "a command document Systems Manager still publishes at the legacy 1.2 schema",
