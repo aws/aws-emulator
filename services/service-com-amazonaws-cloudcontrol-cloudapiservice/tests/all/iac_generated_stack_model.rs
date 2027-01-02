@@ -7,7 +7,9 @@
 //! resource it models is declared with the configuration that resource IS IN — the same model
 //! this API's own read reports for it — rather than with the identifier alone. For a stack that
 //! is its `StackName` above all: the name is where a stack's identity lives, so a generated
-//! stack resource without it names no stack and cannot be deployed.
+//! stack resource without it names no stack and cannot be deployed. Each property is declared
+//! in the JSON type the type's schema declares for it, which for `TemplateBody` is an OBJECT:
+//! the nested template itself, so the generated template deploys as it stands.
 //!
 //! Why a client cares: importing an existing estate means generating a template and deploying
 //! it. A generated resource that states only what identifies it mints a differently-named stack
@@ -28,6 +30,13 @@ const GENERATED: &str = "cc-iac-generated-template";
 /// The template the stack is created from: one resource of a type no owning service has to be
 /// mounted for, so the case is about the generation rather than about what the stack deploys.
 const INNER: &str = r#"{"AWSTemplateFormatVersion": "2010-09-09", "Resources": {"Wait": {"Type": "AWS::CloudFormation::WaitConditionHandle"}}}"#;
+
+/// That template as the DOCUMENT it spells, which is what this type's schema declares
+/// `TemplateBody` as — "structure containing the template body" — and so what both the
+/// generated template and this API's own read carry it as.
+fn inner_document() -> Value {
+    serde_json::from_str(INNER).expect("the template the case deploys is a JSON document")
+}
 
 /// The tags the stack is created with, as the type's schema carries them.
 fn tags() -> Value {
@@ -111,8 +120,8 @@ async fn the_generated_template_declares_the_stack_as_this_api_reports_it() {
         "expected the generated resource to name the stack, got {properties}"
     );
     assert_eq!(
-        properties.get("TemplateBody").and_then(Value::as_str),
-        Some(INNER),
+        properties.get("TemplateBody"),
+        Some(&inner_document()),
         "expected the generated resource to carry the stack's own template, got {properties}"
     );
     assert_eq!(

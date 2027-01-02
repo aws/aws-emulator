@@ -16,6 +16,10 @@
 //! their physical ids, and a read model without the resource's own identity cannot be
 //! correlated back to the identifier it was asked about, nor round-tripped into a request.
 //!
+//! The model it answers is the resource TYPE's model: a member the owning service's own read
+//! answers that the type's schema declares no property for is not part of it, which is what the
+//! route's own case asserts.
+//!
 //! The rows span what the rule generalises over: the resource types of one deployed network —
 //! including the ones Amazon EC2 holds as part of another resource (a route, an association and
 //! a gateway attachment, none of which that service reads on its own) — and the form of the
@@ -169,6 +173,54 @@ async fn every_resource_the_deployed_network_holds_reads_by_its_published_identi
                  the read was made with, got {model:?}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn the_routes_read_model_carries_only_the_properties_its_schema_declares() {
+    let emulator = deployed().await;
+    let route_table_id = physical_id(&emulator, "Routes").await;
+    let gateway_id = physical_id(&emulator, "Gateway").await;
+    let identifier = physical_id(&emulator, "Route").await;
+
+    // Amazon EC2's own route structure answers more than the type declares — the `Origin` that
+    // says which call created the route and the `State` it is in are members of THAT structure,
+    // and of no resource model — so the model is exactly the four properties this route has.
+    //
+    // Catalog source: the `properties` object of the `AWS::EC2::Route` resource provider schema,
+    // as CloudFormation publishes it (`DescribeType`), of which a route to a gateway carries the
+    // table it is in and the read-only `CidrBlock` its identifier is the other half of, the
+    // destination it was declared with, and the gateway it sends that destination to.
+    let model = emulator.properties("AWS::EC2::Route", &identifier).await;
+    let expected = serde_json::json!({
+        "RouteTableId": route_table_id,
+        "CidrBlock": "0.0.0.0/0",
+        "DestinationCidrBlock": "0.0.0.0/0",
+        "GatewayId": gateway_id,
+    });
+    assert_eq!(
+        model, expected,
+        "expected the route's model to be the properties its schema declares, {expected}, got \
+         {model:?}"
+    );
+
+    // The control for the rule: the owning service DOES answer those members for this very
+    // route, so what is asserted above is the projection rather than a value nothing holds.
+    let (status, described) = emulator
+        .ec2(
+            "DescribeRouteTables",
+            &[("RouteTableId.1", route_table_id.as_str())],
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "Amazon EC2 must report the route table the stack created, got {status} {described}"
+    );
+    for member in ["origin", "state"] {
+        assert!(
+            described.contains(&format!("<{member}>")),
+            "expected Amazon EC2's own read to answer <{member}> for the route, got {described}"
+        );
     }
 }
 

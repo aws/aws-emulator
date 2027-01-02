@@ -217,6 +217,12 @@ pub async fn read(
 /// answers, so the handler reads it with the call that does answer it
 /// (`cloudformation:GetTemplate`) and reports it at the schema's own [`TEMPLATE_BODY`].
 ///
+/// That property is an OBJECT in this type's schema — "structure containing the template body"
+/// — so what the model carries is the template DOCUMENT rather than the text it was written in,
+/// read through the owning service's own reader of that format ([`template_document`]), which is
+/// what lets a client deploy the model it read straight back. A body that reader cannot read as
+/// a document is reported as the text the stack carries: the model carries what the stack HAS.
+///
 /// A template that call does not answer leaves the property out rather than reporting it
 /// empty: the model carries what the stack HAS.
 ///
@@ -246,9 +252,38 @@ async fn with_template(
     };
     let mut model = model;
     if let Some(properties) = model.as_object_mut() {
-        properties.insert(TEMPLATE_BODY.to_string(), Value::from(body));
+        properties.insert(TEMPLATE_BODY.to_string(), template_document(&body));
     }
     model
+}
+
+/// The template `body` spells, as the resource model carries it: the document itself, read
+/// through the one reader of that format this emulator has — whichever spelling the body was
+/// submitted in — and the text exactly as it stands for a body that reader cannot read.
+fn template_document(body: &str) -> Value {
+    ::service_com_amazonaws_cloudformation_cloudformation::state::template::document_within(
+        body,
+        ::service_com_amazonaws_cloudformation_cloudformation::state::TEMPLATE_MAX_BYTES,
+    )
+    .unwrap_or_else(|| Value::from(body))
+}
+
+/// The template `value` states, as the TEXT every call of the owning service takes it as.
+///
+/// The model carries this property as the template DOCUMENT ([`template_document`]), which is
+/// what a client round-trips back into a create or an update, so a model stating it as a
+/// document states the template that document is. A model stating it as the TEXT the template
+/// was written in states the same template — which is how a client that holds a template file
+/// submits one — and is taken as it stands, in either spelling the format has. Anything else is
+/// no template at all.
+fn template_text(property: &str, value: &Value) -> Result<String, Refusal> {
+    match value {
+        Value::String(body) => Ok(body.clone()),
+        Value::Object(_) => Ok(value.to_string()),
+        _ => Err(Refusal::invalid(format!(
+            "{property} must be a template document"
+        ))),
+    }
 }
 
 /// The stacks CloudFormation holds in `region`, as `(primary identifier, resource model)`
@@ -796,7 +831,7 @@ impl DesiredStack {
             }
             match property.as_str() {
                 STACK_NAME => desired.stack_name = Some(text(property, value)?),
-                TEMPLATE_BODY => desired.template_body = Some(text(property, value)?),
+                TEMPLATE_BODY => desired.template_body = Some(template_text(property, value)?),
                 TEMPLATE_URL => desired.template_url = Some(text(property, value)?),
                 STACK_POLICY_BODY => desired.stack_policy_body = Some(text(property, value)?),
                 STACK_POLICY_URL => desired.stack_policy_url = Some(text(property, value)?),

@@ -1234,6 +1234,142 @@ pub(crate) fn xml_member_structures(
     xml_entry_structures(document, parent, MEMBER_ELEMENT)
 }
 
+/// The ENTRIES of one list member whose entries are STRUCTURES, each read as the whole DOCUMENT
+/// that service answers for it: one value per `<member>` element directly inside the first
+/// `<parent>`, in document order.
+///
+/// [`xml_member_structures`] reads each entry's SCALAR members and leaves out every child that
+/// holds elements; this one reads the entry whole — an Elastic Load Balancing listener's
+/// `DefaultActions` carries a `ForwardConfig` whose own `TargetGroups` is a list of structures,
+/// and a rule's `Conditions` carry the values of each condition — so a caller that has to report
+/// the entry as the configuration it is reads it through here. A list this reader cannot see the
+/// inside of is no reason to report part of one: what it answers is every level the answer
+/// carries.
+///
+/// The shape of each entry follows the protocol the answer is written in: an element with no
+/// child elements is the TEXT it holds, an element whose children are all the protocol's own
+/// list entries (`<member>`) is the LIST of those entries read the same way, and every other
+/// element is the OBJECT of its children, keyed by their names. That is the one list-entry
+/// element name this model gives a list ([`MEMBER_ELEMENT`]), so a structure can carry a list and
+/// a list a structure, to whatever depth the answer nests — bounded by
+/// [`MAX_ANSWERED_NESTING`], past which nothing further is read.
+///
+/// Scoped to that member's own element exactly as [`xml_member_structures`] is. A list the answer
+/// does not carry, and one it carries empty, are both the empty list.
+pub(crate) fn xml_member_documents(document: &str, parent: &str) -> Vec<Value> {
+    use ::quick_xml::events::Event;
+
+    let mut reader = ::quick_xml::Reader::from_str(document);
+    reader.config_mut().trim_text(false);
+    let mut entries: Vec<Value> = Vec::new();
+    let mut inside = false;
+    // The elements open below `parent`, innermost last: each holds the children read inside it
+    // so far and the text it carries.
+    let mut open: Vec<AnsweredElement> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(start)) => {
+                let name = String::from_utf8_lossy(start.local_name().as_ref()).into_owned();
+                if !inside {
+                    inside = name == parent;
+                    continue;
+                }
+                if open.len() >= MAX_ANSWERED_NESTING {
+                    return entries;
+                }
+                open.push(AnsweredElement::named(name));
+            }
+            Ok(Event::Text(read)) if inside => {
+                if let Some(held) = open.last_mut() {
+                    held.text.push_str(&read.xml10_content().unwrap_or_default());
+                }
+            }
+            Ok(Event::GeneralRef(reference)) if inside => {
+                if let Some(held) = open.last_mut() {
+                    held.text.push_str(&referenced_text(&reference));
+                }
+            }
+            Ok(Event::Empty(empty)) if inside => {
+                let name = String::from_utf8_lossy(empty.local_name().as_ref()).into_owned();
+                let read = AnsweredElement::named(name);
+                match open.last_mut() {
+                    Some(held) => held.children.push(read),
+                    // An empty entry (`<member/>`) is one structure carrying no member at all.
+                    None if read.name == MEMBER_ELEMENT => {
+                        entries.push(Value::Object(::serde_json::Map::new()));
+                    }
+                    None => {}
+                }
+            }
+            Ok(Event::End(end)) if inside => {
+                let name = String::from_utf8_lossy(end.local_name().as_ref()).into_owned();
+                let Some(read) = open.pop() else {
+                    // The list's own end tag: every entry it carries has been read.
+                    if name == parent {
+                        return entries;
+                    }
+                    continue;
+                };
+                match open.last_mut() {
+                    Some(held) => held.children.push(read),
+                    None if read.name == MEMBER_ELEMENT => entries.push(read.document()),
+                    None => {}
+                }
+            }
+            Ok(Event::Eof) | Err(_) => return entries,
+            Ok(_) => {}
+        }
+    }
+}
+
+/// How deeply [`xml_member_documents`] reads into one list entry.
+///
+/// The answer is this emulator's own — one service answering another in process — so this is a
+/// bound on the reader rather than a documented quota: far deeper than any shape of these models
+/// nests, and shallow enough that nothing a reader holds grows with what an answer nests.
+const MAX_ANSWERED_NESTING: usize = 32;
+
+/// One element of an answer while it is being read: its name, the children read inside it so
+/// far, and the text it carries.
+struct AnsweredElement {
+    name: String,
+    children: Vec<AnsweredElement>,
+    text: String,
+}
+
+impl AnsweredElement {
+    fn named(name: String) -> Self {
+        Self {
+            name,
+            children: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    /// This element as the JSON document it spells ([`xml_member_documents`] states the rule).
+    fn document(self) -> Value {
+        if self.children.is_empty() {
+            return Value::String(self.text);
+        }
+        if self
+            .children
+            .iter()
+            .all(|child| child.name == MEMBER_ELEMENT)
+        {
+            return Value::Array(self.children.into_iter().map(Self::document).collect());
+        }
+        Value::Object(
+            self.children
+                .into_iter()
+                .map(|child| {
+                    let name = child.name.clone();
+                    (name, child.document())
+                })
+                .collect(),
+        )
+    }
+}
+
 /// The element name the query protocol gives a list entry that fixes none of its own: what
 /// [`xml_member_structures`] and [`xml_member_list`] read a list's entries under.
 const MEMBER_ELEMENT: &str = "member";
@@ -2028,6 +2164,78 @@ mod request_text_tests {
             assert_eq!(
                 &published, expected,
                 "case {case:?}: expected {expected:?}, got {published:?}"
+            );
+        }
+    }
+
+    /// RULE: a list member whose entries are structures is read as the DOCUMENTS the answering
+    /// service wrote — an element with no child elements is its text, an element whose children
+    /// are all the protocol's own list entries is the list of them, and every other element is
+    /// the object of its children — so every level of an entry is answered rather than its
+    /// scalar members alone.
+    ///
+    /// The rows differ along what the rule generalises over: how deeply an entry nests, whether
+    /// a nested member is a structure or a list, how many entries the list carries, and the two
+    /// ways a list can be absent.
+    #[test]
+    fn a_list_entry_is_read_as_the_document_it_spells() {
+        // (case, the answer, the entries read out of `DefaultActions`)
+        let rows: &[(&str, &str, Value)] = &[
+            (
+                "one entry of scalar members",
+                "<DefaultActions><member><Type>forward</Type>\
+                 <TargetGroupArn>arn:tg</TargetGroupArn></member></DefaultActions>",
+                ::serde_json::json!([{ "Type": "forward", "TargetGroupArn": "arn:tg" }]),
+            ),
+            (
+                "an entry carrying a nested STRUCTURE whose own member is a list of structures",
+                "<DefaultActions><member><Type>forward</Type><ForwardConfig><TargetGroups>\
+                 <member><TargetGroupArn>arn:tg</TargetGroupArn><Weight>1</Weight></member>\
+                 </TargetGroups></ForwardConfig></member></DefaultActions>",
+                ::serde_json::json!([{
+                    "Type": "forward",
+                    "ForwardConfig": {
+                        "TargetGroups": [{ "TargetGroupArn": "arn:tg", "Weight": "1" }],
+                    },
+                }]),
+            ),
+            (
+                "an entry carrying a list of SCALARS",
+                "<DefaultActions><member><Type>fixed-response</Type><Values><member>/a</member>\
+                 <member>/b</member></Values></member></DefaultActions>",
+                ::serde_json::json!([{
+                    "Type": "fixed-response",
+                    "Values": ["/a", "/b"],
+                }]),
+            ),
+            (
+                "two entries, each read on its own",
+                "<DefaultActions><member><Type>authenticate-oidc</Type></member>\
+                 <member><Type>forward</Type></member></DefaultActions>",
+                ::serde_json::json!([{ "Type": "authenticate-oidc" }, { "Type": "forward" }]),
+            ),
+            (
+                "an entry whose member is empty, which is that member's empty value",
+                "<DefaultActions><member><Type>forward</Type><Order/></member></DefaultActions>",
+                ::serde_json::json!([{ "Type": "forward", "Order": "" }]),
+            ),
+            (
+                "a list the answer carries empty",
+                "<DefaultActions></DefaultActions>",
+                ::serde_json::json!([]),
+            ),
+            (
+                "a list the answer does not carry at all",
+                "<Listeners><member><Port>8080</Port></member></Listeners>",
+                ::serde_json::json!([]),
+            ),
+        ];
+
+        for (case, answered, expected) in rows {
+            let read = Value::Array(xml_member_documents(answered, "DefaultActions"));
+            assert_eq!(
+                &read, expected,
+                "case {case:?}: expected {expected}, got {read}"
             );
         }
     }

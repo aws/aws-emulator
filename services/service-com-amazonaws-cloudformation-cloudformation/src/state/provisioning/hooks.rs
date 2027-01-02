@@ -482,6 +482,7 @@ pub struct HookInvocation {
 
 /// What a Hook's handler answered: the `HookStatus` the invocation reached, the reason it
 /// reported, and how that reason is worded on the stack EVENT of the invocation.
+#[derive(Debug)]
 struct Verdict {
     status: &'static str,
     /// What the invocation RESULT reports as its `HookStatusReason`: the handler's own message,
@@ -517,6 +518,13 @@ impl Verdict {
 /// reported.
 fn hook_failed_with(reported: &str) -> String {
     format!("Hook failed with message: {reported}")
+}
+
+/// The same envelope for a Hook that SUCCEEDED, which is how the event of an invocation that
+/// completed reports what its handler answered: the fixed `Hook succeeded with message: ` and
+/// then the handler's own sentence, exactly as [`hook_failed_with`] wraps a refusal's.
+fn hook_succeeded_with(reported: &str) -> String {
+    format!("Hook succeeded with message: {reported}")
 }
 
 /// Mint the `HookInvocationId` one invocation is recorded under: the modelled 8-4-4-4-12
@@ -693,6 +701,7 @@ pub(super) async fn ran_before_stack(
             Some(stack),
             &HookTarget::Stack {
                 template: operation.template.as_deref(),
+                previous_template: operation.previous_template.as_deref(),
                 declared,
             },
             &operation.action,
@@ -781,6 +790,13 @@ pub struct StackOperation {
     /// handed. `None` for an operation whose template could not be processed, and then a
     /// stack target is the declarations the deployment computed.
     pub template: Option<String>,
+    /// The template the stack had DEPLOYED before this operation — the previously deployed
+    /// document a Hook judging the operation is handed beside the one it deploys.
+    ///
+    /// `None` for an operation that has no such document: a CREATE deploys the stack's first
+    /// template, so nothing was deployed on it before, which is what lets a Hook's rule tell a
+    /// create from an update ([`guard::data_document`] is where a rule reads it).
+    pub previous_template: Option<String>,
 }
 
 /// One record of one invocation, as the transition it is recorded on the resource's event
@@ -822,10 +838,12 @@ pub(super) enum HookTarget<'a> {
         properties: &'a Value,
         previous_properties: Option<&'a Value>,
     },
-    /// The stack operation itself: the processed template it deploys, and the declarations the
+    /// The stack operation itself: the processed template it deploys, the template the stack
+    /// had deployed before it (`None` for a create, which has none), and the declarations the
     /// deployment computed for an operation whose template could not be processed.
     Stack {
         template: Option<&'a str>,
+        previous_template: Option<&'a str>,
         declared: &'a [StoredResource],
     },
 }
@@ -911,7 +929,7 @@ fn request_document(
             );
         }
         HookTarget::Stack { .. } => {
-            target_model.insert("template".to_string(), guard::data_document(target));
+            target_model.insert("template".to_string(), guard::deployed_document(target));
             request_data.insert(
                 "targetName".to_string(),
                 Value::String(crate::state::hook_results::target_type::STACK.to_string()),

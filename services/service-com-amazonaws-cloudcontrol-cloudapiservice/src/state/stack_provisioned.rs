@@ -40,6 +40,10 @@ use ::service_com_amazonaws_cloudformation_cloudformation::state as cfn;
 
 use super::ResolvedResource;
 
+/// The resource type's SCHEMA the answer is projected onto, which is what makes the model this
+/// API reports the TYPE's model rather than the owning service's own record.
+mod schema;
+
 /// What the service that OWNS `type_name` reports for the resource `identifier` names, or
 /// `None` where it reported nothing — a resource it no longer holds, and a type whose
 /// configuration read is served nowhere, both of which establish no resource.
@@ -66,7 +70,11 @@ pub async fn read(
         update_replace_policy: None,
     };
     let reported = cfn::drift::reported_configurations(ctx, region, &[addressed]).await;
-    let (_, mut properties) = reported.into_iter().next()?;
+    let (_, properties) = reported.into_iter().next()?;
+    // What that service answered is its OWN record of the resource, in its own vocabulary: the
+    // model this API reports is the resource TYPE's, so the answer is projected onto the type's
+    // registry schema first ([`schema`] carries that rule and the catalogue it reads).
+    let mut properties = schema::projected(type_name, properties);
     // The identifier a caller is handed is always findable as a property of the resource it
     // names — the rule every answer of this service is built on
     // ([`crate::state::primary_identifier_property`] is which property that is) — so the

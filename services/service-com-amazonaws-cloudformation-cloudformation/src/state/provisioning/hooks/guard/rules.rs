@@ -1039,8 +1039,19 @@ impl<'a> Run<'a> {
             Test::Empty => found.iter().all(|value| is_empty(value)) || found.is_empty(),
             Test::NotEmpty => present && !found.iter().any(|value| is_empty(value)),
             Test::Present => present && found.iter().all(|value| is_true(value)),
-            // A comparison with nothing to compare does not hold: the member the rule reads is
-            // not there.
+            // A comparison against `null` is a test of ABSENCE, which is the one comparison a
+            // query that resolved to nothing still answers: the member the rule reads is not
+            // there, and that is what `== null` asks. A member stated as null and one the
+            // document does not carry are the same answer, so the two are decided alike — and
+            // `!= null` holds only where a value really is there.
+            Test::Compare(Comparison::Eq, Literal::Null) => {
+                found.iter().all(|value| value.is_null())
+            }
+            Test::Compare(Comparison::Ne, Literal::Null) => {
+                !found.is_empty() && found.iter().all(|value| !value.is_null())
+            }
+            // Every other comparison with nothing to compare does not hold: the member the rule
+            // reads is not there.
             Test::Compare(comparison, literal) => {
                 present
                     && found

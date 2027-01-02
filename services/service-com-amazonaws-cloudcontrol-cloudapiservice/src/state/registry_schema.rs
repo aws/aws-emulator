@@ -96,8 +96,12 @@ use super::native::{
 
 /// The JSON type a property's schema declares under its `type` keyword, named as the model
 /// validator's own diagnostic names it.
+///
+/// The one naming of that keyword in this crate: the stage below judges a SUBMITTED model's
+/// values by it, and the read projection of a model an owning service answered
+/// ([`super::stack_provisioned`]) carries each property in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeclaredType {
+pub(in crate::state) enum DeclaredType {
     /// `"type": "string"`.
     Text,
     /// `"type": "integer"` — a number with nothing after the decimal point.
@@ -127,7 +131,7 @@ impl DeclaredType {
 
     /// Whether `value` is of this type. An integer satisfies `number`, as JSON Schema's own
     /// numeric types nest; nothing else nests.
-    fn admits(self, value: &Value) -> bool {
+    pub(in crate::state) fn admits(self, value: &Value) -> bool {
         match self {
             Self::Text => value.is_string(),
             Self::Integer => is_integer(value),

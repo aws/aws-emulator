@@ -507,10 +507,11 @@ async fn a_stack_is_read_listed_and_patched_where_it_lives() {
              got {model:?}"
         );
         // The template is reported BY VALUE: a stack's own read answers the document it was
-        // deployed from, so the model a client round-trips carries it.
+        // deployed from, so the model a client round-trips carries it — as the DOCUMENT, which
+        // is what this type's schema declares `TemplateBody` as.
         assert_eq!(
-            model.get("TemplateBody").and_then(Value::as_str),
-            Some(template.as_str()),
+            model.get("TemplateBody"),
+            serde_json::from_str::<Value>(&template).ok().as_ref(),
             "case {case:?}: expected the read to report the template the stack was deployed \
              from, got {model:?}"
         );

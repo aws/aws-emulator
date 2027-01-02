@@ -209,8 +209,54 @@ fn a_membership_test_is_bounded_in_both_its_factors() {
     );
 }
 
-/// What one rule set says about one document, per clause: the report names the rules the
-/// document did not satisfy and counts the rules that were evaluated at all.
+/// RULE: a comparison against `null` is a test of ABSENCE — a query that resolves to nothing
+/// and one that resolves to a member stated as null both satisfy `== null` and fail `!= null`,
+/// while a query resolving to any value does the opposite. Every other comparison over a query
+/// that resolved to nothing fails: there is no value to compare.
+///
+/// The rows differ along what the rule generalises over: whether the member is absent, stated as
+/// null or stated at a value; the JSON type of that value; how deep in the document the query
+/// reads; and which comparison the clause makes.
+#[test]
+fn a_comparison_against_null_is_a_test_of_absence() {
+    let data = ::serde_json::json!({
+        "Null": ::serde_json::Value::Null,
+        "Text": "a value",
+        "Number": 0,
+        "Flag": false,
+        "Document": { "Inside": ::serde_json::Value::Null },
+    });
+    // (case, the clause, whether the document is expected to satisfy it).
+    let rows: &[(&str, &str, bool)] = &[
+        ("a member the document does not carry", "Missing == null", true),
+        ("that same member tested the other way", "Missing != null", false),
+        ("a member stated as null", "Null == null", true),
+        ("a member stated as null, the other way", "Null != null", false),
+        ("a member stated as text", "Text == null", false),
+        ("a member stated as text, the other way", "Text != null", true),
+        // A number and a boolean are values the member carries, however falsy their spelling.
+        ("a member stated as the number zero", "Number == null", false),
+        ("a member stated as false", "Flag == null", false),
+        ("a member stated as false, the other way", "Flag != null", true),
+        // ...and the same answers for a query that reads INSIDE a document, which is where a
+        // rule about one section of a template reads.
+        ("a member inside a document, stated as null", "Document.Inside == null", true),
+        ("a member inside a document, absent", "Document.Missing == null", true),
+        ("a member under a missing carrier", "Missing.Inside == null", true),
+        // An ORDERING comparison with nothing to compare still fails: no value is there.
+        ("a missing member compared by ordering", "Missing > 1", false),
+        ("a missing member compared to a literal", "Missing == 'a value'", false),
+    ];
+    for (case, clause, holds) in rows {
+        let report = evaluate(&format!("rule asserted {{ {clause} }}\n"), &data)
+            .unwrap_or_else(|why| panic!("case {case:?}: the rule set must be readable: {why}"));
+        assert_eq!(
+            report.failed.is_empty(),
+            *holds,
+            "case {case:?}: expected {clause:?} to hold: {holds}, got {report:?}"
+        );
+    }
+}
 #[test]
 fn the_report_names_the_rules_the_document_did_not_satisfy() {
     let report = evaluate(

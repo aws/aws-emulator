@@ -69,10 +69,12 @@ async fn a_replace_of_the_template_is_applied_and_deploys_it() {
 
     // The read reports the document the stack was deployed from, which is what makes the patch
     // below a change in place rather than a write of something the model carries nothing at.
+    // `TemplateBody` is an OBJECT in this type's schema, so what it reports is that document
+    // rather than the text the template was submitted as.
     let reported = emulator.properties(STACK, &identifier).await;
     assert_eq!(
-        reported["TemplateBody"].as_str(),
-        Some(deployed.as_str()),
+        reported.get("TemplateBody"),
+        serde_json::from_str::<Value>(&deployed).ok().as_ref(),
         "expected the read to report the template the stack was deployed from, got {reported:?}"
     );
 
@@ -108,8 +110,8 @@ async fn a_replace_of_the_template_is_applied_and_deploys_it() {
     );
     let patched = emulator.properties(STACK, &identifier).await;
     assert_eq!(
-        patched["TemplateBody"].as_str(),
-        Some(replacement.as_str()),
+        patched.get("TemplateBody"),
+        serde_json::from_str::<Value>(&replacement).ok().as_ref(),
         "expected the read to report the template the patch deployed, got {patched:?}"
     );
 }

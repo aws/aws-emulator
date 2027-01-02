@@ -37,6 +37,11 @@ impl StoredStack {
     /// The action follows from the status the operation put the stack in: a stack whose create
     /// is in flight is being CREATED, and every other deployment of a submitted template
     /// changes a stack that is there.
+    ///
+    /// The PREVIOUSLY DEPLOYED template is the one the revision this operation replaced carries
+    /// ([`crate::state::StackConfiguration`]), which the handler applying an update snapshots
+    /// before it writes the new one ([`Self::hold_previous_configuration`]): a CREATE holds no
+    /// such revision, so it has no previously deployed document at all.
     pub fn stack_hook_operation(&self) -> provisioning::hooks::StackOperation {
         let creating = self.status == status::CREATE_IN_PROGRESS;
         provisioning::hooks::StackOperation {
@@ -47,6 +52,11 @@ impl StoredStack {
             .to_string(),
             in_progress: self.status.clone(),
             template: self.processed_stage_body().map(str::to_string),
+            previous_template: self
+                .previous_configuration
+                .as_ref()
+                .and_then(StackConfiguration::processed_stage_body)
+                .map(str::to_string),
         }
     }
 

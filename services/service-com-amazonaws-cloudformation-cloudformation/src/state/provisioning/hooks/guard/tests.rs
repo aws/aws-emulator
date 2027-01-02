@@ -473,6 +473,7 @@ fn each_target_is_the_document_the_rules_address() {
     ] {
         let read = data_document(&HookTarget::Stack {
             template: Some(body),
+            previous_template: None,
             declared: &[],
         });
         assert_eq!(
@@ -485,6 +486,7 @@ fn each_target_is_the_document_the_rules_address() {
     // deployment computed, framed the same way.
     let computed = data_document(&HookTarget::Stack {
         template: Some("Resources: [this is no template"),
+        previous_template: None,
         declared: &[resource],
     });
     assert_eq!(
@@ -492,4 +494,126 @@ fn each_target_is_the_document_the_rules_address() {
         "case \"a stack target whose template could not be read\": expected the declarations \
          framed as that section, got {computed}"
     );
+}
+
+/// A rule set that tells a CREATE from an UPDATE: the first rule holds only where the input
+/// carries no previously deployed template, the second only where it carries one whose queue is
+/// the one the revision before this operation declared.
+const PREVIOUS_TEMPLATE_RULES: &str = r"
+rule previous_template_absent {
+  Previous == null
+}
+rule previous_template_declared_the_queue when Previous != null {
+  Previous.Resources.Q.Properties.QueueName == 'deployed'
+}
+";
+
+/// RULE: a stack-target Hook is handed the template the operation deploys and, only for an
+/// operation that has one, the template the stack had DEPLOYED before it — so a rule reading
+/// the previous-template member resolves nothing on a create and the last deployed document on
+/// an update.
+///
+/// The rows differ along what the rule generalises over: whether the operation has a previously
+/// deployed document at all, the spelling that document was submitted in, and the one the
+/// operation deploys — the document the rules address is the deployed one either way, which
+/// every row asserts beside the member.
+#[test]
+fn only_an_operation_that_deployed_before_carries_a_previous_template() {
+    /// The document each row deploys, in the spelling named.
+    const DEPLOYED_JSON: &str =
+        r#"{"Resources":{"Q":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"q"}}}}"#;
+    const DEPLOYED_YAML: &str =
+        "Resources:\n  Q:\n    Type: AWS::SQS::Queue\n    Properties:\n      QueueName: q\n";
+    /// ...and the document the revision BEFORE it deployed, in both spellings.
+    const BEFORE_JSON: &str =
+        r#"{"Resources":{"Q":{"Type":"AWS::SQS::Queue","Properties":{"QueueName":"deployed"}}}}"#;
+    const BEFORE_YAML: &str =
+        "Resources:\n  Q:\n    Type: AWS::SQS::Queue\n    Properties:\n      QueueName: deployed\n";
+
+    // (case, the template the operation deploys, the one deployed before it, the rules the
+    // document is expected to fail — a create fails none of them).
+    let rows: &[(&str, &str, Option<&str>, &[&str])] = &[
+        (
+            "a create, which deployed nothing before",
+            DEPLOYED_JSON,
+            None,
+            &[],
+        ),
+        (
+            "a create whose template is YAML",
+            DEPLOYED_YAML,
+            None,
+            &[],
+        ),
+        (
+            "an update, which deployed a template before",
+            DEPLOYED_JSON,
+            Some(BEFORE_JSON),
+            &["previous_template_absent"],
+        ),
+        (
+            "an update whose previously deployed template is YAML",
+            DEPLOYED_YAML,
+            Some(BEFORE_YAML),
+            &["previous_template_absent"],
+        ),
+    ];
+    for (case, deployed, previous, failed) in rows {
+        let target = HookTarget::Stack {
+            template: Some(deployed),
+            previous_template: *previous,
+            declared: &[],
+        };
+        let document = data_document(&target);
+        // The document the rules address is the one the operation deploys, whichever spelling
+        // either template was submitted in.
+        assert_eq!(
+            document.get("Resources"),
+            template(::serde_json::json!({
+                "Q": { "Type": "AWS::SQS::Queue", "Properties": { "QueueName": "q" } },
+            }))
+            .get("Resources"),
+            "case {case:?}: expected the deployed template's resources, got {document}"
+        );
+        // ...and the previous-template member is the document deployed before, or nothing at
+        // all for an operation that deployed nothing before.
+        assert_eq!(
+            document.get("Previous").is_some(),
+            previous.is_some(),
+            "case {case:?}: expected a previous template only for an operation that has one, \
+             got {document}"
+        );
+        let verdict = evaluate(PREVIOUS_TEMPLATE_RULES, &document);
+        let expected = match failed.is_empty() {
+            true => hook_status::COMPLETE_SUCCEEDED,
+            false => hook_status::COMPLETE_FAILED,
+        };
+        assert_eq!(
+            verdict.status, expected,
+            "case {case:?}: expected {expected}, got {verdict:?} over {document}"
+        );
+        for rule in *failed {
+            assert!(
+                verdict
+                    .reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.contains(rule)),
+                "case {case:?}: expected the refusal to name {rule}, got {verdict:?}"
+            );
+        }
+        // An evaluation that ran reports WHAT it found either way: a compliant target is
+        // reported as the evaluation's own sentence about one, and the stack event of the
+        // invocation reports that sentence inside CloudFormation's envelope for a Hook that
+        // succeeded.
+        if failed.is_empty() {
+            assert_eq!(
+                (verdict.reason.as_deref(), verdict.event_reason.as_deref()),
+                (
+                    Some("Template validation successful."),
+                    Some("Hook succeeded with message: Template validation successful.")
+                ),
+                "case {case:?}: expected the admitted target's own message, got {verdict:?}"
+            );
+        }
+    }
 }

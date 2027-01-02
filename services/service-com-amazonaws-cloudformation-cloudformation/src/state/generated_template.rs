@@ -265,11 +265,18 @@ pub fn modelled_properties(
     // The document the stack was DEPLOYED FROM, which is the one a read of its template
     // answers at the `Original` stage ([`crate::state::served_stack_template`]) — a stack that
     // carries no document anywhere states none.
+    //
+    // `TemplateBody` is an OBJECT in this type's schema — "structure containing the template
+    // body" — so what a generated template declares under it is the template DOCUMENT, read
+    // through this service's own reader of that format, whichever spelling the body was
+    // submitted in. A body that reader cannot read is no document to state, so the text the
+    // stack carries stands in its place rather than nothing at all.
     if let Some(served) = store.served_stack_template(region, stack) {
-        properties.insert(
-            "TemplateBody".to_string(),
-            Value::String(crate::state::stored_template_body(&served.original)),
-        );
+        let body = crate::state::stored_template_body(&served.original);
+        let document =
+            crate::state::template::document_within(&body, crate::state::TEMPLATE_MAX_BYTES)
+                .unwrap_or_else(|| Value::String(body));
+        properties.insert("TemplateBody".to_string(), document);
     }
     let tags: Vec<Value> = stack
         .tags

@@ -2386,6 +2386,23 @@ pub struct StackConfiguration {
     pub group_update_policies: Vec<group_update_policy::DeclaredGroupUpdate>,
 }
 
+impl StackConfiguration {
+    /// The body `GetTemplate(TemplateStage=Processed)` would serve for this revision: the
+    /// document that was DEPLOYED while it was in force, or `None` for a revision with no
+    /// template at all.
+    ///
+    /// The same reading [`StoredStack::processed_stage_body`] makes of the stack's own members,
+    /// over the copy of them this revision holds — so the previously deployed document and the
+    /// one in force are read the same way.
+    pub fn processed_stage_body(&self) -> Option<&str> {
+        let included = self
+            .processed_template_body
+            .as_deref()
+            .or(self.template_body.as_deref())?;
+        self.processed_template.body(included)
+    }
+}
+
 /// What a ROLLBACK a client ASKED for ([`StoredStack::begin_requested_rollback`]) has to do
 /// in the services that own the stack's resources.
 ///

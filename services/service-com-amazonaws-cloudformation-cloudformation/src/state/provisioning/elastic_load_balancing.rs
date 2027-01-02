@@ -67,8 +67,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{
-    call_query, xml_element, xml_member_list, xml_member_structures, xml_scalar_children, Created,
-    Readiness, Refusal, Removal,
+    call_query, xml_element, xml_member_documents, xml_member_list, xml_member_structures,
+    xml_scalar_children, Created, Readiness, Refusal, Removal,
 };
 use crate::state::provisioner::{
     arn_resource, declared_name, push_list, push_structure, push_tag_list, query_members, tags_of,
@@ -1049,6 +1049,18 @@ pub(super) async fn actual_configuration(
             reported.insert("Subnets".to_string(), Value::Array(subnets));
         }
     }
+    // ...and so is every LIST-valued property of the type whose entries that read reports as
+    // STRUCTURES ([`reported_lists`]): each is read WHOLE, to every level the answer carries
+    // ([`xml_member_documents`]), and spelled under the property a declaration states it in. The
+    // scalar read above leaves such a list out entirely, so without this a listener's default
+    // actions — where it sends the traffic it takes — are in no answer at all, and a reader of
+    // the configuration would report a listener that routes nowhere.
+    for property in reported_lists(kind) {
+        let entries = xml_member_documents(&described, property);
+        if !entries.is_empty() {
+            reported.insert((*property).to_string(), Value::Array(entries));
+        }
+    }
     if let Some((property, action, identity_member)) = attribute_collection(kind) {
         // Only a declaration that STATES the collection is compared against it: "only
         // resource properties explicitly defined in the stack template are checked for
@@ -1067,6 +1079,25 @@ pub(super) async fn actual_configuration(
         }
     }
     Ok(Some(Value::Object(reported)))
+}
+
+/// The LIST-valued properties of a type whose entries Elastic Load Balancing's own read reports
+/// as STRUCTURES, each named as both that read and a declaration of the type spell it.
+///
+/// Source: each type's own read in that service's model
+/// (`smithy_query(query="operation",operation="DescribeListeners,DescribeRules")`), intersected
+/// with the properties that type publishes — a listener's `DefaultActions` ("the actions for the
+/// default rule") and `Certificates`, and a rule's `Actions` and `Conditions`. A load balancer's
+/// own list is its placement, which is reported under the property a declaration states it in
+/// rather than under the read's own name ([`placed_subnets`]); a target group's targets and a
+/// trust store's certificates are answered by reads of their own rather than by the type's, so
+/// neither is part of what this read reports.
+fn reported_lists(kind: Kind) -> &'static [&'static str] {
+    match kind {
+        Kind::Listener => &["Certificates", "DefaultActions"],
+        Kind::ListenerRule => &["Actions", "Conditions"],
+        Kind::LoadBalancer | Kind::TargetGroup | Kind::TrustStore => &[],
+    }
 }
 
 /// The declared property holding a type's ATTRIBUTE collection, the read that answers what the

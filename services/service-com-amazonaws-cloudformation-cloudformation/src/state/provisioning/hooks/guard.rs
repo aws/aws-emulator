@@ -121,8 +121,14 @@ pub(super) fn evaluate(rule_set: &str, data: &Value) -> Verdict {
             failed.truncate(MAX_REPORTED_RULES);
             match failed.is_empty() {
                 // Every rule the document was held to passed, or stated nothing about it: the
-                // evaluation found nothing non-compliant, which is the target ADMITTED.
-                true => Verdict::reported(hook_status::COMPLETE_SUCCEEDED, None),
+                // evaluation found nothing non-compliant, which is the target ADMITTED — and a
+                // Hook that completed reports WHAT it found either way, so the verdict carries
+                // the evaluation's own sentence about a compliant target beside its status.
+                true => Verdict {
+                    status: hook_status::COMPLETE_SUCCEEDED,
+                    event_reason: Some(bounded(&super::hook_succeeded_with(COMPLIANT))),
+                    reason: Some(bounded(COMPLIANT)),
+                },
                 // "HOOK_COMPLETE_FAILED: the Hook completed but failed validation", carrying
                 // the rules the evaluation reported.
                 false => {
@@ -159,14 +165,57 @@ fn non_compliant(rules: &[String]) -> String {
 /// The fixed part of that sentence: what a Guard Hook reports a non-compliant target as.
 const TEMPLATE_FAILED: &str = "Template failed validation, the following rule(s) failed";
 
+/// What a Hook whose rule set ADMITTED the target reports: the sentence a Guard Hook's
+/// evaluation words for a compliant target, which states the outcome of the validation and
+/// names no rule — a target nothing found non-compliant is not non-compliant against anything.
+///
+/// The counterpart of [`non_compliant`], in the same vocabulary and reported the same way: it is
+/// the invocation RESULT's `HookStatusReason`, and the stack EVENT of the same invocation
+/// reports it inside the envelope CloudFormation writes a succeeded Hook's message in
+/// ([`super::hook_succeeded_with`]). A Hook that COMPLETED reports what it found, so neither
+/// verdict of an evaluation that ran is reported without a message.
+const COMPLIANT: &str = "Template validation successful.";
+
 /// The DOCUMENT a rule set is evaluated over.
+///
+/// The document the operation deploys ([`deployed_document`]), and — for a STACK target — the
+/// PREVIOUSLY DEPLOYED template beside it, under [`PREVIOUS_TEMPLATE`]: a stack operation is
+/// judged with the template it deploys, and an UPDATE also with the one the stack had deployed
+/// before it, which is what lets a rule tell one kind of operation from the other. A CREATE
+/// deploys the stack's first template, so there is no previously deployed document and the
+/// member is absent — a rule reading it resolves nothing, which is the same answer as a member
+/// stated as null ([`rules`] decides a comparison against `null` on exactly that).
+pub(super) fn data_document(target: &HookTarget<'_>) -> Value {
+    let mut document = deployed_document(target);
+    if let HookTarget::Stack {
+        previous_template: Some(previous),
+        ..
+    } = target
+    {
+        if let (Some(deployed), Some(sections)) = (
+            crate::state::template::document_within(previous, crate::state::TEMPLATE_MAX_BYTES),
+            document.as_object_mut(),
+        ) {
+            sections.insert(PREVIOUS_TEMPLATE.to_string(), deployed);
+        }
+    }
+    document
+}
+
+/// The member a stack-target Hook's input carries the PREVIOUSLY DEPLOYED template under.
+///
+/// Recorded behaviour: the Smithy model says nothing about a Hook input's shape, and this is
+/// the key a Guard rule reads that template at.
+const PREVIOUS_TEMPLATE: &str = "Previous";
+
+/// The document the operation DEPLOYS, which every target is judged with.
 ///
 /// A stack target is the processed template the operation deploys, read through this service's
 /// own reader of that format — so the rules see the document CloudFormation provisions from,
 /// whichever spelling the client submitted it in. Every other target, and an operation whose
 /// template that reader could not read, is framed as that same document's `Resources` section
 /// ([`resources_document`]), which is what a Guard rule set for CloudFormation addresses.
-pub(super) fn data_document(target: &HookTarget<'_>) -> Value {
+pub(super) fn deployed_document(target: &HookTarget<'_>) -> Value {
     match target {
         HookTarget::Resource {
             resource,
@@ -182,7 +231,9 @@ pub(super) fn data_document(target: &HookTarget<'_>) -> Value {
             properties,
             ..
         } => resources_document(&[((*resource).clone(), (*properties).clone())]),
-        HookTarget::Stack { template, declared } => template
+        HookTarget::Stack {
+            template, declared, ..
+        } => template
             .and_then(|body| {
                 crate::state::template::document_within(body, crate::state::TEMPLATE_MAX_BYTES)
             })
