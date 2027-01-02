@@ -226,7 +226,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // same resource is refused, and the row's `code` reports that refusal's
                     // HTTP status — see `crate::state::batch_item_error_code`.
                     None => errors.push(BatchGetSchemaError2 {
-                        name: name.clone(),
+                        // The row names the relation the requested alias denotes
+                        // (`crate::state::relation_named`), which is what this API states a
+                        // relation that resolved to nothing by — in the row's own `name` and
+                        // inside the sentence beside it, so the two cannot disagree.
+                        name: st::relation_named(name),
                         code: st::batch_item_error_code(st::BATCH_ITEM_NOT_FOUND_STATUS),
                         // The same sentence the single read refuses this class with, so one
                         // lookup failure is worded one way however it was asked for.

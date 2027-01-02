@@ -2744,12 +2744,15 @@ pub fn protected_query_is_terminal(status: &str) -> bool {
 /// The message every operation that addresses a stored protected query reports when the
 /// identifier names none under the membership in the path.
 ///
-/// A protected query is a sub-resource of ONE membership, so the membership is what says
-/// the lookup failed in that membership's namespace rather than that the query id exists
-/// nowhere. Shared by the read and the update of the same resource, so both report the
-/// same thing.
-pub fn protected_query_not_found_message(membership_id: &str, query_id: &str) -> String {
-    format!("membership {membership_id} holds no protected query {query_id}")
+/// The sentence names the resource class and then the identifier the request carried: `No
+/// such protected query: <id>`, the frame this service states a missing addressed resource in
+/// (`No such membership: <id> …`, [`membership_not_found_message`], and the same sentence on
+/// the job slice, [`protected_job_not_found_message`]). Everything but the identifier is
+/// fixed text, and the identifier is the request's own, verbatim: the membership the lookup
+/// was scoped to is not part of it. Shared by every operation that addresses a stored query,
+/// so one lookup failure is worded one way however it was asked for.
+pub fn protected_query_not_found_message(query_id: &str) -> String {
+    format!("No such protected query: {query_id}")
 }
 
 /// The message `UpdateProtectedQuery` reports when the query it addresses has already

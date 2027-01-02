@@ -199,7 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             &input.name,
                             &input.collaboration_identifier,
                         ),
-                        resource_id: input.name.clone(),
+                        // The relation the requested alias denotes, as the sentence beside it
+                        // names it (`crate::state::relation_named`).
+                        resource_id: st::relation_named(&input.name),
                         resource_type: st::RESOURCE_TYPE_SCHEMA.to_string(),
                     },
                 )

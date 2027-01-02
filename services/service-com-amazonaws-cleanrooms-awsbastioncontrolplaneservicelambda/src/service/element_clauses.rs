@@ -26,7 +26,7 @@
 //! clause nests, which it reads off the schema of the operation the request named.
 
 use ::aws_smithy_schema::Schema;
-use ::service_common::validation::{list_of_element, unanchored};
+use ::service_common::validation::{list_of_element, whole_value_expression_over_inner_anchors};
 use ::service_common::validation_message::{
     collection_clause, declares_map_member, element_constraint_set, element_set_requirement,
     requirement,
@@ -63,8 +63,8 @@ pub(super) fn grouped_clause(
 /// The set a grouped clause of this service nests, over the constraints `declared` the model
 /// attaches to the list's element shape: the framework's own sentence for each
 /// ([`requirement`], with a `@pattern` quoted the way every other clause of this service
-/// quotes one — the expression without the `^`/`$` pair the model writes around it), closed
-/// by the PRESENCE requirement an element of a list that is not `@sparse` carries.
+/// quotes one — the expression the whole value must satisfy), closed by the PRESENCE
+/// requirement an element of a list that is not `@sparse` carries.
 ///
 /// The presence requirement is stated beside the declared constraints because no list of this
 /// model is `@sparse`: every element also has to BE there, and this API's grouped clauses
@@ -75,9 +75,9 @@ fn stated_set(declared: Vec<ViolationKind>) -> Vec<String> {
         .map(|kind| match kind {
             // The CHECK used the model's expression as written; only the expression quoted
             // back is this API's.
-            ViolationKind::Pattern(expression) => {
-                requirement(ViolationKind::Pattern(unanchored(&expression)))
-            }
+            ViolationKind::Pattern(expression) => requirement(ViolationKind::Pattern(
+                whole_value_expression_over_inner_anchors(&expression),
+            )),
             other => requirement(other),
         })
         .chain(::std::iter::once(requirement(

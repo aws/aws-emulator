@@ -453,13 +453,13 @@ async fn update_protected_query_refuses_a_resource_the_store_does_not_hold() {
             "a protected query the store does not hold",
             membership_id.clone(),
             OTHER_ABSENT_UUID.to_string(),
-            cleanrooms_state::protected_query_not_found_message(&membership_id, OTHER_ABSENT_UUID),
+            cleanrooms_state::protected_query_not_found_message(OTHER_ABSENT_UUID),
         ),
         (
             "a protected query another membership started",
             membership_id.clone(),
             other_query_id.clone(),
-            cleanrooms_state::protected_query_not_found_message(&membership_id, &other_query_id),
+            cleanrooms_state::protected_query_not_found_message(&other_query_id),
         ),
     ];
 

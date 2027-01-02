@@ -25,9 +25,13 @@
 //!   results").
 //!
 //! Every analysis-template projection runs through [`CleanRoomsState::analysis_template_view`]
-//! (membership-scoped) or [`CleanRoomsState::collaboration_analysis_template_view`]
-//! (collaboration-scoped), so one template reports the same validation whichever way it is
-//! addressed.
+//! (membership-scoped), [`CleanRoomsState::created_analysis_template_view`] (the create's own
+//! answer) or [`CleanRoomsState::collaboration_analysis_template_view`]
+//! (collaboration-scoped), so one template reports the same check and the same status
+//! whichever way it is addressed. The one thing that is not the same is the WORDING of the
+//! reason an analysis that is not a text-based SQL query earns: Clean Rooms states it of the
+//! analysis the create was handed in the create's answer, and of the stored template's format
+//! on a later read ([`ValidationStatedBy`]).
 
 use super::*;
 
@@ -53,44 +57,101 @@ pub const ANALYSIS_TEMPLATE_VALIDATION_STATUS_UNABLE_TO_VALIDATE: &str = "UNABLE
 /// there is nothing to check the analysis against.
 ///
 /// The fixed text is AWS's wording for this validation result; it carries no variable
-/// part.
+/// part, and both callers state it the same way.
 pub const ANALYSIS_TEMPLATE_VALIDATION_CONFIGURED_TABLE_REQUIRED_MESSAGE: &str =
     "A configured table name is required.";
 
-/// The reason a template that carries no query text reports: the structure checked is a
-/// QUERY structure, so an analysis given as artifacts — or as a program rather than a
-/// query — has nothing for the check to read.
+/// The reason an analysis that is not a text-based SQL query earns from the check, as the
+/// CREATE that was handed that analysis words it: the check reads a QUERY, so an analysis
+/// given as artifacts — or as a program rather than a query — provides no query text for it
+/// to read, and only a text-based source can be checked against differential-privacy tables.
 ///
-/// The fixed text is AWS's wording for this validation result; it carries no variable
-/// part.
+/// The fixed text is AWS's wording for this validation result in the create's own answer; it
+/// carries no variable part. A later READ of the same template words the same result
+/// differently ([`ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE`]), which is
+/// what [`ValidationStatedBy`] decides.
 pub const ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE: &str =
     "The analysis template can't be validated because this analysis template does not \
      provide query text. Tables with differential privacy are only supported in analysis \
      templates using text-based source.";
 
+/// The reason the same analysis earns as a later READ of the stored template words it: the
+/// format the analysis is written in is not the SQL a query structure is checked as.
+///
+/// The fixed text is AWS's wording for this validation result on a read; it carries no
+/// variable part.
+pub const ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE: &str =
+    "The query format is unsupported. The query must be written in SQL.";
+
+/// Which call is stating the validation it performed.
+///
+/// The check and its status are the same for both — it is one template and one analysis — and
+/// so is the reason an analysis that names no relation of its collaboration earns
+/// ([`ANALYSIS_TEMPLATE_VALIDATION_CONFIGURED_TABLE_REQUIRED_MESSAGE`]). What differs is how
+/// the result of an analysis that is NOT a text-based SQL query is worded: the create states
+/// it of the analysis it was handed, and a read states it of the stored template's format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationStatedBy {
+    /// `CreateAnalysisTemplate`, answering for the analysis it has just been handed.
+    TheCreate,
+    /// Every later read of the stored template, whichever way it is addressed.
+    ARead,
+}
+
+impl ValidationStatedBy {
+    /// The reason an analysis that is not a text-based SQL query earns, as this caller words
+    /// it.
+    fn unsupported_query_format(self) -> &'static str {
+        match self {
+            Self::TheCreate => ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE,
+            Self::ARead => ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE,
+        }
+    }
+}
+
 impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
-    /// The modelled `AnalysisTemplate` a membership-scoped read reports for a stored
+    /// The modelled `AnalysisTemplate` a membership-scoped READ reports for a stored
     /// template: the stored record with the validation performed on it for this read.
     ///
     /// The ONE membership-scoped projection — every operation that answers an
-    /// `AnalysisTemplate` goes through it, so a created template, the same template read
-    /// back and the same template after a metadata update all report one validation.
+    /// `AnalysisTemplate` goes through it, so the same template read back and the same
+    /// template after a metadata update report one validation. The CREATE projects the same
+    /// record through [`Self::created_analysis_template_view`], which states one of the two
+    /// reasons in its own words.
     pub fn analysis_template_view(&self, template: &AnalysisTemplate) -> AnalysisTemplate {
+        self.analysis_template_view_stated_by(template, ValidationStatedBy::ARead)
+    }
+
+    /// [`Self::analysis_template_view`] for the CREATE's own answer.
+    pub fn created_analysis_template_view(
+        &self,
+        template: &AnalysisTemplate,
+    ) -> AnalysisTemplate {
+        self.analysis_template_view_stated_by(template, ValidationStatedBy::TheCreate)
+    }
+
+    /// The membership-scoped projection, with the validation stated by `stated_by`.
+    fn analysis_template_view_stated_by(
+        &self,
+        template: &AnalysisTemplate,
+        stated_by: ValidationStatedBy,
+    ) -> AnalysisTemplate {
         let mut view = template.clone();
-        view.validations = Some(self.analysis_template_validations(template));
+        view.validations = Some(self.analysis_template_validations(template, stated_by));
         view
     }
 
     /// The validations performed on `template`: the differential-privacy check, as one
-    /// `AnalysisTemplateValidationStatusDetail`.
+    /// `AnalysisTemplateValidationStatusDetail`, stated by `stated_by`.
     ///
     /// Shared by the membership-scoped and the collaboration-scoped projection, because
     /// both report the validation of the SAME template.
     pub fn analysis_template_validations(
         &self,
         template: &AnalysisTemplate,
+        stated_by: ValidationStatedBy,
     ) -> Vec<AnalysisTemplateValidationStatusDetail> {
-        let missing = self.differential_privacy_validation_blocker(template);
+        let missing = self.differential_privacy_validation_blocker(template, stated_by);
         vec![AnalysisTemplateValidationStatusDetail {
             r#type: ANALYSIS_TEMPLATE_VALIDATION_TYPE_DIFFERENTIAL_PRIVACY.to_string(),
             status: match missing {
@@ -130,11 +191,12 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     fn differential_privacy_validation_blocker(
         &self,
         template: &AnalysisTemplate,
+        stated_by: ValidationStatedBy,
     ) -> Option<&'static str> {
         let carries_query_text = matches!(template.source, AnalysisSource::Text(_))
             && template.format == ANALYSIS_FORMAT_SQL;
         if !carries_query_text {
-            return Some(ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE);
+            return Some(stated_by.unsupported_query_format());
         }
         let named: HashSet<&str> = template
             .schema
@@ -273,18 +335,110 @@ mod tests {
         entry
     }
 
+    /// RULE: the reason an analysis that is not a text-based SQL query earns is AWS's fixed
+    /// sentence for that validation result, which carries no variable part — the create's own
+    /// wording in the create's answer, and the read's wording in every later read — so both
+    /// sentences are pinned here beside the table that asserts where each is reported.
+    ///
+    /// The rows are the forms of analysis that are not a SQL query: a program given as text,
+    /// and one given as artifacts.
+    #[tokio::test]
+    async fn an_analysis_that_is_not_a_sql_query_states_the_unsupported_format_reason() {
+        assert_eq!(
+            super::ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE,
+            "The query format is unsupported. The query must be written in SQL.",
+            "a read states AWS's sentence for an analysis that is not a SQL query"
+        );
+        assert_eq!(
+            super::ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE,
+            "The analysis template can't be validated because this analysis template does \
+             not provide query text. Tables with differential privacy are only supported in \
+             analysis templates using text-based source.",
+            "the create states AWS's sentence for the analysis it was handed"
+        );
+
+        let emulator = Emulator::new();
+        let (_, membership_id) =
+            collaboration_and_membership(&emulator, "unsupported-format-collab").await;
+
+        // (case, the create request)
+        let rows: Vec<(&str, Value)> = vec![
+            (
+                "a program given as text",
+                json!({
+                    "name": "program_text",
+                    "format": "PYSPARK_2_0",
+                    "source": { "text": "def entry_point(session):\n    return None\n" },
+                }),
+            ),
+            (
+                "a program given as artifacts",
+                json!({
+                    "name": "program_artifacts",
+                    "format": "PYSPARK_1_0",
+                    "source": {
+                        "artifacts": {
+                            "entryPoint": {
+                                "location": { "bucket": "analyses", "key": "entry.py" },
+                            },
+                            "roleArn": format!(
+                                "arn:aws:iam::{}:role/analysis-runner",
+                                ::engine::emulator_account_id()
+                            ),
+                        },
+                    },
+                }),
+            ),
+        ];
+
+        for (case, request) in rows {
+            let created = create_template(&emulator, &membership_id, request).await;
+            assert_eq!(
+                created["validations"],
+                json!([expected_entry(
+                    super::ANALYSIS_TEMPLATE_VALIDATION_STATUS_UNABLE_TO_VALIDATE,
+                    Some(super::ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE),
+                )]),
+                "case {case:?}: expected the create's own reason, got {created}"
+            );
+            let id = created["id"].as_str().unwrap_or_default().to_string();
+
+            let (status, read) = emulator
+                .cleanrooms(
+                    "GET",
+                    &format!("/memberships/{membership_id}/analysistemplates/{id}"),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected GetAnalysisTemplate 200, got {status} with {read}"
+            );
+            assert_eq!(
+                read["analysisTemplate"]["validations"],
+                json!([expected_entry(
+                    super::ANALYSIS_TEMPLATE_VALIDATION_STATUS_UNABLE_TO_VALIDATE,
+                    Some(super::ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE),
+                )]),
+                "case {case:?}: expected the read's reason, got {read}"
+            );
+        }
+    }
+
     /// RULE: every analysis-template read reports the differential-privacy validation
     /// performed on the template — VALID once the check could run on the template's
-    /// analysis, and UNABLE_TO_VALIDATE with the reason for it when the analysis carries no
-    /// query text, or names no relation of the template's collaboration.
+    /// analysis, and UNABLE_TO_VALIDATE with the reason for it when the analysis is not a
+    /// text-based SQL query, or names no relation of the template's collaboration.
     ///
     /// The rows differ along what the rule generalises over: the form of the analysis (SQL
     /// text, PySpark text, PySpark artifacts), whether the relation set was read out of the
     /// query or declared by the caller, how many relations it names, and whether those
     /// relations are contributed to the collaboration. Each row is asserted on all four
-    /// read paths that answer a template — the create, the membership-scoped read, the
-    /// metadata update and the collaboration-scoped read — because one template reports one
-    /// validation however it is addressed.
+    /// paths that answer a template — the create, the membership-scoped read, the metadata
+    /// update and the collaboration-scoped read — because one template reports one check and
+    /// one status however it is addressed; the create states the reason of an analysis that
+    /// is not a SQL query in its own words ([`super::ValidationStatedBy`]), which is the one
+    /// expectation that differs between the create and the reads.
     #[tokio::test]
     async fn every_analysis_template_read_reports_its_differential_privacy_validation() {
         let emulator = Emulator::new();
@@ -294,11 +448,13 @@ mod tests {
 
         let unable = super::ANALYSIS_TEMPLATE_VALIDATION_STATUS_UNABLE_TO_VALIDATE;
         let valid = super::ANALYSIS_TEMPLATE_VALIDATION_STATUS_VALID;
+        let unsupported_format =
+            super::ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE;
         let no_query_text = super::ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE;
         let table_required = super::ANALYSIS_TEMPLATE_VALIDATION_CONFIGURED_TABLE_REQUIRED_MESSAGE;
 
-        // (row label, the create request, the expected one-entry validations list).
-        let rows: Vec<(&str, Value, Value)> = vec![
+        // (row label, the create request, what the CREATE reports, what every READ reports).
+        let rows: Vec<(&str, Value, Value, Value)> = vec![
             (
                 "SQL text that reads no relation at all",
                 json!({
@@ -306,6 +462,7 @@ mod tests {
                     "format": "SQL",
                     "source": { "text": "SELECT 1" },
                 }),
+                json!([expected_entry(unable, Some(table_required))]),
                 json!([expected_entry(unable, Some(table_required))]),
             ),
             (
@@ -316,6 +473,7 @@ mod tests {
                     "source": { "text": "SELECT order_id FROM warehouse_orders" },
                 }),
                 json!([expected_entry(unable, Some(table_required))]),
+                json!([expected_entry(unable, Some(table_required))]),
             ),
             (
                 "SQL text that reads the relation the collaboration holds",
@@ -324,6 +482,7 @@ mod tests {
                     "format": "SQL",
                     "source": { "text": "SELECT order_id, amount FROM sales" },
                 }),
+                json!([expected_entry(valid, None)]),
                 json!([expected_entry(valid, None)]),
             ),
             (
@@ -337,6 +496,7 @@ mod tests {
                     },
                 }),
                 json!([expected_entry(valid, None)]),
+                json!([expected_entry(valid, None)]),
             ),
             (
                 "a caller-declared relation set naming the collaboration's relation",
@@ -347,6 +507,7 @@ mod tests {
                     "schema": { "referencedTables": ["warehouse_orders", "sales"] },
                 }),
                 json!([expected_entry(valid, None)]),
+                json!([expected_entry(valid, None)]),
             ),
             (
                 "a PySpark program given as text",
@@ -356,6 +517,7 @@ mod tests {
                     "source": { "text": "def entry_point(session):\n    return None\n" },
                 }),
                 json!([expected_entry(unable, Some(no_query_text))]),
+                json!([expected_entry(unable, Some(unsupported_format))]),
             ),
             (
                 "a PySpark analysis given as artifacts",
@@ -375,14 +537,16 @@ mod tests {
                     },
                 }),
                 json!([expected_entry(unable, Some(no_query_text))]),
+                json!([expected_entry(unable, Some(unsupported_format))]),
             ),
         ];
 
-        for (case, request, expected) in rows {
+        for (case, request, at_create, expected) in rows {
             let created = create_template(&emulator, &membership_id, request).await;
             assert_eq!(
-                created["validations"], expected,
-                "case {case:?}: expected CreateAnalysisTemplate to report {expected}, got {created}"
+                created["validations"], at_create,
+                "case {case:?}: expected CreateAnalysisTemplate to report {at_create}, got \
+                 {created}"
             );
             let id = created["id"].as_str().unwrap_or_default().to_string();
             let arn = created["arn"].as_str().unwrap_or_default().to_string();

@@ -15,28 +15,34 @@
 //! The framework's constraint walk compiles a `@pattern` with the `regex` crate and treats
 //! one it cannot compile as SATISFIED, and so does the look-around-capable engine behind
 //! [`::service_common::unapplied_patterns`]: an expression NEITHER compiles admits every
-//! value. Every text member of this model carries such an expression. Two things in their
-//! text put them out of reach:
+//! value. Every text member of this model carries such an expression, and so does every
+//! member naming an S3 BUCKET. Three things in their text put them out of reach:
 //!
 //! * a NEGATIVE LOOK-AHEAD, `(?!\s*$)` (and `(?!\s+$)` on a description), which the `regex`
-//!   crate has no look-around for; and
+//!   crate has no look-around for;
 //! * a character class spelled in UTF-16 SURROGATE HALVES
 //!   (`[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDBFF-\uDC00\uDFFF\t]`, the model's way of writing
 //!   "any character above the control range, the astral planes included"), whose halves are
 //!   no Unicode scalar value, so the engines that do have look-around will not compile the
-//!   class either.
+//!   class either; and
+//! * a negative look-ahead over the WHOLE value, `(?!^(\d+\.)+\d+$)`, written in front of the
+//!   bucket-name grammar — the same look-around the `regex` crate has none of.
 //!
 //! So the requirement those expressions state is applied as what it IS — a pass over the
 //! value ([`::service_common::unapplied_patterns::AdmittedValues`]) — through the shared
 //! entry point for a requirement a validator applies and a published expression leaves
-//! unenforced ([`::service_common::unapplied_patterns::violations_outside_the_applied_class`]).
-//! Nothing about the refusal is this module's: the clause quotes the member's DECLARED
-//! expression, and the envelope, the error code and the status stay
+//! unenforced
+//! ([`::service_common::unapplied_patterns::violations_outside_the_applied_class_everywhere`],
+//! which reaches the member of a nested structure as well, because this model declares such
+//! an expression inside one). Nothing about the refusal is this module's: the clause quotes
+//! the member's DECLARED expression, and the envelope, the error code and the status stay
 //! [`super::modelled_refusals`]'s.
 //!
 //! Each class below is read off the expression keyed beside it and nothing else, so a
 //! member's requirement here cannot say more than the model does: the look-ahead decides the
-//! BLANK value, and the character class decides which characters the rest may hold.
+//! BLANK value, the character class decides which characters the rest may hold, and the
+//! bucket expression's two halves decide the label grammar and the IPv4-shaped name it
+//! reserves.
 
 use ::service_common::unapplied_patterns::AdmittedValues;
 
@@ -67,6 +73,18 @@ pub(super) const NOT_ALL_WHITESPACE_TEXT: &str =
 pub(super) const ANY_TEXT: &str =
     r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDBFF-\uDC00\uDFFF\t\r\n]*$";
 
+/// The expression every S3 BUCKET member of this model declares: a bucket name, which is a
+/// dot-separated sequence of labels of lowercase letters, digits and hyphens, and which may
+/// not read as a bare IPv4 address.
+///
+/// Declared by `ProtectedQueryS3OutputConfiguration$bucket`,
+/// `AnalysisLogExportS3OutputConfiguration$bucket` and `S3Location$bucket`
+/// (`smithy_query(query="shape",shape="ProtectedQueryS3OutputConfiguration")` and
+/// `…="S3Location"` report it), so one entry covers every member that carries it. The
+/// look-ahead at its head is what no engine of this tree compiles; the rest of the expression
+/// is the label grammar read below.
+pub(super) const S3_BUCKET_NAME: &str = r"(?!^(\d+\.)+\d+$)(^(([a-z0-9]|[a-z0-9][a-z0-9\-]*[a-z0-9])\.)*([a-z0-9]|[a-z0-9][a-z0-9\-]*[a-z0-9])$)";
+
 /// Which values the requirement `declared` states admits, or `None` for an expression this
 /// service leaves to the engines that compile it.
 ///
@@ -79,8 +97,43 @@ pub(super) fn applied_class(declared: &str) -> Option<AdmittedValues> {
             Some(|value| (value.is_empty() || !is_blank(value)) && in_text_class(value, true))
         }
         ANY_TEXT => Some(|value| in_text_class(value, true)),
+        S3_BUCKET_NAME => Some(|value| is_bucket_name(value) && !is_ipv4_shaped(value)),
         _ => None,
     }
+}
+
+/// Whether `value` is the dot-separated label sequence the bucket expression's positive half
+/// states: at least one label, each label made of lowercase letters, digits and hyphens, and
+/// each beginning and ending with a letter or a digit.
+///
+/// Read off that half alone (`(^(([a-z0-9]|[a-z0-9][a-z0-9\-]*[a-z0-9])\.)*([a-z0-9]|[a-z0-9]
+/// [a-z0-9\-]*[a-z0-9])$)`), which is anchored at both ends and so accounts for the whole
+/// value; how long the value and its labels may be is the member's own `@length`, which the
+/// boundary applies itself.
+fn is_bucket_name(value: &str) -> bool {
+    !value.is_empty() && value.split('.').all(is_bucket_label)
+}
+
+/// Whether one dot-separated label is one the expression admits: a letter or a digit at each
+/// end, and letters, digits and hyphens between them.
+fn is_bucket_label(label: &str) -> bool {
+    let admitted = |held: char| held.is_ascii_lowercase() || held.is_ascii_digit();
+    label.chars().next().is_some_and(admitted)
+        && label.chars().next_back().is_some_and(admitted)
+        && label.chars().all(|held| admitted(held) || held == '-')
+}
+
+/// Whether `value` reads as a bare IPv4-shaped name — what the look-ahead at the head of the
+/// bucket expression reserves: two or more dot-separated runs of DIGITS and nothing else
+/// (`(\d+\.)+\d+`, which requires a dot, so a value of digits alone is not one).
+fn is_ipv4_shaped(value: &str) -> bool {
+    value.split('.').count() > 1 && value.split('.').all(is_digits)
+}
+
+/// Whether `label` is a non-empty run of ASCII digits (`\d+` as an ECMA-262 expression means
+/// it).
+fn is_digits(label: &str) -> bool {
+    !label.is_empty() && label.chars().all(|held| held.is_ascii_digit())
 }
 
 /// Whether `value` is made of whitespace alone — what the look-ahead of the two expressions
@@ -122,10 +175,13 @@ mod tests {
     /// RULE: the class answered for an expression admits exactly what that expression
     /// states. The rows span what each expression decides: the blank value (and the empty
     /// string, which the two look-aheads read differently), a value with whitespace inside
-    /// it, a character below the space, a line terminator, and a character above `U+FFFF`.
+    /// it, a character below the space, a line terminator, a character above `U+FFFF`, and —
+    /// for the bucket expression — each half of its own grammar: the labels it admits, the
+    /// characters a label may hold and where, and the IPv4-shaped name its look-ahead
+    /// reserves.
     #[test]
     fn each_declared_expression_is_read_as_the_class_it_states() {
-        let rows: [(&str, &str, &str, bool); 15] = [
+        let rows: [(&str, &str, &str, bool); 30] = [
             ("a plain name", NOT_BLANK_TEXT, "people-link", true),
             ("a name with inner spaces", NOT_BLANK_TEXT, " a name ", true),
             ("a name with a tab", NOT_BLANK_TEXT, "a\tname", true),
@@ -141,6 +197,21 @@ mod tests {
             ("a description with a control character", NOT_ALL_WHITESPACE_TEXT, "a\u{0000}", false),
             ("a blank resource description", ANY_TEXT, "  ", true),
             ("a resource description with a control character", ANY_TEXT, "a\u{0001}", false),
+            ("a one-label bucket", S3_BUCKET_NAME, "analyses", true),
+            ("a bucket with a hyphen inside a label", S3_BUCKET_NAME, "clean-rooms-results", true),
+            ("a bucket of several labels", S3_BUCKET_NAME, "logs.clean-rooms.2024", true),
+            ("a one-character bucket label", S3_BUCKET_NAME, "a", true),
+            ("a bucket of digits alone", S3_BUCKET_NAME, "2024", true),
+            ("a bucket ending in a digit", S3_BUCKET_NAME, "results-2", true),
+            ("an IPv4-shaped bucket", S3_BUCKET_NAME, "192.0.2.44", false),
+            ("a two-label IPv4-shaped bucket", S3_BUCKET_NAME, "10.0", false),
+            ("an upper-case bucket", S3_BUCKET_NAME, "Analyses", false),
+            ("a bucket with an underscore", S3_BUCKET_NAME, "clean_rooms", false),
+            ("a bucket whose label opens with a hyphen", S3_BUCKET_NAME, "-analyses", false),
+            ("a bucket whose label closes with a hyphen", S3_BUCKET_NAME, "analyses-", false),
+            ("a bucket with an empty label", S3_BUCKET_NAME, "logs..results", false),
+            ("a bucket closing with a dot", S3_BUCKET_NAME, "logs.", false),
+            ("an empty bucket", S3_BUCKET_NAME, "", false),
         ];
 
         for (label, declared, value, admitted) in rows {

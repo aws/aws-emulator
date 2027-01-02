@@ -44,10 +44,11 @@
 //! in and the two structured members beside it. Several parts of the clause are this API's
 //! own too, each taken from the shared home for that rendering rather than spelled here:
 //!
-//! * a `@pattern` is quoted as the expression a value has to satisfy, without the `^`/`$`
-//!   pair a model writes to demand a whole-value match ([`as_stated`], over
-//!   `service_common::validation::unanchored`). The CHECK still runs the model's pattern as
-//!   written; only the text advertised back drops the pair.
+//! * a `@pattern` is quoted as the expression the WHOLE value has to satisfy: the model's
+//!   text without the `^`/`$` pair it writes to demand a whole-value match, and with each end
+//!   the model leaves OPEN spelled as the unconstrained run that end admits ([`as_stated`],
+//!   over `service_common::validation::whole_value_expression_over_inner_anchors`). The CHECK
+//!   still runs the model's pattern as written; only the text advertised back is rendered.
 //! * a value outside an enumerated type's set is reported as having MISSED that set —
 //!   `Member is not a valid entry in the enum value set` — rather than beside the values the
 //!   set holds, which is what the framework's own sentence lists ([`stated_clause`], over
@@ -174,21 +175,25 @@ fn field_name(path: &str) -> &str {
 }
 
 /// `violation` as this service STATES it: the same member and failed rule, with a
-/// `@pattern` quoted the way this API advertises one — the expression alone, without the
-/// `^`/`$` pair the model writes around it to demand a whole-value match — a COLLECTION
+/// `@pattern` quoted the way this API advertises one — the expression the WHOLE value must
+/// satisfy, which is the model's text with the `^`/`$` pair it writes around it dropped and
+/// each end it leaves OPEN spelled with the unconstrained run that end admits — a COLLECTION
 /// quoted as the collection the request carried rather than as a count of what it held, and
 /// the value half DROPPED for a member the model does not disclose.
 ///
-/// The pattern drop is `service_common::validation::unanchored`'s and the collection quoting
-/// is `service_common::validation_message::quoting_the_submitted_collection`'s (and, for the
-/// empty collection its own summary determines, `…::quoting_an_empty_submitted_collection`'s),
-/// called rather than restated, so this service cannot read the anchors — or render a
-/// collection — differently from the services that state the same renderings. Every other
-/// violation class is stated exactly as the walk reported it.
+/// The pattern rendering is
+/// `service_common::validation::whole_value_expression_over_inner_anchors`'s and the
+/// collection quoting is `service_common::validation_message::quoting_the_submitted_collection`'s
+/// (and, for the empty collection its own summary determines,
+/// `…::quoting_an_empty_submitted_collection`'s), called rather than restated, so this service
+/// cannot read the anchors — or render a collection — differently from the services that state
+/// the same renderings. Every other violation class is stated exactly as the walk reported it.
 fn as_stated(violation: &Violation, collections: &Collections) -> Violation {
     let stated = match &violation.kind {
         ViolationKind::Pattern(pattern) => Violation {
-            kind: ViolationKind::Pattern(service_common::validation::unanchored(pattern)),
+            kind: ViolationKind::Pattern(
+                service_common::validation::whole_value_expression_over_inner_anchors(pattern),
+            ),
             ..violation.clone()
         },
         // `ViolationKind` is `#[non_exhaustive]`: a class this service renders no differently
@@ -538,16 +543,19 @@ fn collect_for<O: Operation>(
 /// can apply from their text (see [`super::modelled_patterns`]): a value outside it is as
 /// much a refusal of the request as a value outside a bound.
 ///
-/// The other body generic in the operation, and the same shape as [`collect_for`].
+/// The other body generic in the operation, and the same shape as [`collect_for`]. It reads
+/// EVERY position of the built request rather than the input's own members alone, because
+/// this model declares such an expression on the member of a nested structure — the bucket a
+/// result configuration names sits three shapes below the input — and a position no member
+/// schema can name is still a member the requirement holds for.
 fn unapplied_for<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Vec<(Violation, service_common::validation::SubmittedEcho)> {
-    service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+    service_common::unapplied_patterns::violations_outside_the_applied_class_everywhere::<O>(
         protocol,
         req,
         super::modelled_patterns::applied_class,
-        &[],
     )
 }
 
@@ -1013,21 +1021,35 @@ mod tests {
         }
     }
 
-    /// RULE: a `@pattern` is advertised as the expression a value has to satisfy, without
-    /// the `^`/`$` pair the model writes around it. The rows span what the rendering
-    /// generalises over: an expression wrapped in both anchors, one anchored at one end
-    /// only, and one carrying no anchor at all.
+    /// RULE: a `@pattern` is advertised as the expression the WHOLE value has to satisfy:
+    /// the model's text without the `^`/`$` pair it writes around it, with every end the
+    /// model leaves OPEN spelled as the unconstrained run that end admits. The rows span what
+    /// the rendering generalises over: an expression wrapped in both anchors, one anchored at
+    /// one end only, one carrying no anchor at all, and one that anchors only INSIDE itself.
     #[test]
-    fn a_pattern_is_quoted_without_the_whole_value_anchors() {
-        let rows: [(&str, &str); 3] = [
+    fn a_pattern_is_quoted_as_the_whole_value_expression() {
+        // The bucket expression's ends are both open, so the rendering spells each of them
+        // with the run it admits.
+        let bucket_stated = format!(
+            ".*{}.*",
+            crate::service::modelled_patterns::S3_BUCKET_NAME
+        );
+        let rows: [(&str, &str); 4] = [
             // `AnalysisTemplateArn`'s pattern, as `smithy_query(query="shape",
             // shape="ProtectedJobParameters")` reports it.
             (
                 r"^arn:aws[-a-z]*:cleanrooms:[\w]{2}-[\w]{4,9}-[\d]:[\d]{12}:membership/[\d\w-]+/analysistemplate/[\d\w-]+$",
                 r"arn:aws[-a-z]*:cleanrooms:[\w]{2}-[\w]{4,9}-[\d]:[\d]{12}:membership/[\d\w-]+/analysistemplate/[\d\w-]+",
             ),
-            ("^[0-9a-f]{8}", "^[0-9a-f]{8}"),
-            (r"[\d]{12}", r"[\d]{12}"),
+            ("^[0-9a-f]{8}", "[0-9a-f]{8}.*"),
+            (r"[\d]{12}", r".*[\d]{12}.*"),
+            // The bucket expression, as `smithy_query(query="shape",
+            // shape="ProtectedQueryS3OutputConfiguration")` reports it: anchored at neither
+            // end of its text.
+            (
+                crate::service::modelled_patterns::S3_BUCKET_NAME,
+                &bucket_stated,
+            ),
         ];
         for (declared, expected) in rows {
             let stated = as_stated(

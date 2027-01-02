@@ -381,7 +381,11 @@ mod tests {
             );
 
             // An analysis template is immutable, so the read reports the metadata the
-            // create settled.
+            // create settled — in every member but one: the reason an analysis that is not
+            // a text-based SQL query earns is stated of the stored template's format on a
+            // read and of the analysis the create was handed in the create's own answer
+            // (`super::ValidationStatedBy`), so the expectation is the created template
+            // with that one sentence as a read states it.
             let id = template["id"].as_str().unwrap_or_default().to_string();
             let (status, read) = emulator
                 .cleanrooms(
@@ -394,8 +398,12 @@ mod tests {
                 status, 200,
                 "case {case:?}: expected GetAnalysisTemplate 200, got {status} with {read}"
             );
+            let mut as_a_read_states_it = template.clone();
+            as_a_read_states_it["validations"][0]["reasons"][0]["message"] = json!(
+                crate::state::ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE
+            );
             assert_eq!(
-                read["analysisTemplate"], template,
+                read["analysisTemplate"], as_a_read_states_it,
                 "case {case:?}: expected the read to report the created template, got {read}"
             );
         }

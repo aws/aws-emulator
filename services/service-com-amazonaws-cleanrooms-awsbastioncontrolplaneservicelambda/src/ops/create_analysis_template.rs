@@ -545,8 +545,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         Ok(CreateAnalysisTemplateOutput {
             // The validation the response reports is performed on this answer: the model
-            // states it is performed when a template is created and when it is fetched.
-            analysis_template: store.analysis_template_view(&analysis_template),
+            // states it is performed when a template is created and when it is fetched. The
+            // CREATE states one of its two reasons in its own words, which is what this
+            // projection carries (`crate::state::ValidationStatedBy`).
+            analysis_template: store.created_analysis_template_view(&analysis_template),
         })
     }
 }

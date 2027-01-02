@@ -67,6 +67,22 @@ pub const RESOURCE_TYPE_SCHEMA: &str = "SCHEMA";
 /// AWS publishes.
 pub const UNDECLARED_COLUMN_TYPE: &str = "string";
 
+/// The relation name a requested table alias DENOTES: the alias folded to lower case.
+///
+/// A relation's alias is the name a protected query refers to it by ("the schema relation is
+/// referred to by this name when queried by a protected query", model shape `Schema$name`),
+/// which is a SQL relation name, and this API states that name in the refusals it answers a
+/// lookup of an alias with — so a lookup of `Orders` reports no relation `orders`. The fold
+/// is ASCII, which is the whole alphabet `TableAlias` admits
+/// (`smithy_query(query="shape",shape="TableAlias")`: letters, digits, `_`, spaces and
+/// hyphens).
+///
+/// The lookup itself still compares the alias as STORED ([`CleanRoomsState::schema_source`]):
+/// this is how the name is stated back, not which relation resolves.
+pub fn relation_named(alias: &str) -> String {
+    alias.to_ascii_lowercase()
+}
+
 /// The message a schema lookup reports when the collaboration holds no relation under
 /// the requested name.
 ///
@@ -75,10 +91,13 @@ pub const UNDECLARED_COLUMN_TYPE: &str = "string";
 /// collaboration ("the schema relation is referred to by this name when queried by a
 /// protected query"), so the collaboration is what says the lookup failed in that
 /// collaboration's namespace rather than that the name exists nowhere. Both variable parts
-/// are the request's `collaborationIdentifier` and `name`, echoed as sent, and the sentence
-/// is not terminated.
+/// are the request's `collaborationIdentifier` and the relation name its `name` denotes
+/// ([`relation_named`]), and the sentence is not terminated.
 pub fn schema_not_found_message(name: &str, collaboration_id: &str) -> String {
-    format!("No such schema with collaborationId: {collaboration_id} and name: {name}")
+    format!(
+        "No such schema with collaborationId: {collaboration_id} and name: {}",
+        relation_named(name)
+    )
 }
 
 /// The explanation [`SCHEMA_STATUS_REASON_ANALYSIS_RULE_MISSING`] carries: the data

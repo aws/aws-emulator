@@ -3576,11 +3576,39 @@ pub fn unanchored_at_the_open_where_published(
 /// rendering decides the ends.
 #[must_use]
 pub fn whole_value_expression(regex: &str) -> String {
+    whole_value_expression_reading(regex, InnerAnchor::DescribesTheWholeValue)
+}
+
+/// How a rendering of the expression the whole value must satisfy reads an anchor the model
+/// wrote INSIDE an expression that anchors neither of its ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InnerAnchor {
+    /// The expression already pins the value somewhere of its own accord, so it is quoted as
+    /// the model declares it ([`whole_value_expression`]).
+    DescribesTheWholeValue,
+    /// It says nothing about the expression's two ENDS, which are read as the open ends they
+    /// are ([`whole_value_expression_over_inner_anchors`]).
+    LeavesTheEndsOpen,
+}
+
+/// The expression the WHOLE value must satisfy, with `inner_anchor` deciding the one case the
+/// two dialects read differently.
+///
+/// The body both of them are: the ends are read independently ([`split_outer_anchors`]), a
+/// top-level alternation left bare by dropping BOTH anchors is kept grouped
+/// ([`grouping_an_unanchored_alternation`]), and an end the model leaves open is spelled with
+/// the run it admits ([`opened`]).
+fn whole_value_expression_reading(regex: &str, inner_anchor: InnerAnchor) -> String {
     let (body, anchored_at_start, anchored_at_end) = split_outer_anchors(regex);
     match (anchored_at_start, anchored_at_end) {
         (true, true) => grouping_an_unanchored_alternation(body),
         // Anchored inside its own branches rather than at either end.
-        (false, false) if regex_syntax(regex).anchor => regex.to_string(),
+        (false, false)
+            if inner_anchor == InnerAnchor::DescribesTheWholeValue
+                && regex_syntax(regex).anchor =>
+        {
+            regex.to_string()
+        }
         (start, end) => opened(body, !start, !end),
     }
 }
@@ -3620,6 +3648,37 @@ pub fn whole_value_expression_keeping_anchors(regex: &str) -> String {
         expression.push('$');
     }
     expression
+}
+
+/// [`whole_value_expression`], spelling an end the model leaves OPEN with the unconstrained
+/// run even where the expression carries an anchor INSIDE itself — one more dialect beside
+/// the two above, for the services whose refusals quote a `@pattern` that way.
+///
+/// Same reading of an anchor as its siblings, and the same single purpose: a Smithy
+/// `@pattern` is a FIND rather than a total match, so a refusal in this dialect quotes the
+/// expression the WHOLE value must satisfy. The two ends are read independently, an end the
+/// model ANCHORS carries its anchor away with it, and an end it leaves OPEN admits any run of
+/// characters there, which this spells as [`ANY_RUN`] unless the expression already leaves
+/// that end open with one.
+///
+/// The one difference from [`whole_value_expression`] is the expression that anchors NEITHER
+/// end while anchoring something INSIDE itself — a look-ahead over the whole value written in
+/// front of a parenthesised whole-value expression, the form a model writes a bucket-name
+/// grammar in. That dialect reads such an inner anchor as already describing the whole value
+/// and quotes the expression as declared; this one reads the two ends of the TEXT, which
+/// carry no anchor, and spells each of them with the run it admits. Clean Rooms is recorded
+/// stating that form — `(?!^(\d+\.)+\d+$)(^(…)$)` quoted `.*(?!^(\d+\.)+\d+$)(^(…)$).*` — so
+/// which of the two a service states stays part of its validation-message dialect (the module
+/// docs above) and both live here.
+///
+/// The DROP of the whole-value pair, the grouping of a top-level alternation left bare by it
+/// and the spelling of an open end are all the body its sibling shares
+/// ([`whole_value_expression_reading`]), so an expression the model anchors at both ends is
+/// quoted exactly as every other rendering of this home quotes it. The CHECK always runs the
+/// model's pattern as written; this is the quoting alone.
+#[must_use]
+pub fn whole_value_expression_over_inner_anchors(regex: &str) -> String {
+    whole_value_expression_reading(regex, InnerAnchor::LeavesTheEndsOpen)
 }
 
 /// `regex` without the anchors at its two ends, and whether each end carried one. The two

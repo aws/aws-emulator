@@ -2170,6 +2170,65 @@ fn the_whole_value_rendering_decides_the_two_ends_independently() {
     }
 }
 
+/// RULE: [`super::whole_value_expression_over_inner_anchors`] states the expression the
+/// WHOLE value must match, deciding the two ends independently — an anchored end loses its
+/// anchor, an end the model leaves open is spelled with the unconstrained run it admits —
+/// whatever the expression anchors INSIDE itself.
+///
+/// The rows span every combination of the two ends (both anchored, neither, start only, end
+/// only), the inner-anchor forms that separate this dialect from
+/// [`super::whole_value_expression`] (a look-ahead over the whole value in front of a
+/// parenthesised whole-value expression, branches anchored in their own groups), an
+/// expression that already opens an end with the run, and the constructs that can hide an
+/// anchor — an escaped dollar and a negated class.
+#[test]
+fn the_inner_anchor_whole_value_rendering_opens_every_end_the_model_leaves() {
+    // (case, the model's pattern, what the rendering states)
+    let rows: [(&str, &str, &str); 9] = [
+        ("a plain whole-value pattern", "^[0-9]{12}$", "[0-9]{12}"),
+        // The recorded Clean Rooms bucket-name form: a look-ahead over the whole value in
+        // front of a parenthesised whole-value expression, anchored at neither end of the
+        // text.
+        (
+            "a look-ahead in front of a parenthesised whole-value expression",
+            r"(?!^(\d+\.)+\d+$)(^([a-z0-9]\.)*[a-z0-9]$)",
+            r".*(?!^(\d+\.)+\d+$)(^([a-z0-9]\.)*[a-z0-9]$).*",
+        ),
+        (
+            "branches anchored inside their own groups",
+            "(^a$)|(^b$)",
+            ".*(^a$)|(^b$).*",
+        ),
+        ("anchored at the start only", "^abc", "abc.*"),
+        ("anchored at the end only", "abc$", ".*abc"),
+        ("no anchors at all", "[0-9]+", ".*[0-9]+.*"),
+        (
+            "an expression that already opens its tail with the run",
+            "^abc.*",
+            "abc.*",
+        ),
+        (
+            "a trailing escaped dollar, which is a literal and no anchor",
+            r"^cost\$",
+            r"cost\$.*",
+        ),
+        (
+            "a caret inside a negated class, which is not an anchor",
+            "^[^:]+$",
+            "[^:]+",
+        ),
+    ];
+
+    for (case, pattern, stated) in rows {
+        let actual = super::whole_value_expression_over_inner_anchors(pattern);
+        assert_eq!(
+            actual, stated,
+            "case {case:?}: expected whole_value_expression_over_inner_anchors {stated:?}, \
+             got {actual:?}"
+        );
+    }
+}
+
 /// RULE: [`super::whole_value_expression_keeping_anchors`] states the expression the
 /// WHOLE value must match with the anchors the model wrote KEPT: an open end is spelled
 /// with the unconstrained run it admits, an anchored end keeps its anchor, and a

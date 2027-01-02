@@ -31,7 +31,9 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cleanrooms_awsbastioncontrolplaneservicelambda::state::{
-    MAX_PARSED_ANALYSIS_CHARS, MAX_PARSED_ANALYSIS_TOKENS, MAX_REFERENCED_TABLES,
+    ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE,
+    ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE, MAX_PARSED_ANALYSIS_CHARS,
+    MAX_PARSED_ANALYSIS_TOKENS, MAX_REFERENCED_TABLES,
 };
 
 use super::cleanrooms_collaboration_lifecycle::{
@@ -43,6 +45,21 @@ const ALL_ANALYSIS_FORMATS: [&str; 2] = ["SQL", "PYSPARK_1_0"];
 
 /// Every `ErrorMessageType` the model declares (shape `ErrorMessageType`).
 const ALL_ERROR_MESSAGE_TYPES: [&str; 1] = ["DETAILED"];
+
+/// The created analysis template as a later READ of it reports it: identical in every
+/// member, except that the reason an analysis which is not a text-based SQL query earns is
+/// stated of the stored template's format rather than of the analysis the create was handed.
+/// Every other validation reason, and the check's type and status, are the same on both.
+pub(crate) fn as_a_read_states_it(template: &Value) -> Value {
+    let mut copy = template.clone();
+    if copy["validations"][0]["reasons"][0]["message"]
+        == json!(ANALYSIS_TEMPLATE_VALIDATION_NO_QUERY_TEXT_MESSAGE)
+    {
+        copy["validations"][0]["reasons"][0]["message"] =
+            json!(ANALYSIS_TEMPLATE_VALIDATION_UNSUPPORTED_QUERY_FORMAT_MESSAGE);
+    }
+    copy
+}
 
 /// `ParameterType` values used below; the catalog is the model's `ParameterType` enum
 /// (SMALLINT | INTEGER | BIGINT | … | TINYINT), of which these are three entries the
@@ -397,7 +414,11 @@ async fn create_analysis_template_persists_and_get_returns_it_unchanged() {
             case.label
         );
 
-        // Read it back: the reader reports the stored resource, byte for byte.
+        // Read it back: the reader reports the stored resource, member for member. The one
+        // member a read states differently is the validation REASON of an analysis that is
+        // not a text-based SQL query — the create words it of the analysis it was handed, a
+        // read of the stored template's format — so the expectation is the created template
+        // with that one sentence as a read states it.
         let (status, fetched) = get_analysis_template(&emulator, &membership, id).await;
         assert_eq!(
             status, 200,
@@ -405,9 +426,11 @@ async fn create_analysis_template_persists_and_get_returns_it_unchanged() {
             case.label
         );
         assert_eq!(
-            fetched["analysisTemplate"], template,
+            fetched["analysisTemplate"],
+            as_a_read_states_it(&template),
             "case {:?}: GetAnalysisTemplate must report what was stored, got {:?}",
-            case.label, fetched["analysisTemplate"]
+            case.label,
+            fetched["analysisTemplate"]
         );
     }
 }

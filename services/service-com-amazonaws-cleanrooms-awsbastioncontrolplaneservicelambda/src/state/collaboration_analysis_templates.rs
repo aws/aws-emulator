@@ -139,8 +139,11 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
             // The collaboration-scoped view of a template carries the same validation
             // detail as the membership-scoped one: it is the same template, and the
             // validation is performed on this read
-            // ([`CleanRoomsState::analysis_template_validations`]).
-            validations: Some(self.analysis_template_validations(template)),
+            // ([`CleanRoomsState::analysis_template_validations`], stated as a READ states
+            // it — this projection answers no create).
+            validations: Some(
+                self.analysis_template_validations(template, super::ValidationStatedBy::ARead),
+            ),
             error_message_configuration: template.error_message_configuration.clone(),
             synthetic_data_parameters: template.synthetic_data_parameters.clone(),
         }

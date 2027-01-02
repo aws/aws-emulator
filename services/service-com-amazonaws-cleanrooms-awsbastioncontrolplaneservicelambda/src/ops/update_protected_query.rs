@@ -216,7 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // message names what was not found.
             return Err(UpdateProtectedQueryErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: st::protected_query_not_found_message(&membership_id, &query_id),
+                    message: st::protected_query_not_found_message(&query_id),
                     resource_id: query_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
                 },

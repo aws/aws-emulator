@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(StartAnalysisLogExportErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: st::protected_query_not_found_message(&membership_id, &analysis_id),
+                    message: st::protected_query_not_found_message(&analysis_id),
                     resource_id: analysis_id,
                     resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
                 },
