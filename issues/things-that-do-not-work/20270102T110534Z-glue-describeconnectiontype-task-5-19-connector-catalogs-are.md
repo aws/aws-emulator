@@ -1,0 +1,113 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: glue-catalog-describe-connection-type-01
+Issue-Step: task#5
+Issue-Severity: MEDIUM
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: glue-catalog-describe-connection-type-01 glue-catalog-describe-connection-type-04
+Issue-Shape-Id: com.amazonaws.glue#AWSGlue
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.AuthenticationConfiguration.CustomAuthenticationProperties.type.DisplayName
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.CATALOG_CASING_FILTER.AllowedValues
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.CATALOG_CASING_FILTER.Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.CATALOG_CASING_FILTER.Updatable
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.AllowedValues[*].Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.AllowedValues[*].DisplayName
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.AllowedValues[*].Value
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.DisplayName
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.DocumentationUrl
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.ENFORCE_SSL.Order
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.PORT.Validations[*].Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.PORT.Validations[*].Patterns[*]
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.JDBC_PARAMS.Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.JDBC_PARAMS.DisplayName
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.JDBC_PARAMS.DocumentationUrl
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.JDBC_PARAMS.Order
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.Capabilities.SupportsCatalogFederation
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.Vendor
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.INSTANCE_URL
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.AuthenticationConfiguration.OAuth2Properties.USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET.Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.AuthenticationConfiguration.OAuth2Properties.UserManagedClientApplicationClientId.Description
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.LogoUrl
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ComputeEnvironmentConfigurations.ATHENA.SupportedAuthenticationTypes[*]
+Issue-Key: glue|DescribeConnectionType|2xx->2xx|$.ConnectionProperties.HOST.Required
+Issue-Related: 20261223T051653Z-glue-describeconnectiontype-set-g-serves-connector-metadata-that.md
+Issue-Related: 20261225T234145Z-glue-describeconnectiontype-jdbc-and-athena-connection-type-property-catalog.md
+Issue-Related: 20261227T170335Z-glue-describeconnectiontype-serves-a-generic-template-for-the.md
+Issue-Related: 20261228T085354Z-glue-describeconnectiontype-athena-spark-and-capabilities-metadata-diverge.md
+Issue-Related: 20261228T085354Z-glue-describeconnectiontype-omits-restconfiguration-and-rewrites-the-rest.md
+Issue-Related: 20261228T112612Z-glue-describeconnectiontype-set-n-jdbc-connectors-omit-athenaconnectionproperties.md
+Issue-Related: 20261228T112612Z-glue-describeconnectiontype-set-n-shared-secretarn-entity-name.md
+Issue-Related: 20261228T182657Z-glue-describeconnectiontype-oauth2-and-custom-auth-property-metadata.md
+Issue-Related: 20261229T151307Z-glue-describeconnectiontype-returns-placeholder-metadata-for-datadog-salesforce-snowflake.md
+Issue-Related: 20261230T100120Z-glue-describeconnectiontype-connection-type-01-catalogs-diverge-in.md
+Issue-Related: 20261231T032204Z-glue-describeconnectiontype-generic-template-replaces-per-connector-property.md
+Issue-Related: 20261231T103607Z-glue-describeconnectiontype-saas-connectors-batch-one-serve-generic.md
+Issue-Related: 20261231T193014Z-glue-describeconnectiontype-saas-catalog-entries-02-04-omit.md
+Issue-Related: 20270101T082045Z-glue-describeconnectiontype-databricks-google-and-marketo-connection-type.md
+Issue-Finder-Service: com.amazonaws.glue#AWSGlue
+Issue-Trace-Services: com.amazonaws.glue#AWSGlue
+Issue-Commit: 75b0b94a1201cdea41278de71ed34eccd57b049c
+
+# Glue DescribeConnectionType task 5-19 connector catalogs are emulator-authored
+
+> _Note: this issue was identified against the code base at commit `75b0b94a1201cdea41278de71ed34eccd57b049c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+DescribeConnectionType
+
+## Description
+10 causes, all the same fault: DescribeConnectionType answers 200 but serves ONE generic, emulator-authored connection-type template instead of the per-connector catalog AWS publishes. Every cause below is a separate divergence cluster (a separate connection type) and each must be closed before this issue is submitted. Smithy grounding (services/service-com-amazonaws-glue-awsglue/smithy-model/com-amazonaws-glue-awsglue.json): DescribeConnectionTypeResponse models Description, Capabilities, ConnectionProperties, ConnectionOptions, AuthenticationConfiguration, ComputeEnvironmentConfigurations, PhysicalConnectionRequirements, AthenaConnectionProperties, PythonConnectionProperties, SparkConnectionProperties and RestConfiguration; the CONTENT of those property maps is not modeled, so for the content this is 'recorded behavior only' and the recorded 200 response is the requirement.
+
+Systemic tells shared by all ten causes (one template, not per connector): AuthenticationConfiguration.SecretArn.Validations[0].Description is served as the fixed text 'Entry must be in SecretsManager ARN format' where AWS serves 'Entry must be in IAM ARN format'; AuthenticationConfiguration.OAuth2Properties.OAuth2GrantType.DisplayName is served as 'OAuth2 Grant Type' where AWS serves 'OAuth grant type'; ConnectionProperties.ROLE_ARN.Validations[0].Patterns[0] carries an extra 'aws-iso-e' partition alternative AWS does not publish; PhysicalConnectionRequirements members are served with the member name as DisplayName/Description ('AvailabilityZone', 'SubnetId', 'SecurityGroupIdList') where AWS serves the spaced label ('Availability Zone', 'Subnet Id', 'Security Group Id List'); ConnectionOptions.ENTITY_NAME.Validations[0].Patterns[0] is the generic '^[A-Za-z0-9_][A-Za-z0-9_./-]*$' for every connector instead of the connector's own pattern.
+
+Cause 1 of 10 — fixture glue-catalog-describe-connection-type-01, step task#5 (BigQuery/Google connector). AWS: the recorded 200 carries ComputeEnvironmentConfigurations.SPARK.ConnectionOptions.parentProject with Required=true, Format '${PROJECT_ID}', Reference 'ConnectionProperties.PROJECT_ID', DataOperationScopes ['READ','WRITE'], DisplayName 'Parent project', Description 'Enter the parent project of your data warehouse.' and a REGEX Validation, plus ComputeEnvironmentConfigurations.ATHENA.ConnectionPropertiesRequiredOverrides ['PROJECT_ID'] and AuthenticationConfiguration.AuthenticationType.AllowedValues[0].Description 'Custom Authentication'. Emulator: Required=false, no Format/Reference/DataOperationScopes/Validations, DisplayName 'Parent Project', Description 'The project the calls this connection makes are billed to.', no ATHENA override list, and 'CUSTOM Authentication' (the enum token pasted in front of the word 'Authentication'); CustomAuthenticationProperties.type is served with DisplayName 'type' and Description 'Enter your type.' instead of 'Type' / 'Enter your credential type.'. Why: a console or CDK client reading the connector catalog to build a BigQuery connection form gets no required-ness, no value template and no validation, so it accepts connection properties AWS will reject at CreateConnection. Fix: the DescribeConnectionType handler's connection-type catalog data (per-connector property definitions), not the serializer.
+
+Cause 2 of 10 — fixture glue-catalog-describe-connection-type-01, step task#8 (Cloudera Hive). AWS: the catalog carries ConnectionOptions.ENTITY_NAME (Format '${schema}.${table}', Description 'Select your Cloudera Hive entity.') and ConnectionProperties HIVE_CONFS, HIVE_VARS and SESSION_CONFS, ENFORCE_SSL with its two AllowedValues, and ROLE_ARN with DisplayName 'IAM Role ARN', Order 1, a DocumentationUrl and Description 'Specify an IAM role to access AWS Secrets Manager and create an ENI if VPC is selected.'. Emulator: ENTITY_NAME, HIVE_CONFS, HIVE_VARS and SESSION_CONFS are absent, ENFORCE_SSL metadata differs, and ROLE_ARN is served as DisplayName 'IAM service role' with no Order/DocumentationUrl and the reworded Description 'Specify an IAM role from your account that will be used to access AWS Secret Manager and assign IP if VPC is specified.'. Why: a client enumerating connection options for the Hive connector cannot discover the options the service actually accepts. Fix: the DescribeConnectionType catalog data for the Cloudera Hive type.
+
+Cause 3 of 10 — fixture glue-catalog-describe-connection-type-01, step task#9 (Cloudera Impala). AWS: ConnectionOptions.ENTITY_NAME present; ConnectionProperties.DATABASE has Order 4, Required=false and a REGEX Validation ('Database name contains invalid characters'); PORT carries its own Validation description and pattern; JDBC_PARAMS carries Order/DocumentationUrl. Emulator: ENTITY_NAME absent, DATABASE.Order 3 with Required=true and no Validation, and the generic PORT/JDBC_PARAMS metadata. Why: required-ness and ordering inverted against AWS makes a generated form reject input AWS accepts (and accept input it rejects). Fix: the DescribeConnectionType catalog data for the Cloudera Impala type.
+
+Cause 4 of 10 — fixture glue-catalog-describe-connection-type-01, step task#12. AWS: the recorded 200 carries a full AthenaConnectionProperties map (spill_prefix, spill_kms_key_id with its KMS-key REGEX validation, spill_bucket Required=true, disable_spill_encryption with its two AllowedValues), plus PythonConnectionProperties and SparkConnectionProperties, Capabilities.SupportedAuthenticationTypes/SupportedComputeEnvironments/SupportsCatalogFederation, Categories, Vendor, Description, DisplayName and DocumentationUrl for this connector. Emulator: AthenaConnectionProperties, PythonConnectionProperties and SparkConnectionProperties are omitted entirely and the Capabilities/Categories/Vendor/identity fields are the template's. Why: an Athena-federation client cannot discover the spill bucket/KMS properties it must set. Fix: the DescribeConnectionType catalog data (AthenaConnectionProperties must be populated per connector, not dropped).
+
+Cause 5 of 10 — fixture glue-catalog-describe-connection-type-01, step task#13 (Databricks). AWS: AuthenticationConfiguration.OAuth2Properties.Scope has PropertyType/PropertyTypes[0] 'USER_INPUT'; Capabilities.SupportsCatalogFederation and SupportsResourceRetrieval are true; Categories[0] is 'EXTERNAL_CATALOG'; SupportedComputeEnvironments and SupportedDataOperations do not include 'SPARK'/'WRITE'; there is no ROLE_ARN property and WAREHOUSE_ID carries the connector's own Description/Required. Emulator: Scope is 'READ_ONLY', SupportsCatalogFederation/SupportsResourceRetrieval false, Categories[0] 'DATABASE', an extra 'SPARK' compute environment and 'WRITE' data operation, and an extra ROLE_ARN property. Why: a client that branches on SupportsCatalogFederation/Categories routes the Databricks connector into the wrong workflow. Fix: the DescribeConnectionType catalog data for the Databricks type.
+
+Cause 6 of 10 — fixture glue-catalog-describe-connection-type-01, step task#14 (Databricks Iceberg REST). AWS: per-connector OAuth2 text ('Enter the clientId of your Databricks Iceberg REST catalog.', 'Enter the ClientSecret of your Iceberg REST catalog.', grant-type description '... access to your Databricks Iceberg REST catalog.'), Scope PropertyType 'USER_INPUT', SupportsCatalogFederation true, Categories[0] 'EXTERNAL_CATALOG', plus SOURCE_CATALOG_LIST, CATALOG_CASING_FILTER, CREDENTIAL_VENDING_MODE, CUSTOM_CERT_S3_LOCATION and the PROXY_* properties. Emulator: the generic 'connected app' wording, Scope 'READ_ONLY', federation/category from the template, those connector properties absent and a ROLE_ARN added. Fix: the DescribeConnectionType catalog data for the Databricks Iceberg REST type.
+
+Cause 7 of 10 — fixture glue-catalog-describe-connection-type-01, step task#15 (Datadog). AWS: CustomAuthenticationProperties.API_KEY.Description "Your Datadog instance's API key." and APPLICATION_KEY.Description "Your Datadog instance's application key."; SecretArn DisplayName 'AWS Secret' with Required=false and Validation description 'Entry must be in IAM ARN format.'; API_VERSION AllowedValues describe the per-entity versions ('Datadog v1 API version for the Metrics-Timeseries entity.', 'Datadog v2 API version for the Log-Queries entity.'); ENTITY_NAME pattern '^[a-zA-Z-]{4,18}$' and DataOperationScopes including 'WRITE'; ROLE_ARN Order 2, Required=true. Emulator: 'Your Datadog API key.', 'Your Datadog application key.', SecretArn DisplayName 'AWS Secret Manager ARN' with Required=true, the generic API version blurbs, the generic ENTITY_NAME pattern with no WRITE scope, and ROLE_ARN with no Order and Required=false. Fix: the DescribeConnectionType catalog data for the Datadog type.
+
+Cause 8 of 10 — fixture glue-catalog-describe-connection-type-01, step task#16. AWS: the recorded 200 carries AthenaConnectionProperties (spill_prefix, database_version, spill_kms_key_id, default_scale, disable_spill_encryption, spill_bucket), a ComputeEnvironmentConfigurations.ATHENA entry, and ConnectionProperties DATABASE/ENFORCE_SSL/HOST/JDBC_PARAMS/PORT with per-connector metadata, plus BasicAuthenticationProperties and ENTITY_NAME with Format/Required/Validations. Emulator: AthenaConnectionProperties, the ATHENA compute environment, CATALOG_CASING_FILTER and those connection properties are all absent, and AuthenticationType.AllowedValues[0] is the enum token instead of the label. Fix: the DescribeConnectionType catalog data (the JDBC/Athena property block).
+
+Cause 9 of 10 — fixture glue-catalog-describe-connection-type-01, step task#17 (Db2; the same cluster also covers glue-catalog-describe-connection-type-01#task#18 and glue-catalog-describe-connection-type-04#task#37). AWS: ConnectionOptions.ENTITY_NAME present with Description 'Select your Db2 entity.' and Format '${schema}.${table}'; Capabilities.SupportedComputeEnvironments[0] 'ATHENA' with no second data operation; ConnectionProperties.DATABASE.Order 4 with a Validation; AuthenticationType.AllowedValues[0] DisplayName 'Basic'/Description 'Basic Authentication'. Emulator: ENTITY_NAME absent, SupportedComputeEnvironments[0] 'SPARK' plus an extra 'WRITE' data operation, DATABASE.Order 3 with no Validation, and 'BASIC'/'BASIC Authentication'. Fix: the DescribeConnectionType catalog data for the Db2 type.
+
+Cause 10 of 10 — fixture glue-catalog-describe-connection-type-01, step task#19 (MongoDB/DocumentDB-style connector). AWS: ComputeEnvironmentConfigurations.SPARK carries the partitioner AllowedValues set, partitionerOptions (partitionKey, partitionSizeMB), collection/database option text, ConnectionPropertyNameOverrides for CONNECTION_URL and JDBC_ENFORCE_SSL and the Description 'Spark data interface configuration'; ComputeEnvironmentConfigurations.ATHENA.SupportedAuthenticationTypes has no 'IAM' entry; Capabilities.SupportsCatalogFederation is false; ConnectionOptions.ENTITY_NAME is present. Emulator: a reduced partitioner list with no partitionerOptions, the template's SPARK description, an extra 'IAM' authentication type on ATHENA, SupportsCatalogFederation true and no ENTITY_NAME. Fix: the DescribeConnectionType catalog data for this connector type.
+
+Related open issues (none of which carries these replay keys, per the replay report's owned_by): '20261230T100120Z-glue-describeconnectiontype-connection-type-01-catalogs-diverge-in.md', '20261228T130852Z-glue-describeconnectiontype-jdbc-connectors-misreport-athenaconnectionproperties-and-compute.md', '20261231T032204Z-glue-describeconnectiontype-generic-template-replaces-per-connector-property.md'.
+
+## Evidence
+Every step below replayed status 200 == 200; the divergence is in the response body (verdict: mismatch).
+
+task#5: $.ComputeEnvironmentConfigurations.SPARK.ConnectionOptions.parentProject.Required expected True, got False; .Format missing (expected '${PROJECT_ID}'); .Reference missing (expected 'ConnectionProperties.PROJECT_ID'); .DisplayName expected 'Parent project', got 'Parent Project'; .Description expected 'Enter the parent project of your data warehouse.', got 'The project the calls this connection makes are billed to.'; $.ComputeEnvironmentConfigurations.ATHENA.ConnectionPropertiesRequiredOverrides[0] missing (expected 'PROJECT_ID'); $.AuthenticationConfiguration.AuthenticationType.AllowedValues[0].Description expected 'Custom Authentication', got 'CUSTOM Authentication'; $.AuthenticationConfiguration.CustomAuthenticationProperties.type.DisplayName expected 'Type', got 'type'; .Description expected 'Enter your credential type.', got 'Enter your type.'; $.AuthenticationConfiguration.SecretArn.Validations[0].Description expected 'Entry must be in IAM ARN format', got 'Entry must be in SecretsManager ARN format'.
+
+task#8: $.ConnectionOptions.ENTITY_NAME missing (expected the Cloudera Hive entity Property with Format '${schema}.${table}'); $.ConnectionProperties.HIVE_CONFS missing; $.ConnectionProperties.HIVE_VARS / SESSION_CONFS missing; $.ConnectionProperties.ROLE_ARN.DisplayName expected 'IAM Role ARN', got 'IAM service role'; .Description expected 'Specify an IAM role to access AWS Secrets Manager and create an ENI if VPC is selected.', got 'Specify an IAM role from your account that will be used to access AWS Secret Manager and assign IP if VPC is specified.'; .Order missing (expected 1); .DocumentationUrl missing.
+
+task#9: $.ConnectionProperties.DATABASE.Order expected 4, got 3; .Required expected False, got True; .Validations[0] missing (expected {'Description': 'Database name contains invalid characters', ...}); $.ConnectionOptions.ENTITY_NAME missing; ROLE_ARN pattern expected '^(arn:(?:aws|aws-cn|aws-us-gov|aws-eusc):iam:...' got the same pattern with an extra '|aws-iso-e' alternative.
+
+task#12: $.AthenaConnectionProperties missing (expected the spill_prefix/spill_kms_key_id/spill_bucket/disable_spill_encryption map); $.PythonConnectionProperties and $.SparkConnectionProperties missing; $.Capabilities.SupportedAuthenticationTypes[0..1], $.Capabilities.SupportedComputeEnvironments[0], $.Capabilities.SupportsCatalogFederation, $.Categories[0], $.Vendor, $.Description, $.DisplayName, $.DocumentationUrl all mismatched.
+
+task#13: $.AuthenticationConfiguration.OAuth2Properties.Scope.PropertyType expected 'USER_INPUT', got 'READ_ONLY'; $.Capabilities.SupportsCatalogFederation expected True, got False; $.Capabilities.SupportsResourceRetrieval expected True, got False; $.Categories[0] expected 'EXTERNAL_CATALOG', got 'DATABASE'; $.Capabilities.SupportedComputeEnvironments[0] extra 'SPARK'; $.Capabilities.SupportedDataOperations[1] extra 'WRITE'; $.ConnectionProperties.ROLE_ARN extra.
+
+task#14: $.AuthenticationConfiguration.OAuth2Properties.UserManagedClientApplicationClientId.Description expected 'Enter the clientId of your Databricks Iceberg REST catalog.', got '... Databricks Iceberg REST Catalog connected app.'; USER_MANAGED_CLIENT_APPLICATION_CLIENT_SECRET.Description expected 'Enter the ClientSecret of your Iceberg REST catalog.'; $.ConnectionProperties.SOURCE_CATALOG_LIST / CATALOG_CASING_FILTER / CREDENTIAL_VENDING_MODE / CUSTOM_CERT_S3_LOCATION / PROXY_* mismatched or missing.
+
+task#15: $.AuthenticationConfiguration.CustomAuthenticationProperties.API_KEY.Description expected "Your Datadog instance's API key.", got 'Your Datadog API key.'; $.AuthenticationConfiguration.SecretArn.Required expected False, got True; .DisplayName expected 'AWS Secret', got 'AWS Secret Manager ARN'; $.ConnectionOptions.ENTITY_NAME.Validations[0].Patterns[0] expected '^[a-zA-Z-]{4,18}$', got '^[A-Za-z0-9_][A-Za-z0-9_./-]*$'; $.ConnectionOptions.API_VERSION.AllowedValues[0].Description expected 'Datadog v1 API version for the Metrics-Timeseries entity.', got 'The v1 release of the Datadog API.'; $.ConnectionProperties.ROLE_ARN.Required expected True, got False.
+
+task#16: $.AthenaConnectionProperties missing; $.ComputeEnvironmentConfigurations.ATHENA missing; $.ConnectionProperties.DATABASE / ENFORCE_SSL / HOST / JDBC_PARAMS / PORT missing; $.AuthenticationConfiguration.BasicAuthenticationProperties missing; $.ConnectionOptions.ENTITY_NAME.Format / Required / Validations[0] mismatched.
+
+task#17 (affected also 01#task#18, 04#task#37): $.ConnectionOptions.ENTITY_NAME missing (expected Description 'Select your Db2 entity.'); $.Capabilities.SupportedComputeEnvironments[0] expected 'ATHENA', got 'SPARK'; $.Capabilities.SupportedDataOperations[1] extra 'WRITE'; $.ConnectionProperties.DATABASE.Order expected 4, got 3.
+
+task#19: $.ComputeEnvironmentConfigurations.SPARK.ConnectionOptions.partitionerOptions.partitionKey/partitionSizeMB missing; $.ComputeEnvironmentConfigurations.SPARK.ConnectionOptions.partitioner.AllowedValues[3..5] missing; $.ComputeEnvironmentConfigurations.ATHENA.SupportedAuthenticationTypes[1] extra 'IAM'; $.Capabilities.SupportsCatalogFederation expected False, got True; $.ConnectionOptions.ENTITY_NAME missing.
+
+## Steps to Reproduce
+1. Boot the emulator from this checkout and replay the wire corpus (trace set simparity-wire-aws-v1).
+2. Replay fixture glue-catalog-describe-connection-type-01 step task#5 — a glue DescribeConnectionType call for the BigQuery connector — and diff the 200 body against the recording; the divergence cluster is service=glue|DescribeConnectionType|status=200->200.
+3. Repeat for steps task#8, task#9, task#12, task#13, task#14, task#15, task#16, task#17 (also reproduces at 01#task#18 and glue-catalog-describe-connection-type-04#task#37) and task#19 of the same fixture: each is a different ConnectionType input and a separate divergence cluster.
+4. In every case the status matches (200) and the body differs in the per-connector property/capability metadata listed under Evidence.
