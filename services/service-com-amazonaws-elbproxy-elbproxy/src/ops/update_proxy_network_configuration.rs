@@ -289,10 +289,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         proxy.network_configuration = updated;
         // Rendered from the STORED record, so this call reports what the next read reports. The
-        // `dnsName` it publishes is the host this emulator is reached at
-        // (`crate::state::announced_proxy_host`): a network update moves WHERE the proxy's nodes
-        // sit and carries no addressability, so the address a client dials is unchanged.
-        let dns_name = crate::state::announced_proxy_host(ctx);
-        Ok(proxy.to_network_update_output(now, &dns_name))
+        // `dnsName` it publishes is composed from the proxy's own identity over the zone this
+        // emulator announces names in (`crate::state::announced_proxy_zone`): a network update
+        // moves WHERE the proxy's nodes sit and carries no name, Region or addressability, so the
+        // name a client resolves is unchanged.
+        let zone = crate::state::announced_proxy_zone(ctx);
+        Ok(proxy.to_network_update_output(now, &zone))
     }
 }

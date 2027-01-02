@@ -14,7 +14,7 @@
 //! The rules under test, each over a SET of inputs rather than one request:
 //!
 //! * `CreateProxy` persists a proxy built from the members the request names, mints an id of
-//!   the modelled form into the ARN, publishes the host this emulator is served at as the
+//!   the modelled form into the ARN, publishes a DNS name composed from that identity as the
 //!   proxy's `dnsName`, hashes the configuration bytes it stored, and reports that stored
 //!   record;
 //! * `GetProxy`, `GetProxyConfigurationContents` and `ListProxies` report the SAME stored
@@ -598,19 +598,26 @@ async fn a_created_proxy_is_reported_by_every_read_from_the_record_it_stored() {
             is_proxy_id(&id),
             "case {case:?}: expected a generated proxy id, got {id:?} from {arn:?}"
         );
-        // The `dnsName` is the host this emulator is REACHED at, which is the address a client
-        // that resolves the published value dials. This harness serves the router on no endpoint
-        // of its own (`smithy_server_runtime::UNSERVED_URL_BASE`), so that host is the name RFC
-        // 6761 reserves for the interface the core binds its listeners on; the rule over every
-        // base this emulator can be served at is asserted by
+        // The `dnsName` is a multi-label DNS name composed from the proxy's own identity: its
+        // name beside the id its ARN carries (with the internal scheme word ahead of them, since
+        // every case here is an internal proxy), the Region as a label of its own, the `elb`
+        // label and the zone this emulator announces names in. This harness serves the router on
+        // no endpoint of its own (`smithy_server_runtime::UNSERVED_URL_BASE`), so that zone is
+        // the one RFC 6761 reserves for the interface the core binds its listeners on; the rule
+        // over every base this emulator can be served at is asserted by
         // `proxy_updates_and_published_values`.
         let dns_name = created.dns_name.clone().unwrap_or_default();
-        let expected_dns_name =
-            ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string();
+        let expected_dns_name = format!(
+            "{}{}-{id}.{REGION}.{}.{}",
+            state::INTERNAL_SCHEME_PREFIX,
+            row.name,
+            state::ELB_DNS_LABEL,
+            ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+        );
         assert_eq!(
             dns_name, expected_dns_name,
-            "case {case:?}: expected the host this emulator is reached at \
-             ({expected_dns_name:?}), got {dns_name:?}"
+            "case {case:?}: expected the proxy's own DNS name ({expected_dns_name:?}), got \
+             {dns_name:?}"
         );
         assert!(
             ::service_common::data_plane_addressing::is_announceable_host(&dns_name)

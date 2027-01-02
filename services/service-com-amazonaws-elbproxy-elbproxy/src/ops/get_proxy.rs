@@ -188,8 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // The host a proxy publishes as its `dnsName`: the host this emulator is reached at
-        // (`crate::state::announced_proxy_host`), the same one the create published.
-        Ok(proxy.to_get_output(now, &crate::state::announced_proxy_host(ctx)))
+        // The name a proxy publishes as its `dnsName` is composed from the proxy's own identity
+        // over the zone this emulator may announce a name of its own in
+        // (`crate::state::announced_proxy_zone`), so a read publishes the name the create did.
+        Ok(proxy.to_get_output(now, &crate::state::announced_proxy_zone(ctx)))
     }
 }

@@ -1,78 +1,150 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The HOST a proxy ANNOUNCES as its `dnsName`, for every reply of this service that carries
-//! that member.
+//! The DNS NAME a proxy publishes as its `dnsName`, for every reply of this service that
+//! carries that member.
 //!
 //! `CreateProxyResponse$dnsName` is "The DNS name of the proxy", and `GetProxy`, `ListProxies`
-//! and `UpdateProxyNetworkConfiguration` report the same value. It is not a label a client reads
-//! back and puts away: a client hands it to ITS OWN resolver and then DIALS whatever that
-//! resolver answers. So the only thing the member may carry is a host THIS emulator answers on —
-//! the host of the one endpoint it serves its whole surface at, read through the tree's one
-//! reading of that question ([`addressing::announced_dns_host`]).
+//! and `UpdateProxyNetworkConfiguration` report the same value. The model states no further
+//! structure, so what the member carries is read off the answers Elastic Load Balancing gives:
+//! a MULTI-LABEL host naming the proxy, not an address.
 //!
-//! RULE: a member that publishes a host for a client to resolve and dial carries a host this
-//! emulator is reached at, never a name composed under a label or a zone nothing here answers
-//! for.
+//! RULE: a member that publishes the DNS name of a resource carries a multi-label host composed
+//! from that resource's own identity — its `name`, the id its ARN carries, its Region and, for a
+//! resource reachable by internal clients only, the prefix word that states that scheme — and
+//! never the transport address the request arrived on.
 //!
-//! A name MINTED for the proxy — an addressability prefix, its own `name`, the id its ARN carries
-//! and its Region, over some zone — identifies the proxy and resolves NOWHERE: a resolver answers
-//! the single label RFC 6761 reserves for the loopback interface rather than labels prepended to
-//! it, and nothing in this process answers for a sub-name of the host it is reached at either, so
-//! a client that resolved such a value reaches nothing at all. Under a zone AWS publishes its own
-//! endpoints in it is worse: such a name resolves at genuine infrastructure, which sends a client
-//! out of the emulated environment carrying the credentials it holds.
+//! THE FORM, label by label:
 //!
-//! ONE host therefore answers for every proxy of this emulator, where AWS publishes a name per
-//! proxy. A proxy's own identity travels in the `arn`, the `name` and the `networkConfiguration`
-//! beside this member, each of them per-proxy; what this member carries is an ADDRESS, and this
-//! process has exactly one. The value carries no port, exactly as the name AWS publishes carries
-//! none, so a client completes it with the port of the protocol it speaks.
+//! * the FIRST label is `<name>-<id>`, the proxy's own `name` beside the id its ARN carries
+//!   ([`super::Proxy::id`], the field after the final `:` of
+//!   `arn:<partition>:elasticloadbalancing:<region>:<account>:proxy/<name>:<id>`), with
+//!   [`INTERNAL_SCHEME_PREFIX`] ahead of it for a proxy addressable by INTERNAL clients only
+//!   ([`super::is_internal`]) and no prefix at all for one internet-facing clients reach too —
+//!   which is how a client reads the proxy's addressability scheme off the name;
+//! * then the proxy's REGION as a label of its own, the Region its ARN was minted in
+//!   ([`super::Proxy::region`]);
+//! * then [`ELB_DNS_LABEL`], the label Elastic Load Balancing's own form carries ahead of its
+//!   zone;
+//! * then the ZONE this emulator may announce a name of its own in ([`announced_proxy_zone`]),
+//!   which stands where Elastic Load Balancing's `amazonaws.com` stands in the form its guides
+//!   publish.
 //!
-//! The host is read PER REPLY rather than frozen onto the stored proxy, so nothing persists an
-//! address this emulator may no longer be reached at: the create, every read, the listing and the
-//! network update all publish the address this process is served at as they answer, and a proxy
-//! holds no address of its own. Nothing of a REQUEST moves the answer — it is read off the
-//! endpoint this emulator is SERVED at and not off the host a request stated, so a caller-written
-//! `Host` header cannot decide the address this service publishes.
+//! Only the prefix word, the `elb` label and the dots are fixed text; the name, the id and the
+//! Region are the stored proxy's own, so no value of one recorded answer is written here.
 //!
-//! An emulator served on NO endpoint of its own has no address to publish, and the reading above
-//! then answers the zone RFC 6761 reserves for the loopback interface the core binds its
-//! listeners on ([`addressing::LOOPBACK_ZONE`]). That is the honest answer for an in-process
-//! caller with no socket behind it: it names no host of AWS's and leads no client out of this
-//! process.
+//! WHY THE ZONE IS NOT AWS'S. A name a service hands a client is a name the client RESOLVES: a
+//! name under a zone AWS publishes its own endpoints in resolves nowhere near this process or,
+//! worse, at genuine infrastructure, which would send a client out of the emulated environment
+//! carrying the credentials it holds. So the last labels are the zone THIS emulator is served
+//! under, and for an emulator reached at an address rather than a name that is the zone RFC 6761
+//! reserves for the loopback interface the core binds its listeners on
+//! (`data_plane_addressing::LOOPBACK_ZONE`) — a zone whose every name, not just its single
+//! label, a resolver answers with that interface (RFC 6761 section 6.3), so the composed name
+//! names the interface this process answers on.
+//!
+//! The name is DERIVED on every read rather than frozen onto the stored proxy: its first three
+//! labels come from the proxy's own record, which a network update does not move
+//! (`UpdateProxyNetworkConfigurationRequest` carries a `vpcConfiguration` and no addressability,
+//! `smithy_query(query="operation",operation="UpdateProxyNetworkConfiguration")`), and the zone
+//! is the PROCESS's, so nothing persists a zone this emulator may no longer be served under.
+//! `CreateProxy`, every read, the listing and the network update all compose it the same way, so
+//! they cannot disagree — and nothing of a REQUEST moves the zone, which is read off the endpoint
+//! this emulator is SERVED at and not off the host a request stated, so a caller-written `Host`
+//! header cannot decide the name this service publishes.
 
 use ::service_common::data_plane_addressing as addressing;
 use ::smithy_server_runtime::OperationContext;
 
-/// The host every proxy of the emulator serving `ctx` publishes as its `dnsName` (see the module
-/// docs).
+use super::Proxy;
+
+/// The fixed text the first label of an INTERNAL proxy's published name begins with: the word
+/// that states the proxy is "addressable for internal clients only"
+/// (`ProxyIpv4Addressability`'s `internal`), the same prefix Elastic Load Balancing's own
+/// internal names carry.
+pub const INTERNAL_SCHEME_PREFIX: &str = "internal-";
+
+/// The label every Elastic Load Balancing name carries ahead of its zone — the one part of a
+/// published proxy name that is neither the proxy's nor the emulator's.
+pub const ELB_DNS_LABEL: &str = "elb";
+
+/// The DNS ZONE this emulator may announce a name of its own in, for the emulator serving `ctx`
+/// — the zone the name a proxy publishes is written over (see the module docs).
 #[must_use]
-pub fn announced_proxy_host(ctx: &OperationContext<'_>) -> String {
-    announced_proxy_host_of_base(ctx.endpoint().as_str())
+pub fn announced_proxy_zone(ctx: &OperationContext<'_>) -> String {
+    announced_proxy_zone_of_base(ctx.endpoint().as_str())
 }
 
-/// [`announced_proxy_host`] for an emulator whose own endpoint is `served_base` — the base URL
+/// [`announced_proxy_zone`] for an emulator whose own endpoint is `served_base` — the base URL
 /// [`OperationContext::endpoint`] reports ("the base URL a later request addresses… Callers send
 /// normally signed requests to it").
 ///
-/// The workspace's one reading of the host such an emulator may announce as a name of its own
-/// ([`addressing::announced_dns_host`]): the host of that base for an emulator a client can
-/// resolve and dial a name at, and the zone reserved for the loopback interface the core binds
-/// its listeners on for one reached at an address no client can dial a name at — every interface
-/// at once, a bracketed literal, a host AWS publishes its own endpoints at, or no endpoint at
-/// all.
+/// The workspace's one reading of that question
+/// ([`addressing::announced_zone_of_authority`]): the served host's own name for an emulator an
+/// operator serves under a name, and the zone reserved for the loopback interface the core binds
+/// its listeners on for one reached at an address, at a host AWS publishes its own endpoints at,
+/// or on no endpoint at all.
 #[must_use]
-pub fn announced_proxy_host_of_base(served_base: &str) -> String {
-    addressing::announced_dns_host(served_base)
+pub fn announced_proxy_zone_of_base(served_base: &str) -> String {
+    match addressing::served_endpoint_authority(served_base) {
+        Some(authority) => addressing::announced_zone_of_authority(&authority),
+        None => addressing::LOOPBACK_ZONE.to_string(),
+    }
+}
+
+/// The DNS name of the proxy `name`, created in `region` and carrying `proxy_id` in its ARN,
+/// addressable by internal clients only where `internal`, published over `zone` — the form the
+/// module docs state.
+///
+/// Each part is written as ONE DNS label ([`addressing::dns_label_as_written`], which keeps the
+/// letters in the case they were submitted in because a DNS name is compared without regard to
+/// case), so a value carrying a host or path delimiter cannot make the published name address an
+/// authority the caller chose.
+#[must_use]
+pub fn proxy_dns_name(
+    name: &str,
+    proxy_id: &str,
+    region: &str,
+    internal: bool,
+    zone: &str,
+) -> String {
+    let prefix = match internal {
+        true => INTERNAL_SCHEME_PREFIX,
+        false => "",
+    };
+    let name = addressing::dns_label_as_written(name);
+    let proxy_id = addressing::dns_label_as_written(proxy_id);
+    let region = addressing::dns_label(region);
+    format!("{prefix}{name}-{proxy_id}.{region}.{ELB_DNS_LABEL}.{zone}")
+}
+
+impl Proxy {
+    /// This proxy's `dnsName`, published over `zone` ([`announced_proxy_zone`]): composed from
+    /// the record this proxy IS — its `name`, the id and Region its own ARN carries, and the
+    /// addressability its network configuration holds ([`proxy_dns_name`]).
+    #[must_use]
+    pub fn dns_name(&self, zone: &str) -> String {
+        proxy_dns_name(
+            &self.name,
+            self.id(),
+            self.region(),
+            super::is_internal(
+                &self
+                    .network_configuration
+                    .ip_configuration
+                    .ip_addressing_configuration,
+            ),
+            zone,
+        )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: the host a proxy publishes is the host this emulator is REACHED at — a host a client
-    /// resolves and dials, naming no endpoint of AWS's own — and the zone reserved for the
-    /// loopback interface wherever the address this process is served at names no such host.
+    /// RULE: the zone a proxy's name is published over is the zone this emulator is served
+    /// under, and the zone reserved for the loopback interface wherever the address it is served
+    /// at names no zone of this emulator's own.
     ///
     /// The rows span the forms the served base takes: a loopback literal with a port (the form a
     /// bind address is written in), the loopback name with another port, a dotted name an
@@ -81,23 +153,23 @@ mod tests {
     /// single interface), a bracketed IPv6 literal (no hostname at all), a base in a zone AWS
     /// publishes its own endpoints in, and the base of an emulator served on no port at all.
     #[test]
-    fn a_proxy_publishes_the_host_this_emulator_is_reached_at() {
+    fn the_published_zone_is_the_zone_this_emulator_is_served_under() {
         let loopback = addressing::LOOPBACK_ZONE;
-        // (case, the base this emulator is served at, the host every proxy publishes)
+        // (case, the base this emulator is served at, the zone a proxy's name sits in)
         let rows: &[(&str, &str, &str)] = &[
-            ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
-            ("the loopback name", "https://localhost:39355", "localhost"),
+            ("a loopback literal", "https://127.0.0.1:9297", loopback),
+            ("the loopback name", "https://localhost:39355", loopback),
             (
                 "a dotted name an operator serves it under",
                 "https://emulator.test:39355",
                 "emulator.test",
             ),
-            ("a single-label name", "https://emulator-host", "emulator-host"),
             (
-                "a routable address",
-                "https://198.51.100.7:8443",
-                "198.51.100.7",
+                "a single-label name",
+                "https://emulator-host",
+                "emulator-host",
             ),
+            ("a routable address", "https://198.51.100.7:8443", loopback),
             ("the IPv4 wildcard bind", "https://0.0.0.0:9297", loopback),
             ("a bracketed IPv6 literal", "https://[::1]:8443", loopback),
             (
@@ -112,16 +184,95 @@ mod tests {
             ),
         ];
         for (case, base, want) in rows {
-            let published = announced_proxy_host_of_base(base);
+            let zone = announced_proxy_zone_of_base(base);
+            assert_eq!(
+                zone, *want,
+                "case {case:?}: expected the zone {want:?}, got {zone:?}"
+            );
+            assert!(
+                !addressing::addresses_an_aws_endpoint(&zone),
+                "case {case:?}: {zone:?} must name no zone AWS publishes its endpoints in"
+            );
+        }
+    }
+
+    /// RULE: a published proxy name's first label is the proxy's own name beside the id its ARN
+    /// carries, prefixed with the internal scheme word exactly when the proxy is addressable by
+    /// internal clients only, followed by the Region as a label of its own, the `elb` label and
+    /// the zone.
+    ///
+    /// The rows span what the form generalises over: the scheme (internal or not), the Region,
+    /// the proxy's name and id, and the zone the emulator publishes in.
+    #[test]
+    fn a_published_name_is_composed_from_the_proxys_own_identity() {
+        // (case, name, id, region, internal, zone, the published name)
+        let rows: &[(&str, &str, &str, &str, bool, &str, &str)] = &[
+            (
+                "an internal proxy",
+                "my-proxy",
+                "0123456789abcdef",
+                "us-west-2",
+                true,
+                "localhost",
+                "internal-my-proxy-0123456789abcdef.us-west-2.elb.localhost",
+            ),
+            (
+                "an internet-facing proxy",
+                "my-proxy",
+                "0123456789abcdef",
+                "us-west-2",
+                false,
+                "localhost",
+                "my-proxy-0123456789abcdef.us-west-2.elb.localhost",
+            ),
+            (
+                "another Region and id",
+                "edge",
+                "fedcba9876543210",
+                "eu-central-1",
+                true,
+                "localhost",
+                "internal-edge-fedcba9876543210.eu-central-1.elb.localhost",
+            ),
+            (
+                "a zone an operator serves this emulator under",
+                "edge",
+                "fedcba9876543210",
+                "eu-central-1",
+                false,
+                "emulator.test",
+                "edge-fedcba9876543210.eu-central-1.elb.emulator.test",
+            ),
+            (
+                "a name carrying the case it was submitted in",
+                "MyProxy",
+                "0123456789abcdef",
+                "ap-southeast-2",
+                true,
+                "localhost",
+                "internal-MyProxy-0123456789abcdef.ap-southeast-2.elb.localhost",
+            ),
+        ];
+        for (case, name, id, region, internal, zone, want) in rows {
+            let published = proxy_dns_name(name, id, region, *internal, zone);
             assert_eq!(
                 published, *want,
                 "case {case:?}: expected {want:?}, got {published:?}"
             );
-            // A bare host a client resolves and dials: no port, no brackets, and no zone AWS
-            // publishes its own endpoints in.
+            let labels: Vec<&str> = published.split('.').collect();
             assert!(
-                addressing::is_announceable_host(&published),
-                "case {case:?}: {published:?} must be a host a client can resolve and dial"
+                labels.len() > 1,
+                "case {case:?}: a DNS name carries more than one label, got {published:?}"
+            );
+            assert!(
+                labels.contains(region),
+                "case {case:?}: the Region must be a label of its own, got {published:?}"
+            );
+            assert_eq!(
+                labels[0].starts_with(INTERNAL_SCHEME_PREFIX),
+                *internal,
+                "case {case:?}: only an internal proxy carries the scheme prefix, got \
+                 {published:?}"
             );
             assert!(
                 !addressing::addresses_an_aws_endpoint(&published),
@@ -130,6 +281,29 @@ mod tests {
             assert!(
                 addressing::addressed_port(Some(published.as_str())).is_none(),
                 "case {case:?}: {published:?} must carry no port"
+            );
+        }
+    }
+
+    /// RULE: a value carrying a host or path delimiter cannot move the authority the published
+    /// name addresses — every part is folded into ONE label.
+    #[test]
+    fn no_part_of_a_published_name_can_move_the_authority() {
+        // (case, the name as submitted, the label it is written as)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a port delimiter", "proxy:9999", "proxy-9999"),
+            ("a path delimiter", "proxy/../other", "proxy----other"),
+            ("a label delimiter", "proxy.example", "proxy-example"),
+        ];
+        for (case, name, label) in rows {
+            let published = proxy_dns_name(name, "0123456789abcdef", "us-west-2", true, "localhost");
+            let want = format!(
+                "{INTERNAL_SCHEME_PREFIX}{label}-0123456789abcdef.us-west-2.{ELB_DNS_LABEL}.\
+                 localhost"
+            );
+            assert_eq!(
+                published, want,
+                "case {case:?}: expected {want:?}, got {published:?}"
             );
         }
     }

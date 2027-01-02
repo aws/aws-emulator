@@ -10,9 +10,10 @@
 //!
 //! The rules under test, each over a SET of inputs rather than one request:
 //!
-//! * a proxy's published `dnsName` is the HOST this emulator is reached at — the address a
-//!   client that resolves the published value dials — whatever form the endpoint it is served
-//!   at takes, and whatever the proxy's addressability scheme, name or Region;
+//! * a proxy's published `dnsName` is a multi-label DNS name composed from the proxy's own
+//!   identity — its name, the id its ARN carries, its Region and its addressability scheme —
+//!   over the zone this emulator announces names in, whatever form the endpoint it is served
+//!   at takes;
 //! * a create whose IP addressing turns every address family off is refused and creates
 //!   nothing;
 //! * every timestamp this service reports is the whole epoch second its instant falls in -
@@ -392,15 +393,14 @@ fn metadata_instants(metadata: &Option<ConfigurationMetadata>) -> Vec<(&'static 
 }
 
 
-/// The bases this emulator can be served at, and the HOST every proxy publishes as its `dnsName`
-/// when it is served there ([`Emulator::served_at`]).
+/// The bases this emulator can be served at, and the ZONE every proxy's published `dnsName` sits
+/// in when it is served there ([`Emulator::served_at`]).
 ///
 /// Hand-written from `service_common::data_plane_addressing`'s published rule
-/// (`announced_dns_host`): the host of the served authority without its scheme, path or port,
-/// with the zone RFC 6761 reserves for the loopback interface (`LOOPBACK_ZONE`) standing in
-/// wherever that authority names no host a client can resolve and dial a name at — every
-/// interface at once, a bracketed literal, a host AWS publishes its own endpoints at, or no
-/// served endpoint at all.
+/// (`announced_zone_of_authority`): the served host's own name, with the zone RFC 6761 reserves
+/// for the loopback interface (`LOOPBACK_ZONE`) standing in wherever that authority names no zone
+/// of this emulator's own — an address literal, every interface at once, a host AWS publishes its
+/// own endpoints at, or no served endpoint at all.
 ///
 /// The rows span the forms that base takes: a loopback literal with a port (the form a bind
 /// address is written in), the loopback NAME with another port, a dotted name an operator serves
@@ -408,8 +408,16 @@ fn metadata_instants(metadata: &Option<ConfigurationMetadata>) -> Vec<(&'static 
 /// bracketed IPv6 literal, the base of an emulator served on no port at all, and a base in a
 /// zone AWS serves.
 const SERVED_BASES: &[(&str, &str, &str)] = &[
-    ("a loopback literal", "https://127.0.0.1:9297", "127.0.0.1"),
-    ("the loopback name", "https://localhost:39355", "localhost"),
+    (
+        "a loopback literal",
+        "https://127.0.0.1:9297",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
+    (
+        "the loopback name",
+        "https://localhost:39355",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
+    ),
     (
         "a dotted name an operator serves it under",
         "https://emulator.test:39355",
@@ -423,7 +431,7 @@ const SERVED_BASES: &[(&str, &str, &str)] = &[
     (
         "a routable address",
         "https://198.51.100.7:8443",
-        "198.51.100.7",
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
     ),
     (
         "the IPv4 wildcard bind",
@@ -447,23 +455,24 @@ const SERVED_BASES: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// RULE: a proxy's `dnsName` is the HOST THIS EMULATOR IS REACHED AT — the host of the one
-/// endpoint it serves its whole surface at, a bare host carrying no port and naming no endpoint
-/// of AWS's own — because a client hands that value to its own resolver and then dials what comes
-/// back. `CreateProxy`, `GetProxy`, `ListProxies` and `UpdateProxyNetworkConfiguration` all
-/// publish that same host, whatever the proxy's addressability scheme, name or Region, and a
-/// caller-written `Host` header does not move it.
+/// RULE: a proxy's `dnsName` is a MULTI-LABEL DNS NAME composed from the proxy's own identity —
+/// its `name` beside the id its ARN carries as the first label, prefixed with the internal scheme
+/// word exactly when the proxy is addressable by internal clients only, then its Region as a
+/// label of its own, the `elb` label and the zone this emulator announces names in — and never
+/// the transport address the request arrived on. `CreateProxy`, `GetProxy`, `ListProxies` and
+/// `UpdateProxyNetworkConfiguration` all publish that same name, and a caller-written `Host`
+/// header does not move it.
 ///
-/// The rows span what the published host generalises over: the base this emulator is served at,
-/// which decides the host ([`SERVED_BASES`]) and, under each base, the pairings of
+/// The rows span what the composed name generalises over: the base this emulator is served at,
+/// which decides the zone ([`SERVED_BASES`]) and, under each base, the pairings of
 /// `ProxyIpv4Addressability` and `ProxyIpv6Addressability` (`off`, `internet-facing`, `internal`,
 /// from `smithy_query(query="shape",shape="ProxyIpv4Addressability")`) that leave a proxy
-/// addressable at all — the pairing that leaves none is refused, which
+/// addressable at all — which decide the scheme prefix — beside a different proxy name per row.
+/// The pairing that leaves no family on is refused, which
 /// [`a_proxy_addressable_on_no_family_is_refused`] covers. The addressability a proxy was created
-/// with is reported by `networkConfiguration.ipConfiguration`, which each row asserts: it decides
-/// which clients reach the proxy, and it is carried THERE rather than in the address.
+/// with is reported by `networkConfiguration.ipConfiguration` too, which each row asserts.
 #[tokio::test]
-async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
+async fn every_proxy_publishes_a_dns_name_composed_from_its_own_identity() {
     // case, ipv4Addressability, ipv6Addressability, name, whether the proxy is internal.
     let rows: &[(&str, &str, &str, &str, bool)] = &[
         ("ipv4-internal", "internal", "off", "px-a", true),
@@ -492,11 +501,11 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
         ),
     ];
 
-    for (base_case, base, host) in SERVED_BASES {
+    for (base_case, base, zone) in SERVED_BASES {
         let emulator = Emulator::served_at(base);
         let subnets = emulator.account_subnets();
         let placed: Vec<String> = subnets.iter().take(1).cloned().collect();
-        for (row_case, ipv4, ipv6, name, _internal) in rows {
+        for (row_case, ipv4, ipv6, name, internal) in rows {
             let case = format!("{base_case} ({base}) / {row_case}");
             let created = emulator
                 .create(&create_input(
@@ -510,15 +519,41 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
                 .await
                 .output::<CreateProxyOutput>(&case);
             let arn = created.arn.clone().unwrap_or_default();
+            // The id the proxy's own ARN carries: the field after its final `:`.
+            let id = arn.rsplit(':').next().unwrap_or_default().to_string();
             let published = created.dns_name.clone().unwrap_or_default();
 
+            let prefix = match internal {
+                true => state::INTERNAL_SCHEME_PREFIX,
+                false => "",
+            };
+            let expected = format!(
+                "{prefix}{name}-{id}.{REGION}.{}.{zone}",
+                state::ELB_DNS_LABEL
+            );
             assert_eq!(
-                published, *host,
-                "case {case:?}: expected the host this emulator is reached at ({host:?}), got \
+                published, expected,
+                "case {case:?}: expected the proxy's own DNS name ({expected:?}), got \
                  {published:?}"
             );
-            // A value a client resolves and then dials: a bare host with no port, naming no
-            // endpoint of AWS's own and naming one interface rather than every interface at once.
+            // The structure a client reads off the value: more than one label, the scheme off the
+            // first label, the identity in it, and the Region as a label of its own.
+            let labels: Vec<&str> = published.split('.').collect();
+            assert!(
+                labels.len() > 1,
+                "case {case:?}: expected a multi-label DNS name, got {published:?}"
+            );
+            assert_eq!(
+                labels.first().copied().unwrap_or_default(),
+                format!("{prefix}{name}-{id}"),
+                "case {case:?}: the first label names the proxy, got {published:?}"
+            );
+            assert!(
+                labels.contains(&REGION),
+                "case {case:?}: the Region must be a label of its own, got {published:?}"
+            );
+            // A value a client resolves: a bare host with no port, naming no endpoint of AWS's
+            // own and naming one interface rather than every interface at once.
             assert!(
                 ::service_common::data_plane_addressing::is_announceable_host(&published),
                 "case {case:?}: expected a host a client can resolve and dial, got {published:?}"
@@ -533,17 +568,16 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
                 "case {case:?}: expected a host carrying no port, got {published:?}"
             );
             // The request every call above states is addressed to one of AWS's own endpoint
-            // hosts, and the published value is none of it: the address this service publishes is
-            // the one this PROCESS answers on.
+            // hosts, and the published value is none of it: the zone this service publishes in is
+            // the one this PROCESS is served under.
             assert!(
                 !published.contains("amazonaws.com"),
-                "case {case:?}: a caller-written Host must not decide the published address, got \
+                "case {case:?}: a caller-written Host must not decide the published name, got \
                  {published:?}"
             );
 
             // The addressability the proxy was created with is reported where the model carries
-            // it: it decides which clients reach the proxy, and it travels there rather than in
-            // the address.
+            // it too, beside the name that states its scheme.
             let addressing = created
                 .network_configuration
                 .clone()
@@ -560,12 +594,12 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
                  {addressing:?}"
             );
 
-            // Every read publishes the same host.
+            // Every read publishes the same name.
             let read = emulator.get(&arn).await.output::<GetProxyOutput>(&case);
             assert_eq!(
                 read.dns_name.clone().unwrap_or_default(),
                 published,
-                "case {case:?}: GetProxy must publish the host the create published, got {:?}",
+                "case {case:?}: GetProxy must publish the name the create published, got {:?}",
                 read.dns_name
             );
             let listed = emulator.list().await.output::<ListProxiesOutput>(&case);
@@ -577,11 +611,11 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
             assert_eq!(
                 summary.dns_name.clone().unwrap_or_default(),
                 published,
-                "case {case:?}: ListProxies must publish the host the create published, got {:?}",
+                "case {case:?}: ListProxies must publish the name the create published, got {:?}",
                 summary.dns_name
             );
             // Moving the proxy's placement changes WHERE its nodes sit; an update carries no
-            // addressability, so the address a client dials is unchanged.
+            // name, Region or addressability, so the name a client resolves is unchanged.
             let moved = emulator
                 .update_network(&UpdateProxyNetworkConfigurationInput {
                     proxy_identifier: arn.clone(),
@@ -603,7 +637,7 @@ async fn every_proxy_publishes_the_host_this_emulator_is_reached_at() {
             assert_eq!(
                 moved.dns_name.clone().unwrap_or_default(),
                 published,
-                "case {case:?}: UpdateProxyNetworkConfiguration must publish the host the create \
+                "case {case:?}: UpdateProxyNetworkConfiguration must publish the name the create \
                  published, got {:?}",
                 moved.dns_name
             );

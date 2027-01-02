@@ -176,17 +176,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
         };
         let now = ::std::time::SystemTime::now();
-        // The host every listed proxy publishes as its `dnsName`: the host this emulator is
-        // reached at (`crate::state::announced_proxy_host`), read once for the whole page, so
-        // every summary publishes what a read of that proxy publishes.
-        let dns_name = crate::state::announced_proxy_host(ctx);
+        // The zone every listed proxy's `dnsName` is published over
+        // (`crate::state::announced_proxy_zone`), read once for the whole page, so every summary
+        // publishes the name a read of that proxy publishes.
+        let zone = crate::state::announced_proxy_zone(ctx);
         let store = state.lock();
 
         let page = crate::state::page(
             &store.proxies,
             start.as_deref(),
             input.max_results,
-            |proxy| proxy.to_summary(now, &dns_name),
+            |proxy| proxy.to_summary(now, &zone),
         );
         Ok(ListProxiesOutput {
             items: page.items,
