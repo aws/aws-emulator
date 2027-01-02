@@ -44,7 +44,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    ec2_form, emulator_with_ec2, ok, refusal, xml_element, xml_elements, ACCOUNT, SIGNED_REGION,
+    create_infrastructure_role, ec2_form, emulator_with_ec2, ok, refusal, xml_element,
+    xml_elements, ACCOUNT, SIGNED_REGION,
 };
 
 /// The cluster every launch below runs in.
@@ -111,21 +112,25 @@ const TOO_MANY_CONFIGURATIONS: &str = "volumeConfigurations can have at most 1 i
 /// The modelled error every refusal below carries.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The sentence a launch earns for a configuration that names no `configuredAtLaunch` volume of the
+/// The sentence a LAUNCH earns for a configuration that names no `configuredAtLaunch` volume of the
 /// revision it runs — `RunTaskRequest$volumeConfigurations`: "The `name` of the volume must match the
-/// `name` from the task definition". Amazon ECS words it about the name the request sent and the task
-/// definition it was matched against, so that name is the one variable part.
-fn unmatched_configuration(volume_name: &str) -> String {
-    format!(
-        "The volume name '{volume_name}' in your request does not have a matching volume in your \
-         Task Definition that is configurable at launch."
-    )
-}
+/// `name` from the task definition". Amazon ECS words it to a launch about the PAIR it was given, so
+/// the WHOLE sentence is fixed text: it names neither the volume the request asked for nor the
+/// revision it was matched against. (The SERVICE calls word the same condition about the name they
+/// were given; that sentence is asserted in `crate::service_volume_infrastructure_role` and
+/// `crate::request_bound_refusals`.)
+const UNMATCHED_CONFIGURATION: &str =
+    "Volume configuration provided but no matching configuredAtLaunch volume found in task \
+     definition.";
 
 /// The infrastructure role each configuration associates with its volume
-/// (`TaskManagedEBSVolumeConfiguration$roleArn`, which is required), in this account.
+/// (`TaskManagedEBSVolumeConfiguration$roleArn`, which is required), created in this account's own
+/// IAM records by [`seed_ecs`]: Amazon ECS resolves that reference against them while it answers
+/// the launch.
+const INFRASTRUCTURE_ROLE: &str = "ecsInfrastructureRole";
+
 fn role_arn() -> String {
-    format!("arn:aws:iam::{ACCOUNT}:role/ecsInfrastructureRole")
+    format!("arn:aws:iam::{ACCOUNT}:role/{INFRASTRUCTURE_ROLE}")
 }
 
 /// The zone the one subnet below is in, which is where every volume of a task placed into it has to
@@ -160,9 +165,11 @@ async fn ec2_subnet(router: &MultiServiceRouter, case: &str) -> String {
     .unwrap_or_else(|| panic!("case {case:?}: expected the subnet Amazon EC2 minted"))
 }
 
-/// Create the cluster and register the three revisions the rows launch: one declaring a volume
-/// `configuredAtLaunch`, one declaring a host volume instead, and one declaring both.
+/// Create the cluster, the infrastructure role every configuration names, and register the three
+/// revisions the rows launch: one declaring a volume `configuredAtLaunch`, one declaring a host
+/// volume instead, and one declaring both.
 async fn seed_ecs(router: &MultiServiceRouter) {
+    create_infrastructure_role(router, INFRASTRUCTURE_ROLE, "setup").await;
     ok(
         router,
         "CreateCluster",
@@ -407,7 +414,7 @@ async fn a_launch_that_does_not_configure_its_at_launch_volume_is_refused() {
             "a configuration for a revision whose volume is not configured at launch",
             HOST_FAMILY,
             Some(managed_volume(HOST_VOLUME, Some(4), None, &[])),
-            unmatched_configuration(HOST_VOLUME),
+            UNMATCHED_CONFIGURATION.to_string(),
         ),
         (
             "a configuration naming the host volume of the mixed revision",

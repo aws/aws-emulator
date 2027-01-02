@@ -406,23 +406,53 @@ pub fn ephemeral_storage_size_message(bound: &str, limit: i32) -> String {
     format!("EphemeralStorage size should be at {bound} {limit}")
 }
 
+/// `InvalidParameterException$message` for an `overrides.ephemeralStorage.sizeInGiB` outside that
+/// same range.
+///
+/// A placement's OVERRIDE of the structure is refused in Amazon ECS's words for an override — it
+/// names the structure, that the value came in `overrides`, the setting inside it and the one
+/// bound the value crossed — while a REGISTRATION that states the structure itself is refused in
+/// the registration's own words ([`ephemeral_storage_size_message`]). RECORDED wording of each;
+/// neither echoes the value the request carried nor the other bound.
+pub fn ephemeral_storage_override_size_message(bound: &str, limit: i32) -> String {
+    format!("EphemeralStorage Overrides 'size' setting must be at {bound} {limit}")
+}
+
+/// Which bound of [`EPHEMERAL_STORAGE_SIZE_RANGE_GIB`] a requested ephemeral storage crosses — the
+/// word the sentences above name that bound by and the limit they state — or `None` for a size in
+/// range (and for a request carrying no such structure at all).
+///
+/// The ONE reading of that range in this crate, so the registration and the placement cannot
+/// disagree about which sizes are in it; only the WORDS each states it in differ.
+fn ephemeral_storage_bound_crossed(
+    storage: Option<&EphemeralStorage>,
+) -> Option<(&'static str, i32)> {
+    let storage = storage?;
+    let (min, max) = EPHEMERAL_STORAGE_SIZE_RANGE_GIB;
+    if storage.size_in_gi_b < min {
+        return Some(("least", min));
+    }
+    (storage.size_in_gi_b > max).then_some(("most", max))
+}
+
 /// The refusal an `ephemeralStorage` a request carries earns when the size it asks for is
 /// outside [`EPHEMERAL_STORAGE_SIZE_RANGE_GIB`], or `None` when it asks for a size in
 /// range (or asks for none at all).
 ///
-/// Spelled once for every operation that carries the structure — the registration that
-/// stores one, and the placement that overrides one — so a size one of them refuses
-/// cannot be written by another.
+/// Spelled once for every operation that carries the structure itself — the registration that
+/// stores one — so a size one of them refuses cannot be written by another; a placement's
+/// OVERRIDE of it earns the override's own sentence
+/// ([`ephemeral_storage_override_violation`]).
 pub fn ephemeral_storage_violation(storage: Option<&EphemeralStorage>) -> Option<String> {
-    let storage = storage?;
-    let (min, max) = EPHEMERAL_STORAGE_SIZE_RANGE_GIB;
-    if storage.size_in_gi_b < min {
-        return Some(ephemeral_storage_size_message("least", min));
-    }
-    if storage.size_in_gi_b > max {
-        return Some(ephemeral_storage_size_message("most", max));
-    }
-    None
+    ephemeral_storage_bound_crossed(storage)
+        .map(|(bound, limit)| ephemeral_storage_size_message(bound, limit))
+}
+
+/// The refusal a placement's `overrides.ephemeralStorage` earns for a size outside that same
+/// range, or `None` when the override asks for a size in range (or names no storage at all).
+pub fn ephemeral_storage_override_violation(storage: Option<&EphemeralStorage>) -> Option<String> {
+    ephemeral_storage_bound_crossed(storage)
+        .map(|(bound, limit)| ephemeral_storage_override_size_message(bound, limit))
 }
 
 /// `ClientException$message` for a revision whose CONTAINERS reserve more CPU between them

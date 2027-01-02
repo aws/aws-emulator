@@ -396,10 +396,29 @@ async fn a_placements_overrides_are_bounded_before_the_network_it_names_is_resol
 }
 
 /// One identifier row: the value a `task` member carries and the sentence its FORM earns.
+///
+/// `sentence` is the one both operations state; `length_sentence` is the rows where they differ,
+/// because the sentence about the id's LENGTH names the identifier as the refusing operation
+/// names it — `StopTask` the id itself, `ExecuteCommand` the member the request carried it in
+/// (RECORDED wording of each).
 struct FormRow {
     case: &'static str,
     task: String,
     sentence: &'static str,
+    execute_command_sentence: &'static str,
+}
+
+impl FormRow {
+    /// A row both operations state the SAME sentence for, which is every form but the one about
+    /// the id's length.
+    fn shared(case: &'static str, task: String, sentence: &'static str) -> Self {
+        Self {
+            case,
+            task,
+            sentence,
+            execute_command_sentence: sentence,
+        }
+    }
 }
 
 #[tokio::test]
@@ -414,64 +433,57 @@ async fn a_task_identifier_is_judged_by_its_form_before_it_is_resolved() {
     let id = "5a4b3c2d1e0f49a8b7c6d5e4f3a2b1c0";
 
     let rows: [FormRow; 10] = [
-        FormRow {
-            case: "an empty identifier",
-            task: String::new(),
-            sentence: blank,
-        },
-        FormRow {
-            case: "a single space",
-            task: " ".to_string(),
-            sentence: blank,
-        },
-        FormRow {
-            case: "a tab and a newline",
-            task: "\t\n".to_string(),
-            sentence: blank,
-        },
-        FormRow {
-            // The ARN form of the member is an ARN of a TASK: an ARN of another resource of
-            // this service is neither form, however the segment it ends in is spelled.
-            case: "this service's ARN of a container instance",
-            task: format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:container-instance/{cluster}/{id}"),
-            sentence: invalid,
-        },
-        FormRow {
-            case: "this service's ARN of a cluster",
-            task: format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:cluster/{cluster}"),
-            sentence: invalid,
-        },
-        FormRow {
-            // The LENGTH of an id is not its whole form: an id Amazon ECS mints is a UUID.
-            case: "the simple id length in characters no id holds",
-            task: "z".repeat(32),
-            sentence: invalid,
-        },
-        FormRow {
-            case: "the hyphenated id length without the hyphens",
-            task: format!("{id}abcd"),
-            sentence: invalid,
-        },
-        FormRow {
-            case: "an identifier divided into four segments",
-            task: format!("{cluster}/extra/{id}/tail"),
-            sentence: separators,
-        },
-        FormRow {
-            case: "this service's task ARN with a segment too many",
-            task: format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:task/{cluster}/extra/{id}"),
-            sentence: separators,
-        },
+        FormRow::shared("an empty identifier", String::new(), blank),
+        FormRow::shared("a single space", " ".to_string(), blank),
+        FormRow::shared("a tab and a newline", "\t\n".to_string(), blank),
+        // The ARN form of the member is an ARN of a TASK: an ARN of another resource of
+        // this service is neither form, however the segment it ends in is spelled.
+        FormRow::shared(
+            "this service's ARN of a container instance",
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:container-instance/{cluster}/{id}"),
+            invalid,
+        ),
+        FormRow::shared(
+            "this service's ARN of a cluster",
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:cluster/{cluster}"),
+            invalid,
+        ),
+        // The LENGTH of an id is not its whole form: an id Amazon ECS mints is a UUID.
+        FormRow::shared(
+            "the simple id length in characters no id holds",
+            "z".repeat(32),
+            invalid,
+        ),
+        FormRow::shared(
+            "the hyphenated id length without the hyphens",
+            format!("{id}abcd"),
+            invalid,
+        ),
+        FormRow::shared(
+            "an identifier divided into four segments",
+            format!("{cluster}/extra/{id}/tail"),
+            separators,
+        ),
+        FormRow::shared(
+            "this service's task ARN with a segment too many",
+            format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:task/{cluster}/extra/{id}"),
+            separators,
+        ),
         FormRow {
             case: "an id of neither length a task id has",
             task: id.chars().take(31).collect(),
             sentence: "taskId length should be one of [32,36]",
+            execute_command_sentence: "task length should be one of [32,36]",
         },
     ];
 
     for row in &rows {
         for operation in ["StopTask", "ExecuteCommand"] {
             let case = format!("{operation}: {}", row.case);
+            let expected = match operation {
+                "ExecuteCommand" => row.execute_command_sentence,
+                _ => row.sentence,
+            };
             let mut request = json!({ "cluster": cluster, "task": row.task.clone() });
             if operation == "ExecuteCommand" {
                 request["command"] = json!("/bin/sh");
@@ -480,7 +492,7 @@ async fn a_task_identifier_is_judged_by_its_form_before_it_is_resolved() {
             let (code, message) = refusal(&router, operation, request, &case).await;
             assert_eq!(
                 (code.as_str(), message.as_str()),
-                (INVALID_PARAMETER, row.sentence),
+                (INVALID_PARAMETER, expected),
                 "case {case:?}: expected the sentence this form earns, got {code:?} with \
                  {message:?}"
             );

@@ -1186,10 +1186,11 @@ pub(crate) async fn cloudwatch(
 /// A router carrying this service AND the Amazon EC2 service over ONE shared engine — the
 /// two stores the image-fetch rule reads across, mounted the way the production router
 /// mounts them. Amazon EC2 Auto Scaling is mounted beside them, so a capacity provider
-/// these suites create has a group to bind onto ([`create_auto_scaling_group`]), and Amazon
+/// these suites create has a group to bind onto ([`create_auto_scaling_group`]), Amazon
 /// ECR, which SERVES the pull of an image reference naming this account's registry: the
 /// repository and the image such a reference resolves to are created through that service's
-/// own API ([`ecr`]).
+/// own API ([`ecr`]) — and IAM, which holds the roles a launch hands Amazon ECS
+/// ([`create_infrastructure_role`]).
 pub(crate) fn emulator_with_ec2() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -1208,6 +1209,11 @@ pub(crate) fn emulator_with_ec2() -> MultiServiceRouter {
         service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedService::new(
             Arc::clone(&engine),
         ),
+    );
+    router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
     );
     router.register_service(
         service_com_amazonaws_ec2_amazonec2::EmulatedService::new(engine),
@@ -1398,6 +1404,47 @@ pub(crate) async fn iam(
         "case {case:?}: expected IAM {action} to answer 200, got {status} with {text}"
     );
     text
+}
+
+/// The service principal Amazon ECS manages a resource of the account AS, which the trust policy
+/// of an Amazon ECS infrastructure role admits (the `ecs` service principal of the Amazon Elastic
+/// Container Service Developer Guide's infrastructure roles).
+pub(crate) const ECS_SERVICE_PRINCIPAL: &str = "ecs.amazonaws.com";
+
+/// Create the Amazon ECS INFRASTRUCTURE ROLE named `name` through IAM's OWN API, carrying the
+/// trust policy that admits the principal Amazon ECS manages the account's resources as, and
+/// return its ARN.
+///
+/// A launch or a service that configures a managed Amazon EBS volume names such a role
+/// (`TaskManagedEBSVolumeConfiguration$roleArn`, `ServiceManagedEBSVolumeConfiguration$roleArn`)
+/// and Amazon ECS resolves it against the account's own IAM records while it answers the call, so
+/// a suite that configures one creates the role the way a client does rather than naming an ARN
+/// nothing holds.
+pub(crate) async fn create_infrastructure_role(
+    router: &MultiServiceRouter,
+    name: &str,
+    case: &str,
+) -> String {
+    let trust = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": ECS_SERVICE_PRINCIPAL },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", name.to_string()),
+            ("AssumeRolePolicyDocument", trust),
+        ],
+        case,
+    )
+    .await;
+    format!("arn:aws:iam::{ACCOUNT}:role/{name}")
 }
 
 /// The Amazon EC2 API version an `ec2Query` body carries.

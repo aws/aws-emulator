@@ -47,8 +47,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    ec2_answered, ec2_form, emulator_with_ec2, ok, xml_element, xml_elements, ACCOUNT,
-    SIGNED_REGION,
+    create_infrastructure_role, ec2_answered, ec2_form, emulator_with_ec2, ok, xml_element,
+    xml_elements, ACCOUNT, SIGNED_REGION,
 };
 use crate::managed_ebs_volume_configured_at_launch::items_of;
 
@@ -121,9 +121,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const POLL_BUDGET: Duration = Duration::from_secs(120);
 
 /// The infrastructure role each configuration associates with its volume
-/// (`TaskManagedEBSVolumeConfiguration$roleArn`, which is required), in this account.
+/// (`TaskManagedEBSVolumeConfiguration$roleArn`, which is required), created in this account's
+/// own IAM records by the fixture ([`crate::ecs_wire::create_infrastructure_role`]): Amazon ECS
+/// resolves that reference against them while it answers the launch.
+const INFRASTRUCTURE_ROLE: &str = "ecsInfrastructureRole";
+
 fn role_arn() -> String {
-    format!("arn:aws:iam::{ACCOUNT}:role/ecsInfrastructureRole")
+    format!("arn:aws:iam::{ACCOUNT}:role/{INFRASTRUCTURE_ROLE}")
 }
 
 /// The subnet every launch places its task in: one of a VPC routed to an internet gateway, so the
@@ -434,6 +438,7 @@ fn volume_state(answer: &str) -> String {
 async fn a_stopped_tasks_managed_ebs_volume_is_released_as_its_launch_asked() {
     let router = emulator_with_ec2();
     let (subnet, _zone) = routed_subnet(&router, "setup").await;
+    create_infrastructure_role(&router, INFRASTRUCTURE_ROLE, "setup").await;
     seed_ecs(&router).await;
 
     for (index, row) in ROWS.iter().enumerate() {

@@ -164,18 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // An ARN is a WHOLE identifier, Region and account included, so both segments of
-        // every identifier the request carries are decided before any of them is resolved
-        // ([`crate::state::foreign_arn_segment`], which decides the Region first). This
-        // operation answers an ARN of another Region in the client-error class the corpus
-        // records for it, and one of another account as the invalid parameter it is.
+        // An ARN is a WHOLE identifier — partition, Region and account included — so every
+        // segment of every identifier the request carries is decided before any of them is
+        // resolved ([`crate::state::foreign_arn_segment`], which decides the Region first). This
+        // operation answers an ARN whose ADDRESS segments are not this endpoint's — its Region or
+        // its partition — in the client-error class the corpus records for it, and one of another
+        // account as the invalid parameter it is.
         let references = [input.cluster.as_deref(), input.task.as_deref()];
         if let Some(segment) =
             crate::state::foreign_arn_segment(ctx, references.into_iter().flatten())
         {
             let message = Some(segment.message().to_string());
             return Err(match segment {
-                crate::state::ForeignArnSegment::Region => {
+                crate::state::ForeignArnSegment::Region
+                | crate::state::ForeignArnSegment::Partition => {
                     SubmitContainerStateChangeErrorModeled::ClientException(ClientException {
                         message,
                     })

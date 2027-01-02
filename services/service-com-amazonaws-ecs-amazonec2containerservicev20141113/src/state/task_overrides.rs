@@ -241,8 +241,10 @@ pub fn task_override_violation(
     let overrides = overrides?;
 
     // "The ephemeral storage setting override for the task" is the same structure the
-    // registration carries, so it is held to the same range.
-    if let Some(message) = ephemeral_storage_violation(overrides.ephemeral_storage.as_ref()) {
+    // registration carries, so it is held to the same range — stated in the words Amazon ECS
+    // words an OVERRIDE's refusal with ([`ephemeral_storage_override_violation`]).
+    if let Some(message) = ephemeral_storage_override_violation(overrides.ephemeral_storage.as_ref())
+    {
         return Some(message);
     }
 

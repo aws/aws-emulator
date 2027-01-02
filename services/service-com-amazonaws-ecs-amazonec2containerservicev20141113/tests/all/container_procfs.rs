@@ -41,7 +41,10 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::ecs_wire::{cluster_with_capacity, list, ok, seed_awsvpc_subnets, string, SIGNED_REGION};
+use crate::ecs_wire::{
+    cluster_with_capacity, create_infrastructure_role, list, ok, seed_awsvpc_subnets, string,
+    ACCOUNT, SIGNED_REGION,
+};
 
 /// The cluster every launch below runs in.
 const CLUSTER: &str = "procfs";
@@ -60,8 +63,9 @@ const STREAM_PREFIX: &str = "guest";
 
 /// The infrastructure role the volume configurations name —
 /// `TaskManagedEBSVolumeConfiguration$roleArn`, "the ARN of the IAM role to associate with this
-/// volume".
-const INFRASTRUCTURE_ROLE: &str = "arn:aws:iam::000000000000:role/ecsInfrastructureRole";
+/// volume" — created in this account's own IAM records by the fixture, since Amazon ECS resolves
+/// that reference against them while it answers the launch.
+const INFRASTRUCTURE_ROLE_NAME: &str = "ecsInfrastructureRole";
 
 /// What a writable row writes through its mount and reads back, which is what proves the mount
 /// the table describes is the filesystem the program really works over.
@@ -173,6 +177,11 @@ fn emulator() -> MultiServiceRouter {
         ),
     );
     router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(Arc::clone(
+            &engine,
+        )),
+    );
+    router.register_service(
         service_com_amazonaws_cloudwatchlogs_logs_20140328::EmulatedService::new(engine),
     );
     router
@@ -280,7 +289,7 @@ async fn run_task(router: &MultiServiceRouter, family: &str, row: &Row) -> Strin
     let mut request = json!({ "cluster": CLUSTER, "taskDefinition": family });
     if let Some(volume) = &row.volume {
         let mut managed = json!({
-            "roleArn": INFRASTRUCTURE_ROLE,
+            "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/{INFRASTRUCTURE_ROLE_NAME}"),
             "sizeInGiB": volume.size_gib,
             "volumeType": "gp3",
         });
@@ -374,6 +383,7 @@ async fn a_running_container_reads_its_own_mounts_and_devices_out_of_proc() {
     let case = "the container's procfs";
     let router = emulator();
     cluster_with_capacity(&router, CLUSTER, case).await;
+    create_infrastructure_role(&router, INFRASTRUCTURE_ROLE_NAME, case).await;
     let (status, body) = logs(
         &router,
         "CreateLogGroup",

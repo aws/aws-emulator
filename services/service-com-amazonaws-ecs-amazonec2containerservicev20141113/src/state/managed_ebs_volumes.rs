@@ -157,14 +157,31 @@ pub const MISSING_VOLUME_CONFIGURATION_MESSAGE: &str =
     "Task definition has configuredAtLaunch volume but no volume configuration provided at \
      runtime.";
 
-/// The refusal a launch earns for a `volumeConfigurations` entry that names no volume the
-/// task definition configured at launch.
+/// The refusal a LAUNCH earns for a `volumeConfigurations` entry that names no volume the task
+/// definition configured at launch.
 ///
-/// `RunTaskRequest$volumeConfigurations`: "The `name` of the volume must match the `name`
-/// from the task definition" — a configuration naming anything else describes a volume the
-/// task has no mount for. Amazon ECS words it about the name the REQUEST sent and the task
-/// definition it was matched against: the opening and the tail are fixed text for this error
-/// class, and the only variable part is that name.
+/// `RunTaskRequest$volumeConfigurations`: "The `name` of the volume must match the `name` from
+/// the task definition" — a configuration naming anything else describes a volume the task has
+/// no mount for. A launch is told so about the PAIR it was given, in Amazon ECS's own terms: a
+/// volume configuration was provided and the task definition holds no volume configured at
+/// launch that matches it. The WHOLE sentence is fixed text for this error class, interpolating
+/// neither the name the request sent nor the revision it was matched against, so the sentence a
+/// client matches on is the same one for every launch. RECORDED wording of the launch calls;
+/// the SERVICE calls word the same condition about the NAME they were given
+/// ([`unmatched_volume_configuration_message`]), which is their own recorded wording.
+pub const UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE: &str =
+    "Volume configuration provided but no matching configuredAtLaunch volume found in task \
+     definition.";
+
+/// The refusal a SERVICE's create or update earns for a `volumeConfigurations` entry that names
+/// no volume the task definition configured at launch.
+///
+/// The same condition the launch calls answer ([`UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE`])
+/// — `ServiceVolumeConfiguration$name`: "This value must match the volume name from the Volume
+/// object in the task definition" — worded, on these calls, about the name the REQUEST sent and
+/// the task definition it was matched against: the opening `The volume name '` and the tail are
+/// fixed text for this error class, and the only variable part is that name, copied from the
+/// entry verbatim.
 pub fn unmatched_volume_configuration_message(volume_name: &str) -> String {
     format!(
         "The volume name '{volume_name}' in your request does not have a matching volume in \
@@ -248,7 +265,7 @@ fn asks_for_a_reserved_tag(managed: &TaskManagedEBSVolumeConfiguration) -> bool 
 /// ([`MISSING_VOLUME_CONFIGURATION_MESSAGE`]) that describes a volume to create (the same
 /// sentence: a configuration carrying no `managedEBSVolume` configures nothing), and every
 /// configuration has to name one
-/// ([`unmatched_volume_configuration_message`]). The volume each configuration describes also
+/// ([`UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE`]). The volume each configuration describes also
 /// has to be one Amazon EBS could create — a size, or the snapshot whose size it takes
 /// ([`VOLUME_SIZE_REQUIRED_MESSAGE`]) — and may not carry the tag keys Amazon ECS keeps for
 /// itself ([`RESERVED_VOLUME_TAG_MESSAGE`]).
@@ -292,8 +309,8 @@ pub fn volume_configuration_violation(
     let at_launch = names_configured_at_launch(volumes);
     configurations
         .iter()
-        .find(|configuration| !at_launch.contains(configuration.name.as_str()))
-        .map(|configuration| unmatched_volume_configuration_message(&configuration.name))
+        .any(|configuration| !at_launch.contains(configuration.name.as_str()))
+        .then(|| UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE.to_string())
 }
 
 /// The refusal a SERVICE's `volumeConfigurations` earn against the revision the service runs,
@@ -400,12 +417,64 @@ pub fn unheld_volume_role<Eng: Send + Sync + 'static>(
     engine: &Eng,
     configurations: &[ServiceVolumeConfiguration],
 ) -> Option<String> {
-    configurations
-        .iter()
-        .take(MAX_VOLUME_CONFIGURATIONS)
-        .filter_map(|configuration| configuration.managed_ebs_volume.as_ref())
-        .find_map(|managed| {
-            let role_arn = super::requested_role_arn(Some(&managed.role_arn))?;
+    unheld_configuration_role(
+        engine,
+        configurations
+            .iter()
+            .take(MAX_VOLUME_CONFIGURATIONS)
+            .filter_map(|configuration| configuration.managed_ebs_volume.as_ref())
+            .map(|managed| managed.role_arn.as_str()),
+    )
+}
+
+/// The refusal a LAUNCH's own `volumeConfigurations` earn for a `roleArn` this account's IAM
+/// holds no role under, or `None` when every configuration it carries names a role the account
+/// holds (and when there is no IAM store to ask).
+///
+/// THE SAME RULE the service calls are held to ([`unheld_volume_role`]), read off the launch's
+/// own shape: `TaskManagedEBSVolumeConfiguration$roleArn` is "the ARN of the IAM role to
+/// associate with this volume ... this is the Amazon ECS infrastructure IAM role that is used to
+/// manage your Amazon Web Services infrastructure", and Amazon ECS has to ACT AS that role to
+/// create the volume this launch configures — so the reference is resolved against the account's
+/// own IAM records while the call that configures it is answered: an ARN naming no role of the
+/// account names nothing Amazon ECS could create the volume as, and the launch is refused with
+/// [`super::unable_to_assume_infrastructure_role_message`] naming that role, with no task
+/// placed, rather than accepted and failed later at a volume attachment no caller is there to be
+/// told about.
+///
+/// Read out of the IAM store under THAT store's own lock, with no guard of this service's store
+/// held — the lock order every cross-store step of this crate keeps — and bounded by
+/// [`MAX_VOLUME_CONFIGURATIONS`], the one volume a launch configures at launch, so a longer list
+/// costs no more lookups.
+pub fn unheld_launch_volume_role<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    configurations: &[TaskVolumeConfiguration],
+) -> Option<String> {
+    unheld_configuration_role(
+        engine,
+        configurations
+            .iter()
+            .take(MAX_VOLUME_CONFIGURATIONS)
+            .filter_map(|configuration| configuration.managed_ebs_volume.as_ref())
+            .map(|managed| managed.role_arn.as_str()),
+    )
+}
+
+/// The refusal the infrastructure roles `role_arns` name earn, or `None` when the account holds
+/// every one of them — the ONE reading of such a reference this module takes, so a launch and a
+/// service configuring one volume with one role cannot be answered differently.
+///
+/// The reference is read the way every role reference of this service is
+/// ([`super::requested_role_arn`]) and resolved against the account's own IAM records
+/// ([`super::unheld_provided_role`]), which takes that store's lock and holds no other.
+fn unheld_configuration_role<'a, Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    role_arns: impl IntoIterator<Item = &'a str>,
+) -> Option<String> {
+    role_arns
+        .into_iter()
+        .find_map(|role_arn| {
+            let role_arn = super::requested_role_arn(Some(role_arn))?;
             super::unheld_provided_role(engine, Some(&role_arn))
         })
         .map(|role_arn| super::unable_to_assume_infrastructure_role_message(&role_arn))
@@ -917,7 +986,9 @@ fn create_managed_volume(
 mod tests {
     use super::*;
 
-    use crate::ops::types::{EBSTagSpecification, HostVolumeProperties};
+    use crate::ops::types::{
+        EBSTagSpecification, HostVolumeProperties, ServiceManagedEBSVolumeConfiguration,
+    };
 
     /// A task-definition volume the LAUNCH configures.
     fn at_launch(name: &str) -> Volume {
@@ -1023,6 +1094,79 @@ mod tests {
         }
     }
 
+    /// The sentence a LAUNCH carrying a configuration that matches no volume the revision
+    /// configured at launch is refused with, spelled out here rather than read off the constant
+    /// under test, for the reason [`UNCONFIGURED_VOLUME_REFUSAL`] is spelled out.
+    const UNMATCHED_LAUNCH_REFUSAL: &str =
+        "Volume configuration provided but no matching configuredAtLaunch volume found in task \
+         definition.";
+
+    /// One service-managed volume configuration naming `name`, for the rows that ask the SERVICE
+    /// calls' validator about the same pair a launch is asked about.
+    fn service_configuration(name: &str) -> ServiceVolumeConfiguration {
+        ServiceVolumeConfiguration {
+            name: name.to_string(),
+            managed_ebs_volume: Some(ServiceManagedEBSVolumeConfiguration {
+                role_arn: "arn:aws:iam::000000000000:role/infrastructure".to_string(),
+                size_in_gi_b: Some(4),
+                ..Default::default()
+            }),
+        }
+    }
+
+    /// RULE: a volume configuration that names no volume the task definition declared
+    /// `configuredAtLaunch` is refused by each API family in that family's own words — a LAUNCH
+    /// with ONE fixed sentence about the pair, carrying no part of the request, and a SERVICE
+    /// create or update with the sentence about the name it was given, whose only variable part
+    /// is that name.
+    #[test]
+    fn an_unmatched_volume_configuration_is_refused_in_each_api_familys_own_words() {
+        // The names span the forms `Volume$name` allows ("up to 255 letters (uppercase and
+        // lowercase), numbers, underscores, and hyphens" — smithy_query query="shape"
+        // shape="Volume", member `name`): a one-letter name, one with both separators, one of
+        // mixed case, one that is empty (the member is optional on a configuration's target) and
+        // the longest one allowed.
+        let longest = "v".repeat(255);
+        for name in ["d", "ebs", "my_data-volume", "MixedCase_0", "", longest.as_str()] {
+            // Revisions that declare NO volume configured at launch, in each form that leaves
+            // none: no volumes at all, a bind-mount host volume, and a volume whose
+            // `configuredAtLaunch` is cleared.
+            for (form, volumes) in [
+                ("a revision declaring no volume at all", Vec::new()),
+                ("a revision declaring a host volume", vec![host("scratch")]),
+                (
+                    "a revision declaring the same volume, not at launch",
+                    vec![Volume {
+                        name: Some(name.to_string()),
+                        configured_at_launch: Some(false),
+                        ..Default::default()
+                    }],
+                ),
+            ] {
+                let configurations = [configuration(name, Some(4), None, &[])];
+                let launch = volume_configuration_violation(&volumes, &configurations);
+                assert_eq!(
+                    launch.as_deref(),
+                    Some(UNMATCHED_LAUNCH_REFUSAL),
+                    "case {form:?} for volume {name:?}: expected {UNMATCHED_LAUNCH_REFUSAL:?}, \
+                     got {launch:?}"
+                );
+                let service_configurations = [service_configuration(name)];
+                let service =
+                    service_volume_configuration_violation(&volumes, &service_configurations);
+                let expected = format!(
+                    "The volume name '{name}' in your request does not have a matching volume in \
+                     your Task Definition that is configurable at launch."
+                );
+                assert_eq!(
+                    service.as_deref(),
+                    Some(expected.as_str()),
+                    "case {form:?} for volume {name:?}: expected {expected:?}, got {service:?}"
+                );
+            }
+        }
+    }
+
     /// One row of the table below: a stored revision's volumes, the launch's configurations
     /// and the refusal the pair earns. A named struct rather than a tuple, so the row reads
     /// at its use site and the table's type stays simple.
@@ -1093,13 +1237,13 @@ mod tests {
                 case: "a configuration for a revision that configured no volume at launch",
                 volumes: vec![host("scratch")],
                 configurations: vec![configuration("scratch", Some(4), None, &[])],
-                refusal: Some(unmatched_volume_configuration_message("scratch")),
+                refusal: Some(UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE.to_string()),
             },
             ConfigurationRow {
                 case: "a configuration naming no volume of the revision",
                 volumes: vec![host("scratch")],
                 configurations: vec![configuration("nothing", Some(4), None, &[])],
-                refusal: Some(unmatched_volume_configuration_message("nothing")),
+                refusal: Some(UNMATCHED_LAUNCH_VOLUME_CONFIGURATION_MESSAGE.to_string()),
             },
             ConfigurationRow {
                 case: "a managed volume with neither a size nor a snapshot",

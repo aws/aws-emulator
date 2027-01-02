@@ -411,6 +411,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lock.
         crate::state::settle_ec2_capacity(&*self.engine, now);
 
+        // The role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the account's own IAM
+        // records before this service's store is locked (the same lock order)
+        // ([`crate::state::unheld_launch_volume_role`]). A start that configures no volume names
+        // no role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_launch_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
+
         let mut guard = state.lock();
         guard.advance_clock(now);
 
@@ -509,6 +519,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And every member of `overrides` replaces something that revision fixed, so each
+        // is weighed against it the same way the scheduler's own placement weighs it
+        // ([`crate::state::task_override_violation`]). `StartTask` names neither a launch
+        // type nor a capacity provider — the capacity is the container instance it names —
+        // so only a revision registered for Fargate carries a Fargate task size here.
+        // Decided from the request and the stored revision alone, so it is answered BEFORE the
+        // references the request carries are resolved against another service's records below.
+        if let Some(message) = crate::state::task_override_violation(
+            &definition,
+            input.overrides.as_ref(),
+            crate::state::runs_fargate_task_size(&definition, None, &[]),
+        ) {
+            return Err(StartTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // And the subnets it names have to be subnets this account holds: the task's own
         // elastic network interface is created in one of them, so a placement into a subnet
         // Amazon VPC has none of cannot be made and no task is stored
@@ -548,23 +577,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // And every member of `overrides` replaces something that revision fixed, so each
-        // is weighed against it the same way the scheduler's own placement weighs it
-        // ([`crate::state::task_override_violation`]). `StartTask` names neither a launch
-        // type nor a capacity provider — the capacity is the container instance it names —
-        // so only a revision registered for Fargate carries a Fargate task size here.
-        if let Some(message) = crate::state::task_override_violation(
-            &definition,
-            input.overrides.as_ref(),
-            crate::state::runs_fargate_task_size(&definition, None, &[]),
-        ) {
-            return Err(StartTaskErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // The `overrides` this placement carries were weighed against the stored revision
+        // above, before anything the request names was resolved against another service's
+        // records.
         // A volume the revision declared `configuredAtLaunch` is configured BY THIS CALL,
         // matched by name, so the placement has to carry that volume's configuration and
         // every configuration it carries has to name such a volume — the one rule every
@@ -574,6 +589,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &definition.volumes,
             input.volume_configurations.as_deref().unwrap_or_default(),
         ) {
+            return Err(StartTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // And the role that configuration associates with the volume has to be a role this
+        // account holds: Amazon ECS creates the volume AS it, so a start configuring one with a
+        // role IAM has no record of is refused and no task is placed
+        // ([`crate::state::unheld_launch_volume_role`], resolved above with no guard of this
+        // store held).
+        if let Some(message) = unheld_volume_role {
             return Err(StartTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),

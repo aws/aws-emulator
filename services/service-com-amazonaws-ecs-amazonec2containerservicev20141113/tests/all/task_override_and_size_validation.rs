@@ -472,32 +472,39 @@ async fn ephemeral_storage_is_bounded_at_both_published_ends() {
     )
     .await;
 
-    // (case, sizeInGiB, the refusal message the size earns — empty where it is accepted):
-    // each published bound, one past each of them, and a value in between. The range is
-    // the `EphemeralStorage$sizeInGiB` doc's: "The minimum supported value is 21 GiB and
-    // the maximum supported value is 200 GiB".
-    let rows: [(&str, i64, &str); 6] = [
-        ("the documented minimum", 21, ""),
+    // (case, sizeInGiB, the refusal a REGISTRATION of that size earns, the refusal a
+    // placement's OVERRIDE of it earns — both empty where the size is accepted): each published
+    // bound, one past each of them, and a value in between. The range is the
+    // `EphemeralStorage$sizeInGiB` doc's: "The minimum supported value is 21 GiB and
+    // the maximum supported value is 200 GiB". The two sentences differ because Amazon ECS
+    // words an OVERRIDE's refusal about the override it was sent in; the RANGE is the same one.
+    let rows: [(&str, i64, &str, &str); 6] = [
+        ("the documented minimum", 21, "", ""),
         (
             "one below the minimum",
             20,
             "EphemeralStorage size should be at least 21",
+            "EphemeralStorage Overrides 'size' setting must be at least 21",
         ),
-        ("a size inside the range", 100, ""),
-        ("the documented maximum", 200, ""),
+        ("a size inside the range", 100, "", ""),
+        ("the documented maximum", 200, "", ""),
         (
             "one above the maximum",
             201,
             "EphemeralStorage size should be at most 200",
+            "EphemeralStorage Overrides 'size' setting must be at most 200",
         ),
         (
             "no storage at all",
             0,
             "EphemeralStorage size should be at least 21",
+            "EphemeralStorage Overrides 'size' setting must be at least 21",
         ),
     ];
 
-    for (index, (case, size, expected_message)) in rows.iter().enumerate() {
+    for (index, (case, size, expected_message, expected_override_message)) in
+        rows.iter().enumerate()
+    {
         let accepted = expected_message.is_empty();
         // The registration that STORES the setting.
         let registration = json!({
@@ -544,8 +551,8 @@ async fn ephemeral_storage_is_bounded_at_both_published_ends() {
             );
         }
 
-        // And the PLACEMENT that overrides it, held to the same range and worded the same
-        // way.
+        // And the PLACEMENT that overrides it, held to the same range and worded as an
+        // override's refusal is.
         let request = run_with_overrides(
             "ephem",
             "ephemfam",
@@ -565,9 +572,9 @@ async fn ephemeral_storage_is_bounded_at_both_published_ends() {
             "case {case:?}: expected the modelled refusal, got {code:?} with {message:?}"
         );
         assert_eq!(
-            &message, expected_message,
-            "case {case:?}: expected the override refusal to read {expected_message:?}, \
-             got {message:?}"
+            &message, expected_override_message,
+            "case {case:?}: expected the override refusal to read \
+             {expected_override_message:?}, got {message:?}"
         );
     }
 }

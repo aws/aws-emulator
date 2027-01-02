@@ -630,6 +630,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .and_then(|overrides| overrides.execution_role_arn.as_deref()),
         );
+        // And the role a managed Amazon EBS volume configuration names is the role Amazon ECS
+        // creates and manages that volume AS, so it is resolved against the same records under
+        // the same lock order ([`crate::state::unheld_launch_volume_role`]). A run that
+        // configures no volume names no role, so nothing is asked for it.
+        let unheld_volume_role = crate::state::unheld_launch_volume_role(
+            &*self.engine,
+            input.volume_configurations.as_deref().unwrap_or_default(),
+        );
 
         let mut guard = state.lock();
         guard.advance_clock(now);
@@ -793,6 +801,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // And what the REQUEST itself asks for, against the revision it runs: "A list of
+        // container overrides in JSON format that specify the name of a container in the
+        // specified task definition and the overrides it should receive" — every member of
+        // `overrides` replaces something the STORED revision fixed, so each is weighed against
+        // that revision: the container it names, the reservations it may raise, the task size it
+        // may change and the ephemeral storage it may ask for
+        // ([`crate::state::task_override_violation`]). Decided from the request and the stored
+        // revision alone, so it is answered BEFORE the references the request carries are
+        // resolved against another service's records below: a caller that asked for a size no
+        // task may have is told that, rather than told something about a subnet it named.
+        if let Some(message) = crate::state::task_override_violation(
+            &definition,
+            input.overrides.as_ref(),
+            crate::state::runs_fargate_task_size(
+                &definition,
+                input.launch_type.as_deref(),
+                &effective_strategy,
+            ),
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
         // And the subnets it names have to be subnets this account holds: the task's own
         // elastic network interface is created in one of them, so a placement into a subnet
         // Amazon VPC has none of cannot be made and no task is stored
@@ -841,6 +875,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &definition.volumes,
             input.volume_configurations.as_deref().unwrap_or_default(),
         ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // And the role that configuration associates with the volume has to be a role this
+        // account holds: Amazon ECS creates the volume AS it, so a launch configuring one with a
+        // role IAM has no record of is refused and no task is placed
+        // ([`crate::state::unheld_launch_volume_role`], resolved above with no guard of this
+        // store held).
+        if let Some(message) = unheld_volume_role {
             return Err(RunTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),
@@ -911,29 +958,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // "A list of container overrides in JSON format that specify the name of a
-        // container in the specified task definition and the overrides it should receive":
-        // every member of `overrides` replaces something the STORED revision fixed, so
-        // each is weighed against that revision — the container it names, the
-        // reservations it may raise, the task size it may change and the ephemeral
-        // storage it may ask for ([`crate::state::task_override_violation`]). Checked
-        // before any task is created, since AWS runs nothing when it refuses.
-        if let Some(message) = crate::state::task_override_violation(
-            &definition,
-            input.overrides.as_ref(),
-            crate::state::runs_fargate_task_size(
-                &definition,
-                input.launch_type.as_deref(),
-                &effective_strategy,
-            ),
-        ) {
-            return Err(RunTaskErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(message),
-                },
-            )
-            .into());
-        }
+        // The `overrides` this run carries were weighed against the stored revision above,
+        // before anything the request names was resolved against another service's records.
 
         // A role the CALL PROVIDES is a reference this call resolves, like every other
         // reference the request carries: an `overrides.executionRoleArn` naming a role this

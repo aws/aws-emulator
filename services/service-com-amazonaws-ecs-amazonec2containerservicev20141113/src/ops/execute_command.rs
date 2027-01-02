@@ -264,8 +264,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::task_reference_shape_violation`], and `crate::ops::stop_task`). A
         // caller that sent nothing, or sent something that names no task of any account, is
         // told that rather than told the task could not be found: only one of those is worth
-        // retrying.
-        if let Some(message) = crate::state::task_reference_shape_violation(&input.task) {
+        // retrying. The sentence about the id's LENGTH names the identifier as THIS operation
+        // names it ([`crate::state::EXECUTE_COMMAND_TASK_LENGTH_SUBJECT`]).
+        if let Some(message) = crate::state::task_reference_shape_violation(
+            &input.task,
+            crate::state::EXECUTE_COMMAND_TASK_LENGTH_SUBJECT,
+        ) {
             return Err(ExecuteCommandErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),

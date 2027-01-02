@@ -854,13 +854,24 @@ pub fn task_arn_from_reference(region: &str, cluster_name: &str, reference: &str
 /// identifier is resolved against anything this store holds.
 pub const TASK_ID_LENGTHS: [usize; 2] = [32, 36];
 
+/// How the LENGTH sentence names the identifier it measures on `StopTask`: the id itself.
+/// RECORDED wording of that operation.
+pub const TASK_ID_LENGTH_SUBJECT: &str = "taskId";
+
+/// How it names it on `ExecuteCommand`: the MEMBER the request carried the identifier in
+/// ([`TASK_MEMBER`]). RECORDED wording of that operation — Amazon ECS states the same rule about
+/// the same two lengths, naming the identifier as the operation it refuses names it.
+pub const EXECUTE_COMMAND_TASK_LENGTH_SUBJECT: &str = TASK_MEMBER;
+
 /// `InvalidParameterException$message` for a `task` identifier whose id part is of neither
-/// length [`TASK_ID_LENGTHS`] holds: the whole sentence is fixed text, naming the two forms
-/// of the id rather than the value the request carried — exactly as the sibling sentence for
-/// a container-instance id does ([`container_instance_id_length_message`]).
-pub fn task_id_length_message() -> String {
+/// length [`TASK_ID_LENGTHS`] holds: the sentence is fixed text beside the NAME the refusing
+/// operation gives the identifier ([`TASK_ID_LENGTH_SUBJECT`],
+/// [`EXECUTE_COMMAND_TASK_LENGTH_SUBJECT`]), naming the two forms of the id rather than the value
+/// the request carried — exactly as the sibling sentence for a container-instance id does
+/// ([`container_instance_id_length_message`]).
+pub fn task_id_length_message(subject: &str) -> String {
     let lengths: Vec<String> = TASK_ID_LENGTHS.iter().map(usize::to_string).collect();
-    format!("taskId length should be one of [{}]", lengths.join(","))
+    format!("{subject} length should be one of [{}]", lengths.join(","))
 }
 
 /// Whether `id` is spelled the way a task id is: the 32 hexadecimal digits of the simple
@@ -947,7 +958,8 @@ pub const ARN_TRAILING_SEPARATOR_MESSAGE: &str = "Invalid identifier: ARN ends w
 ///   reported as the malformed identifier it is ([`IDENTIFIER_SEPARATOR_COUNT_MESSAGE`])
 ///   rather than measured by the segment it happens to end in;
 /// * an id of neither length a task id has ([`TASK_ID_LENGTHS`]) names no task of any
-///   account ([`task_id_length_message`]);
+///   account, which is stated with the name the REFUSING OPERATION gives the identifier
+///   ([`task_id_length_message`], `id_subject`);
 /// * and an id of one of those lengths that is not SPELLED as a task id is
 ///   ([`is_task_id`]) names none either, which earns the same invalid-identifier sentence —
 ///   the length is the first thing the sentence about it states, so a value that misses the
@@ -956,7 +968,7 @@ pub const ARN_TRAILING_SEPARATOR_MESSAGE: &str = "Invalid identifier: ARN ends w
 /// Decided from the REQUEST alone, so a caller that sent a malformed identifier is told so
 /// rather than told the task is gone — the two take different branches in a client's retry
 /// and cleanup logic, and only one of them is worth retrying.
-pub fn task_reference_shape_violation(reference: &str) -> Option<String> {
+pub fn task_reference_shape_violation(reference: &str, id_subject: &str) -> Option<String> {
     if let Some(message) = task_reference_blank_violation(reference) {
         return Some(message);
     }
@@ -974,7 +986,7 @@ pub fn task_reference_shape_violation(reference: &str) -> Option<String> {
     }
     let id = task_id_from_reference(reference);
     if !TASK_ID_LENGTHS.contains(&id.chars().count()) {
-        return Some(task_id_length_message());
+        return Some(task_id_length_message(id_subject));
     }
     (!is_task_id(id)).then(|| TASK_IDENTIFIER_INVALID_MESSAGE.to_string())
 }

@@ -21,6 +21,10 @@
 //! value reaches an index, a slice or an unwrap. A value that is not an ARN carries no
 //! account to disagree with, and neither does an ARN whose account field is empty, so both
 //! are left to resolve as the names they are.
+//!
+//! The PARTITION is read the same way ([`names_another_partition`]): an endpoint of one
+//! partition serves no resource of another, so an ARN of this service's namespace spelling any
+//! other partition is refused before the reduction too.
 
 use super::{is_valid_name, ARN_NAMESPACE, GATEWAY_RESOURCE_TYPE, GATEWAY_ROUTE_RESOURCE_TYPE};
 
@@ -109,6 +113,38 @@ pub const INVALID_ARN_MESSAGE: &str = "The ARN provided is invalid.";
 /// was addressed to. Fixed text: the ARN's own Region segment is what is wrong with it.
 pub const INVALID_REGION_IN_ARN_MESSAGE: &str = "Invalid Region in ARN";
 
+/// The partition every ARN this emulator mints carries (`arn:aws:…`, the one
+/// [`::engine::emulator_arn`] spells), and so the only partition whose resources this endpoint
+/// serves.
+pub const EMULATOR_PARTITION: &str = "aws";
+
+/// `message` for an identifier that is an ARN of a PARTITION other than the one this endpoint
+/// serves. Fixed text, carrying nothing of the value the request sent: what is wrong with such
+/// a value is the partition it names, which the caller can see in the identifier it spelled.
+pub const INVALID_PARTITION_IN_ARN_MESSAGE: &str = "Invalid partition in ARN";
+
+/// Whether `reference` is an ARN OF THIS SERVICE'S NAMESPACE whose PARTITION segment is not
+/// [`EMULATOR_PARTITION`].
+///
+/// A partition is a whole Amazon Web Services namespace of its own ("the partition that the
+/// resource is in"), and an endpoint of one partition serves no resource of another: an ARN
+/// naming another partition is an identifier this endpoint could never address, which is a
+/// value the caller has to correct rather than a resource that might appear later. The
+/// PARTITION is judged for an ARN of this service's namespace, because that is the ARN form
+/// this service's reference members take at all — a value in another service's namespace is
+/// reported as the namespace it names ([`arn_service_violation`]) rather than measured against
+/// this endpoint's partition.
+///
+/// An ARN with an EMPTY partition segment carries no partition to disagree with, exactly as an
+/// empty Region or account segment carries none.
+pub fn names_another_partition(reference: &str) -> bool {
+    RequestArn::parse(reference).is_some_and(|arn| {
+        arn.service == ARN_NAMESPACE
+            && !arn.partition.is_empty()
+            && arn.partition != EMULATOR_PARTITION
+    })
+}
+
 /// Whether `reference` is an ARN whose REGION segment is not `request_region`, the Region
 /// the request was addressed to ([`super::request_region`]). An ARN with an EMPTY Region
 /// names a global resource, so it carries no Region to disagree with — as an empty account
@@ -127,6 +163,8 @@ pub enum ForeignArnSegment {
     Region,
     /// The ACCOUNT segment names another account's resource.
     Account,
+    /// The PARTITION segment names another partition.
+    Partition,
 }
 
 impl ForeignArnSegment {
@@ -135,14 +173,17 @@ impl ForeignArnSegment {
         match self {
             Self::Region => INVALID_REGION_IN_ARN_MESSAGE,
             Self::Account => ACCOUNT_IDS_MISMATCH_MESSAGE,
+            Self::Partition => INVALID_PARTITION_IN_ARN_MESSAGE,
         }
     }
 }
 
 /// The segment of the identifiers a request carries that is not this endpoint's, and `None`
 /// when every one of them is one it could resolve. The REGION is decided first, because it
-/// decides which endpoint owns the resource at all; both are decided before any lookup, so
-/// neither answer depends on what this store holds. That order lives HERE and nowhere else.
+/// decides which endpoint owns the resource at all, then the ACCOUNT that owns the resource,
+/// then the PARTITION of an ARN of this service's own namespace
+/// ([`names_another_partition`]); every one of them is decided before any lookup, so no answer
+/// depends on what this store holds. That order lives HERE and nowhere else.
 pub fn foreign_arn_segment<'a>(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     references: impl IntoIterator<Item = &'a str>,
@@ -153,6 +194,8 @@ pub fn foreign_arn_segment<'a>(
             Some(ForeignArnSegment::Region)
         } else if names_another_account(reference) {
             Some(ForeignArnSegment::Account)
+        } else if names_another_partition(reference) {
+            Some(ForeignArnSegment::Partition)
         } else {
             None
         }
@@ -170,7 +213,8 @@ pub fn request_arn_violation<'a>(
 
 /// The same check for a tagging `resourceArn`: another account's earns the sentence about
 /// the ARN ([`INVALID_ARN_MESSAGE`]), because that member accepts nothing but an ARN, and
-/// another Region's earns the sentence every member's ARN earns.
+/// another Region's or another partition's earns the sentence every member's ARN earns for
+/// that segment.
 pub fn request_arn_resource_violation(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     resource_arn: &str,
@@ -178,6 +222,7 @@ pub fn request_arn_resource_violation(
     match foreign_arn_segment(ctx, Some(resource_arn))? {
         ForeignArnSegment::Region => Some(INVALID_REGION_IN_ARN_MESSAGE),
         ForeignArnSegment::Account => Some(INVALID_ARN_MESSAGE),
+        ForeignArnSegment::Partition => Some(INVALID_PARTITION_IN_ARN_MESSAGE),
     }
 }
 

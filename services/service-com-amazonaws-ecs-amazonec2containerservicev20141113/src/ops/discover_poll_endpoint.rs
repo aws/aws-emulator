@@ -160,13 +160,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let region = crate::state::request_region(ctx);
-        // An ARN is a WHOLE identifier, Region and account included, so both segments of
-        // every identifier the request carries are decided before any of them is resolved
-        // ([`crate::state::foreign_arn_segment`], which decides the Region first) and
-        // before the FORM of the id an ARN carries is checked: an ARN of another Region
-        // names no cluster and no instance this endpoint holds, so the refusal is about the
-        // ARN. This operation answers that condition in the client-error class the corpus
-        // records for it, and another account's ARN as the invalid parameter it is.
+        // An ARN is a WHOLE identifier — partition, Region and account included — so every
+        // segment of every identifier the request carries is decided before any of them is
+        // resolved ([`crate::state::foreign_arn_segment`], which decides the Region first) and
+        // before the FORM of the id an ARN carries is checked: an ARN of another Region or
+        // another partition names no cluster and no instance this endpoint holds, so the refusal
+        // is about the ARN. This operation answers those conditions in the client-error class the
+        // corpus records for it, and another account's ARN as the invalid parameter it is.
         let references = [
             input.cluster.as_deref(),
             input.container_instance.as_deref(),
@@ -176,7 +176,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             let message = Some(segment.message().to_string());
             return Err(match segment {
-                crate::state::ForeignArnSegment::Region => {
+                crate::state::ForeignArnSegment::Region
+                | crate::state::ForeignArnSegment::Partition => {
                     DiscoverPollEndpointErrorModeled::ClientException(ClientException { message })
                 }
                 crate::state::ForeignArnSegment::Account => {

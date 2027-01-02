@@ -216,7 +216,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::stop_reason_length_violation`]). A caller that sent a malformed
         // identifier is told that, rather than told the task was not found: one of those is
         // worth retrying and the other never is.
-        if let Some(message) = crate::state::task_reference_shape_violation(&input.task) {
+        if let Some(message) = crate::state::task_reference_shape_violation(
+            &input.task,
+            crate::state::TASK_ID_LENGTH_SUBJECT,
+        ) {
             return Err(StopTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),
