@@ -215,14 +215,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or(crate::state::MAX_PAGE_SIZE)
             .clamp(1, crate::state::MAX_PAGE_SIZE);
 
-        // The marker is the version number of the last entry the previous page reported,
-        // so the next page continues at the first version ordered after it in the order
-        // this operation reports versions in. A value that is no version number at all
-        // names no place in that order, and is refused with the sentence the LAYER listings
-        // word a marker they did not issue with
+        // The marker is the version number the next page STARTS AT: a page hands back the
+        // number of the version it stopped before, so the call that carries it back
+        // continues at that very version and no version is skipped. A value that is no
+        // version number at all names no place in that order, and is refused with the
+        // sentence the LAYER listings word a marker they did not issue with
         // (`crate::state::INVALID_PAGINATION_KEY_MESSAGE`, whose own docs cite the
         // recordings behind that wording).
-        let start_after = match input.marker.as_deref() {
+        let start_at = match input.marker.as_deref() {
             Some(marker) => Some(marker.trim().parse::<i64>().map_err(|_| {
                 invalid_parameter(crate::state::INVALID_PAGINATION_KEY_MESSAGE.to_string())
             })?),
@@ -240,47 +240,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A layer name nobody has published under holds no version, so there is nothing
         // to report for it: the listing is empty rather than refused, exactly as a layer
         // whose every version has been deleted reports nothing.
-        //
+        let record = store.layer(&region, &name);
         // "Lists the versions of an Lambda layer" with the newest first, so the store's
         // ascending version keys are walked backwards; "Versions that have been deleted
-        // aren't listed", which is why the entries come from the versions the store still
-        // holds rather than from the layer's version counter.
-        let entries: Vec<LayerVersionsListItem> = store
-            .layer(&region, &name)
+        // aren't listed", which is why the order is over the versions the store still
+        // holds rather than over the layer's version counter. This is the order the
+        // MARKER names a place in and the order `MaxItems` counts along — both are about
+        // the layer's versions, not about the entries a filter left, which is why the
+        // filters are applied further down.
+        let ordered: Vec<&crate::state::LayerVersionRecord> = record
+            .map(|record| record.versions.values().rev().collect())
+            .unwrap_or_default();
+
+        // The marker names the version the page starts AT: the first version of the order
+        // whose number does not exceed it, so a marker naming a version the layer no
+        // longer holds continues at the next one below it rather than refusing.
+        let start = match start_at {
+            Some(marker) => ordered
+                .iter()
+                .position(|version| version.version <= marker)
+                .unwrap_or(ordered.len()),
+            None => 0,
+        };
+        // "The maximum number of versions to return" bounds how far along the order this
+        // page reaches, counted over the layer's versions themselves: the page covers at
+        // most `MaxItems` of them, and the compatibility filters then report the ones
+        // among those that match. So a page can report fewer entries than `MaxItems` —
+        // none at all, even — while versions matching the filters remain further down the
+        // order, which is what the marker below is handed back for.
+        let scanned = match ordered.get(start..) {
+            Some(remaining) => &remaining[..page_size.min(remaining.len())],
+            None => &[][..],
+        };
+
+        // "Specify a runtime identifier to list only versions that indicate that they're
+        // compatible with that runtime. Specify a compatible architecture to include only
+        // layer versions that are compatible with that architecture": the filters narrow
+        // the versions this page covers, each judged by what it itself declares.
+        let entries: Vec<LayerVersionsListItem> = record
             .map(|record| {
-                record
-                    .versions
-                    .values()
-                    .rev()
+                scanned
+                    .iter()
                     .filter(|version| version.is_compatible_with(runtime, architecture))
                     .map(|version| record.version_summary(version))
                     .collect()
             })
             .unwrap_or_default();
 
-        let start = match start_after {
-            Some(after) => entries
-                .iter()
-                .position(|entry| entry.version < after)
-                .unwrap_or(entries.len()),
-            None => 0,
-        };
-        let page = match entries.get(start..) {
-            Some(remaining) => &remaining[..page_size.min(remaining.len())],
-            None => &[][..],
-        };
-        let truncated = start + page.len() < entries.len();
-
         Ok(ListLayerVersionsOutput {
-            layer_versions: Some(page.to_vec()),
+            layer_versions: Some(entries),
             // "A pagination token returned when the response doesn't contain all
-            // versions" — so it is absent on the last page, and it is the version number
-            // of the last entry THIS page reported, which is what the next page continues
-            // after.
-            next_marker: page
-                .last()
-                .filter(|_| truncated)
-                .map(|entry| entry.version.to_string()),
+            // versions" — so it is the number of the first version this page did NOT
+            // cover, which the next call continues at, and it is absent once the page
+            // reached the oldest version the layer holds. What it reports on is the order
+            // rather than the entries: a page whose filters left nothing still hands back
+            // the place to continue from, because versions below it remain unseen.
+            next_marker: ordered
+                .get(start + scanned.len())
+                .map(|version| version.version.to_string()),
         })
     }
 }

@@ -660,11 +660,12 @@ async fn list_layer_versions_pages_newest_to_oldest() {
         );
     }
 
-    // A marker past the newest version reports every version; one at the oldest reports
-    // nothing after it, and neither hands out a further token.
+    // A marker names the version the page STARTS at, so one past the newest version
+    // reports every version and one at the oldest reports that version alone; neither
+    // hands out a further token, because both pages reach the end of the order.
     for (case, marker, expected_page) in [
         ("above the newest", total + 1, expected.clone()),
-        ("at the oldest", 1, Vec::new()),
+        ("at the oldest", 1, vec![1]),
     ] {
         let answer = list_versions(&router, REGION, name, &format!("?Marker={marker}")).await;
         assert_eq!(
@@ -680,6 +681,267 @@ async fn list_layer_versions_pages_newest_to_oldest() {
             "case Marker {case}: expected versions {expected_page:?}, got {numbers:?}"
         );
         assert_member(case, &answer.json(), "NextMarker", None);
+    }
+}
+
+/// One row of the page-window table: the query one page is asked with, the versions that
+/// page must report and the marker it must hand back.
+struct PageCase {
+    /// The case name.
+    case: &'static str,
+    /// The query string the page is asked with.
+    query: &'static str,
+    /// The version numbers the page must report, newest first.
+    expected: Vec<i64>,
+    /// The `NextMarker` the page must hand back, or `None` when it must carry none.
+    next_marker: Option<&'static str>,
+}
+
+/// The `Version` numbers of the entries in one listing body.
+fn numbers_in(case: &str, body: &Value) -> Vec<i64> {
+    body.get("LayerVersions")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a LayerVersions array, got {body}"))
+        .iter()
+        .map(|item| {
+            item.get("Version").and_then(Value::as_i64).unwrap_or_else(|| {
+                panic!("case {case:?}: a listed version must carry a Version, got {item}")
+            })
+        })
+        .collect()
+}
+
+/// Publish the five versions the page-window suites below page over, each declaring its
+/// own compatibility so every filter selects a different subset of them. The runtime and
+/// architecture values are entries of the model's own `Runtime` and `Architecture` enums
+/// (`smithy_query(query="shape",shape="Runtime,Architecture")`).
+async fn publish_five_versions(router: &MultiServiceRouter, name: &str) {
+    for body in [
+        // 1: a runtime and an architecture the newer versions share.
+        json!({
+            "Content": inline_content(32),
+            "CompatibleRuntimes": ["python3.12"],
+            "CompatibleArchitectures": ["x86_64"],
+        }),
+        // 2: an architecture alone, so a runtime filter cannot select it.
+        json!({
+            "Content": inline_content(64),
+            "CompatibleArchitectures": ["arm64"],
+        }),
+        // 3: both, and both values of each.
+        json!({
+            "Content": inline_content(96),
+            "CompatibleRuntimes": ["python3.12", "nodejs22.x"],
+            "CompatibleArchitectures": ["x86_64", "arm64"],
+        }),
+        // 4: a runtime alone, so an architecture filter cannot select it.
+        json!({
+            "Content": inline_content(128),
+            "CompatibleRuntimes": ["nodejs22.x"],
+        }),
+        // 5: the newest version declares neither, so no filtered page reports it.
+        json!({ "Content": inline_content(160) }),
+    ] {
+        publish(router, REGION, name, &body).await;
+    }
+}
+
+/// `MaxItems` counts along the layer's VERSIONS and the compatibility filters then narrow
+/// the versions that page covers, so a page reports at most `MaxItems` entries and can
+/// report fewer — none at all — while versions matching the filters remain further down;
+/// `Marker` names the version the page starts AT; and `NextMarker` is the number of the
+/// first version the page did not cover, whatever the filters left.
+///
+/// The rows differ along every axis the rule generalises over: the page size (one version,
+/// several, the published `MaxItems` maximum, and a size covering every version), whether
+/// the page starts at a marker and where in the order that marker points, and which
+/// compatibility filter narrows it (neither, the runtime, the architecture) — including
+/// the pages whose filters leave nothing, which still hand back the place to continue
+/// from, and the pages that reach the oldest version, which hand back nothing.
+#[tokio::test]
+async fn max_items_counts_the_versions_a_page_covers_and_the_filters_narrow_them() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    let name = "windowed";
+    publish_five_versions(&router, name).await;
+
+    let cases = vec![
+        PageCase {
+            case: "one version, no filter",
+            query: "?MaxItems=1",
+            expected: vec![5],
+            next_marker: Some("4"),
+        },
+        PageCase {
+            case: "two versions, runtime filter matching the older of them",
+            query: "?MaxItems=2&CompatibleRuntime=nodejs22.x",
+            expected: vec![4],
+            next_marker: Some("3"),
+        },
+        PageCase {
+            // The newest version declares no runtime, so the page this covers reports
+            // nothing — and still names the version the next page starts at.
+            case: "one version, runtime filter matching nothing it covers",
+            query: "?MaxItems=1&CompatibleRuntime=nodejs22.x",
+            expected: vec![],
+            next_marker: Some("4"),
+        },
+        PageCase {
+            case: "marker-started page under an architecture filter",
+            query: "?Marker=4&MaxItems=2&CompatibleArchitecture=arm64",
+            expected: vec![3],
+            next_marker: Some("2"),
+        },
+        PageCase {
+            case: "marker-started page covering the rest of the order",
+            query: "?Marker=3",
+            expected: vec![3, 2, 1],
+            next_marker: None,
+        },
+        PageCase {
+            case: "marker-started page truncated above the oldest version",
+            query: "?Marker=3&MaxItems=2",
+            expected: vec![3, 2],
+            next_marker: Some("1"),
+        },
+        PageCase {
+            case: "every version covered, architecture filter",
+            query: "?MaxItems=5&CompatibleArchitecture=x86_64",
+            expected: vec![3, 1],
+            next_marker: None,
+        },
+        PageCase {
+            case: "three versions covered, runtime filter",
+            query: "?MaxItems=3&CompatibleRuntime=python3.12",
+            expected: vec![3],
+            next_marker: Some("2"),
+        },
+        PageCase {
+            case: "marker-started page covering one version the filter excludes",
+            query: "?Marker=2&MaxItems=1&CompatibleRuntime=python3.12",
+            expected: vec![],
+            next_marker: Some("1"),
+        },
+        PageCase {
+            case: "marker at the oldest version",
+            query: "?Marker=1&MaxItems=1",
+            expected: vec![1],
+            next_marker: None,
+        },
+        PageCase {
+            // The published `MaxItems` maximum covers more versions than the layer holds.
+            case: "the published maximum page size",
+            query: "?MaxItems=50",
+            expected: vec![5, 4, 3, 2, 1],
+            next_marker: None,
+        },
+    ];
+
+    for case in &cases {
+        let answer = list_versions(&router, REGION, name, case.query).await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {:?}: expected 200, got {} {}",
+            case.case,
+            answer.status,
+            answer.text()
+        );
+        let body = answer.json();
+        let numbers = numbers_in(case.case, &body);
+        assert_eq!(
+            numbers, case.expected,
+            "case {:?}: expected versions {:?}, got {numbers:?}",
+            case.case, case.expected
+        );
+        assert_member(
+            case.case,
+            &body,
+            "NextMarker",
+            case.next_marker.map(|marker| json!(marker)),
+        );
+    }
+
+    // A marker naming a version the layer no longer holds names no place of its own, so
+    // the page starts at the first version below it.
+    let gapped = "windowed-gap";
+    publish_five_versions(&router, gapped).await;
+    delete_version(&router, REGION, gapped, 4).await;
+    let numbers = listed_numbers(&router, REGION, gapped, "?Marker=4&MaxItems=2").await;
+    assert_eq!(
+        numbers,
+        vec![3, 2],
+        "case \"marker at a deleted version\": expected versions [3, 2], got {numbers:?}"
+    );
+}
+
+/// A filtered walk reports every matching version exactly once, newest to oldest, however
+/// small the pages are: a page whose filters left nothing still carries the marker the
+/// walk continues from, so the versions below it are not lost.
+///
+/// The rows differ along the page size — one version at a time up to one covering every
+/// version the layer holds — and along the filter the walk narrows by: each runtime and
+/// each architecture the versions declare, and a value no version declares.
+#[tokio::test]
+async fn a_filtered_paged_walk_reports_every_matching_version_once() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+
+    let name = "walked";
+    publish_five_versions(&router, name).await;
+
+    // (the filter, the versions declaring it, newest first)
+    let filters: [(&str, Vec<i64>); 5] = [
+        ("CompatibleRuntime=python3.12", vec![3, 1]),
+        ("CompatibleRuntime=nodejs22.x", vec![4, 3]),
+        // An entry of the `Runtime` enum no version here declares selects nothing.
+        ("CompatibleRuntime=java21", vec![]),
+        ("CompatibleArchitecture=arm64", vec![3, 2]),
+        ("CompatibleArchitecture=x86_64", vec![3, 1]),
+    ];
+
+    for (filter, expected) in &filters {
+        for page_size in 1..=5_usize {
+            let case = format!("filter {filter:?} at page size {page_size}");
+            let mut seen: Vec<i64> = Vec::new();
+            let mut marker: Option<String> = None;
+            let mut pages = 0_usize;
+            loop {
+                pages += 1;
+                assert!(
+                    pages <= 8,
+                    "case {case}: paging did not terminate after {pages} pages"
+                );
+                let query = match &marker {
+                    Some(marker) => format!("?MaxItems={page_size}&{filter}&Marker={marker}"),
+                    None => format!("?MaxItems={page_size}&{filter}"),
+                };
+                let answer = list_versions(&router, REGION, name, &query).await;
+                assert_eq!(
+                    answer.status,
+                    200,
+                    "case {case}: expected 200, got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+                let body = answer.json();
+                let page = numbers_in(&case, &body);
+                assert!(
+                    page.len() <= page_size,
+                    "case {case}: a page reports at most {page_size} versions, got {page:?}"
+                );
+                seen.extend(page);
+                match body.get("NextMarker").and_then(Value::as_str) {
+                    Some(next) => marker = Some(next.to_string()),
+                    None => break,
+                }
+            }
+            assert_eq!(
+                &seen, expected,
+                "case {case}: expected every matching version once, newest first, got {seen:?}"
+            );
+        }
     }
 }
 
