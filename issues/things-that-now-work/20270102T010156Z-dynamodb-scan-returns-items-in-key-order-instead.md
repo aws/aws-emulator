@@ -27,6 +27,37 @@ Issue-Commit: 216357c97186ac76d1beae7442f2f86a0001e621
 
 > _Note: this issue was identified against the code base at commit `216357c97186ac76d1beae7442f2f86a0001e621`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution: all seven causes are DECLINED — the sixth re-file of these same fixtures, after
+> `20261204T135837Z-dynamodb-scan-serves-items-in-the-wrong-order.md`,
+> `20261228T023451Z-dynamodb-scan-item-enumeration-order-diverges-from-the.md`,
+> `20261219T221849Z-dynamodb-scan-enumerates-items-in-an-order-other.md`,
+> `20261216T234538Z-dynamodb-scan-and-partiql-select-return-items-in.md` and
+> `20261120T225636Z-dynamodb-scan-partition-ordering-and-parallel-scan-segment.md`, each of which
+> reached the same conclusion. All seven ask for WHERE a given partition key sits in the key space:
+> which POSITION of the served sequence it takes (causes 4-7) and which SEGMENT of a fan-out reads it
+> (causes 1-3) are two readings of that one placement. The issue states itself that neither is
+> modelled, and the only published statement about the placement is that it is the output of the
+> service's INTERNAL hash function over the partition key — published nowhere and derivable from
+> neither the request, the model nor the stored state. This round searched for that function again
+> rather than asserting it cannot be found: 11 hash families (md5, sha1, the whole sha2 family,
+> fnv-1a, the Java word hash, murmur3 at two seeds, crc32) over five serializations of a key value,
+> four readings of each digest, both directions, and — for the hypothesis that the recorded order is
+> a Java-style bucket walk — twelve bucket widths, about 5,300 candidate placements in all, scored
+> against the relative order the two ordering fixtures pin for the keys they name. Not one
+> reproduced both of them; the handful that reproduced either are the false positives a search this
+> wide expects. Choosing a variant until one fixture's keys landed as recorded would be fitting that
+> recording, not a rule a client can hold the service to. What a paging or parallel-scan client CAN
+> hold it to is implemented (`src/ops/scan.rs`: the walk ordered by `state::partition_hash`, and
+> `Segmentation::owns` dividing that same space into one contiguous block per segment, applied
+> before the `Limit` cut, the filter and the projection) and is pinned by
+> `tests/all/scan_unfiltered_walk_order.rs`, `scan_filtered_walk_order_and_limit.rs`,
+> `scan_key_space_walk.rs`, `scan_segment_partitions.rs`, `scan_segment_key_types_and_fan_out.rs`,
+> `scan_segment_drawn_partitions.rs`, `scan_parallel_paging_contract.rs` and — added here, over the
+> dimension none of them read — `tests/all/scan_placement_follows_the_key_alone.rs`, which pins that
+> both readings of the placement are a function of the partition key VALUE and of nothing else about
+> the table that holds it. A later sweep that re-files these steps should read this paragraph and
+> close the re-file instead of re-deriving it._
+
 ## Operation
 Scan
 
