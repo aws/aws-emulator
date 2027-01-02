@@ -373,29 +373,19 @@ async fn lowering_the_qualifying_rule_while_the_setting_stands_is_refused() {
     }
 }
 
-/// The error type a save that supplies a field its namespace does not offer answers with,
-/// and the two halves of that refusal's sentence: it states that the request carries such
-/// fields and ends with what cannot be done with them, the field names the request supplied
-/// being the only variable part between them.
-const UNAVAILABLE_FIELD_HEAD: &str = "Your request contains fields";
+/// The sentence a save that supplies a field its namespace does not offer is refused with:
+/// fixed text end to end, stated about the request and naming neither the field nor the
+/// feature it belongs to.
+const UNAVAILABLE_FIELD_SENTENCE: &str =
+    "Your request contains fields that belong to a feature you are not allowed to use.";
 
-/// The tail of that same sentence.
-const UNAVAILABLE_FIELD_TAIL: &str = "not allowed to use.";
-
-/// The refusal of a field the namespace does not offer must state the sentence and name the
-/// member the request supplied between its head and its tail.
-fn assert_names_the_unavailable_field(body: &Value, field: &str, case: &str) {
+/// The refusal of a field the namespace does not offer must state exactly that sentence,
+/// with nothing of the request spliced into it.
+fn assert_states_the_unavailable_field_sentence(body: &Value, case: &str) {
     let message = error_message(body);
-    assert!(
-        message.starts_with(UNAVAILABLE_FIELD_HEAD)
-            && message.ends_with(UNAVAILABLE_FIELD_TAIL),
-        "case {case:?}: the refusal must begin {UNAVAILABLE_FIELD_HEAD:?} and end \
-         {UNAVAILABLE_FIELD_TAIL:?}, got {message:?}"
-    );
-    assert!(
-        message.contains(field),
-        "case {case:?}: the refusal must name the field {field:?} the request supplied, got \
-         {message:?}"
+    assert_eq!(
+        message, UNAVAILABLE_FIELD_SENTENCE,
+        "case {case:?}: expected {UNAVAILABLE_FIELD_SENTENCE:?}, got {message:?}"
     );
 }
 
@@ -468,11 +458,7 @@ async fn the_injection_setting_is_keyed_only_for_a_cloudfront_distribution() {
                     INVALID_OPERATION,
                     "case {case:?}: expected {INVALID_OPERATION}, got {answered}"
                 );
-                assert_names_the_unavailable_field(
-                    &answered,
-                    "ChallengeJavascriptSdkInjection",
-                    &case,
-                );
+                assert_states_the_unavailable_field_sentence(&answered, &case);
             }
             // Nothing was stored.
             let listed = waf.ok("ListWebACLs", json!({ "Scope": scope })).await;
@@ -531,7 +517,7 @@ async fn an_update_cannot_supply_the_injection_setting_on_a_regional_web_acl() {
             INVALID_OPERATION,
             "case {case:?}: expected {INVALID_OPERATION}, got {answered}"
         );
-        assert_names_the_unavailable_field(&answered, "ChallengeJavascriptSdkInjection", &case);
+        assert_states_the_unavailable_field_sentence(&answered, &case);
         assert!(
             answered["NextLockToken"].is_null(),
             "case {case:?}: a refused update hands back no lock token, got {answered}"

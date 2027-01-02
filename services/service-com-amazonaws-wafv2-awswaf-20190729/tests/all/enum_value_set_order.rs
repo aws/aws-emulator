@@ -9,7 +9,9 @@
 //! oversize-handling set the two inspection DECISIONS first and the value that keeps
 //! inspecting last, for a match-scope set the whole component, then what is held under a
 //! key, then the key, for the protected-resource kinds the order WAF publishes them in,
-//! and for every other enum the order the model declares it in. The
+//! for the pre-parse transformations, the data-protection actions, the protected field
+//! types and the body-inspection limits their own stated orders, and for every other enum
+//! the order the model declares it in. The
 //! bracketed list is part of a documented, client-visible string, so it is the same
 //! list wherever the enum appears: every member, every nesting depth and every
 //! operation that takes the same enum states it the same way.
@@ -47,6 +49,48 @@ const MATCH_SCOPE_SET: &str = "ALL, VALUE, KEY";
 const RESOURCE_TYPE_SET: &str = "APPLICATION_LOAD_BALANCER, COGNITO_USER_POOL, \
      APP_RUNNER_SERVICE, AGENTCORE_GATEWAY, ELB_PROXY, AMPLIFY, AMPLIFY_GEN_3, \
      VERIFIED_ACCESS_INSTANCE, APPSYNC, API_GATEWAY";
+
+/// The pre-parse transformations as WAF lists them, which is neither the model's declared
+/// order nor alphabetical
+/// (`smithy_query(query="shape",shape="PreParseTextTransformationType")` → `NONE,
+/// URL_DECODE, URL_DECODE_UNI, COMBINE_DUPLICATE_QUERY_ARGS_BY_COMMA,
+/// REPLACE_SEMICOLONS_WITH_AMPERSANDS`).
+const PRE_PARSE_TRANSFORMATION_SET: &str = "COMBINE_DUPLICATE_QUERY_ARGS_BY_COMMA, \
+     REPLACE_SEMICOLONS_WITH_AMPERSANDS, URL_DECODE_UNI, NONE, URL_DECODE";
+
+/// The member path a clause states the first pre-parse transformation's type at.
+const PRE_PARSE_TYPE_PATH: &str = "rules.1.member.statement.sizeConstraintStatement.\
+                                   preParseTextTransformations.1.member.type";
+
+/// The ways stored request data is protected, as WAF lists them: the hash first, where the
+/// model declares the substitution first
+/// (`smithy_query(query="shape",shape="DataProtectionAction")` → `SUBSTITUTION, HASH`).
+const DATA_PROTECTION_ACTION_SET: &str = "HASH, SUBSTITUTION";
+
+/// The body-inspection limits as WAF lists them, which is neither the model's declared order
+/// nor by size (`smithy_query(query="shape",shape="SizeInspectionLimit")` → `KB_8, KB_16,
+/// KB_32, KB_48, KB_64`).
+const SIZE_INSPECTION_LIMIT_SET: &str = "KB_64, KB_32, KB_48, KB_16, KB_8";
+
+/// The protected field types as WAF lists them, which is neither the model's declared order
+/// nor alphabetical (`smithy_query(query="shape",shape="FieldToProtectType")` →
+/// `SINGLE_HEADER, SINGLE_COOKIE, SINGLE_QUERY_ARGUMENT, QUERY_STRING, BODY`).
+const FIELD_TO_PROTECT_TYPE_SET: &str = "BODY, SINGLE_HEADER, QUERY_STRING, \
+     SINGLE_QUERY_ARGUMENT, SINGLE_COOKIE";
+
+/// A `SizeConstraintStatement` over the query arguments whose pre-parse transformations are
+/// `pre_parse`.
+fn size_constraint_with(pre_parse: Value) -> Value {
+    json!({
+        "SizeConstraintStatement": {
+            "FieldToMatch": { "AllQueryArguments": {} },
+            "ComparisonOperator": "GT",
+            "Size": 100,
+            "TextTransformations": [{ "Priority": 0, "Type": "NONE" }],
+            "PreParseTextTransformations": pre_parse,
+        }
+    })
+}
 
 /// One member carrying a value outside its enum's set.
 struct Case {
@@ -322,6 +366,103 @@ fn cases(web_acl_id: &str, lock_token: &str, web_acl_arn: &str) -> Vec<Case> {
             path: "iPAddressVersion",
             set: "IPV4, IPV6",
         },
+        // An enum whose stated order is neither the model's nor alphabetical, at a member
+        // nested inside a list of STRUCTURES.
+        Case {
+            case: "the type of a priced rule's pre-parse transformation",
+            operation: "CheckCapacity",
+            request: json!({
+                "Scope": "REGIONAL",
+                "Rules": [rule(
+                    "pre-parse",
+                    size_constraint_with(json!([
+                        { "Priority": 1, "Type": OUTSIDE_EVERY_SET },
+                    ])),
+                )],
+            }),
+            path: PRE_PARSE_TYPE_PATH,
+            set: PRE_PARSE_TRANSFORMATION_SET,
+        },
+        Case {
+            case: "the SECOND pre-parse transformation of a web ACL rule",
+            operation: "CreateWebACL",
+            request: json!({
+                "Name": "enum-order-pre-parse",
+                "Scope": "REGIONAL",
+                "DefaultAction": { "Allow": {} },
+                "VisibilityConfig": visibility("enum-order-pre-parse"),
+                "Rules": [rule(
+                    "pre-parse",
+                    size_constraint_with(json!([
+                        { "Priority": 1, "Type": "URL_DECODE" },
+                        { "Priority": 2, "Type": OUTSIDE_EVERY_SET },
+                    ])),
+                )],
+            }),
+            path: "rules.1.member.statement.sizeConstraintStatement.\
+                   preParseTextTransformations.2.member.type",
+            set: PRE_PARSE_TRANSFORMATION_SET,
+        },
+        // A TWO-value enum whose stated order is the reverse of the model's, at a member
+        // nested inside a list of structures.
+        Case {
+            case: "the action of a web ACL's data protection",
+            operation: "CreateWebACL",
+            request: json!({
+                "Name": "enum-order-protection",
+                "Scope": "REGIONAL",
+                "DefaultAction": { "Allow": {} },
+                "VisibilityConfig": visibility("enum-order-protection"),
+                "Rules": [],
+                "DataProtectionConfig": {
+                    "DataProtections": [{
+                        "Field": { "FieldType": "SINGLE_HEADER", "FieldKeys": ["authorization"] },
+                        "Action": OUTSIDE_EVERY_SET,
+                    }]
+                },
+            }),
+            path: "dataProtectionConfig.dataProtections.1.member.action",
+            set: DATA_PROTECTION_ACTION_SET,
+        },
+        Case {
+            case: "the field type of a web ACL's data protection",
+            operation: "CreateWebACL",
+            request: json!({
+                "Name": "enum-order-field-type",
+                "Scope": "REGIONAL",
+                "DefaultAction": { "Allow": {} },
+                "VisibilityConfig": visibility("enum-order-field-type"),
+                "Rules": [],
+                "DataProtectionConfig": {
+                    "DataProtections": [{
+                        "Field": { "FieldType": OUTSIDE_EVERY_SET, "FieldKeys": ["authorization"] },
+                        "Action": "SUBSTITUTION",
+                    }]
+                },
+            }),
+            path: "dataProtectionConfig.dataProtections.1.member.field.fieldType",
+            set: FIELD_TO_PROTECT_TYPE_SET,
+        },
+        // An enum at a MAP VALUE's own member, keyed by the resource type the entry names.
+        Case {
+            case: "the body-inspection limit an association entry names",
+            operation: "CreateWebACL",
+            request: json!({
+                "Name": "enum-order-inspection-limit",
+                "Scope": "REGIONAL",
+                "DefaultAction": { "Allow": {} },
+                "VisibilityConfig": visibility("enum-order-inspection-limit"),
+                "Rules": [],
+                "AssociationConfig": {
+                    "RequestBody": {
+                        "API_GATEWAY": { "DefaultSizeInspectionLimit": OUTSIDE_EVERY_SET }
+                    }
+                },
+            }),
+            path: "associationConfig.requestBody.API_GATEWAY.member.\
+                   defaultSizeInspectionLimit",
+            set: SIZE_INSPECTION_LIMIT_SET,
+        },
     ]
 }
 
@@ -425,6 +566,77 @@ async fn the_stated_set_does_not_depend_on_the_value_that_was_refused() {
         assert_eq!(
             got["WebACL"]["Rules"], rules,
             "case {value:?}: a value the set carries must be stored, got {got}"
+        );
+    }
+}
+
+/// A member whose enum is a SUBSET of a wider vocabulary states its own set: a token the
+/// wider text-transformation enum declares and the pre-parse subset does not is outside the
+/// member's set, and the clause lists the subset in WAF's order — and every value the subset
+/// does carry is served.
+#[tokio::test]
+async fn a_token_outside_the_pre_parse_subset_is_refused_with_the_subsets_stated_order() {
+    let waf = Waf::new();
+
+    // Tokens `TextTransformationType` declares that `PreParseTextTransformationType` does
+    // not (`smithy_query(query="shape",shape="TextTransformationType,PreParseTextTransformationType")`).
+    for outside in ["LOWERCASE", "COMPRESS_WHITE_SPACE", "CMD_LINE", "SHA256"] {
+        let (status, body) = waf
+            .call(
+                "CheckCapacity",
+                json!({
+                    "Scope": "REGIONAL",
+                    "Rules": [rule(
+                        "pre-parse",
+                        size_constraint_with(json!([{ "Priority": 1, "Type": outside }])),
+                    )],
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {outside:?}: expected 400, got status {status} and body {body}"
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{outside}' at '{PRE_PARSE_TYPE_PATH}' \
+             failed to satisfy constraint: Member must satisfy enum value set: \
+             [{PRE_PARSE_TRANSFORMATION_SET}]"
+        );
+        let message = body["message"]
+            .as_str()
+            .or_else(|| body["Message"].as_str())
+            .unwrap_or_default();
+        assert_eq!(
+            message, expected,
+            "case {outside:?}: expected {expected:?}, got {message:?} in body {body}"
+        );
+    }
+
+    // Every value the subset DOES carry is served and reads back: the clause above is about
+    // the value being outside the set, nothing else.
+    for value in [
+        "NONE",
+        "URL_DECODE",
+        "URL_DECODE_UNI",
+        "COMBINE_DUPLICATE_QUERY_ARGS_BY_COMMA",
+        "REPLACE_SEMICOLONS_WITH_AMPERSANDS",
+    ] {
+        let acl_name = format!("pre-parse-{}", value.to_lowercase());
+        let rules = json!([rule(
+            "pre-parse",
+            size_constraint_with(json!([{ "Priority": 1, "Type": value }])),
+        )]);
+        let (acl_id, _arn, _lock) =
+            create_web_acl(&waf, "REGIONAL", &acl_name, rules.clone()).await;
+        let got = waf
+            .ok(
+                "GetWebACL",
+                json!({ "Name": &acl_name, "Scope": "REGIONAL", "Id": &acl_id }),
+            )
+            .await;
+        assert_eq!(
+            got["WebACL"]["Rules"], rules,
+            "case {value:?}: a value the subset carries must be stored, got {got}"
         );
     }
 }

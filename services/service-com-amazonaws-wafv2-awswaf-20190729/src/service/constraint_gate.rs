@@ -71,7 +71,10 @@ use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtRespons
 use ::aws_smithy_schema::Schema;
 use ::aws_smithy_schema_server::ProtocolError;
 use ::service_common::unapplied_patterns::stated_together;
-use ::service_common::validation::{refusing_violations_with_mapped_echoes, SubmittedEcho};
+use ::service_common::validation::{
+    modelled_instant, refusing_violations_with_mapped_echoes_printing, PrintedStructures,
+    SubmittedEcho,
+};
 use ::service_common::validation_message::{
     quoting_the_submitted_collection, quoting_the_whole_submitted_value,
 };
@@ -97,9 +100,18 @@ pub(super) fn stated_refusal<Inner: Operation>(
     // The lists come back beside the violations from the ONE read of the request: a
     // clause stated AT a collection member quotes the value that member held, which no
     // violation carries, and a clause about a collection's own `@length` quotes it from
-    // the echo recorded for that member.
-    let (refusing, submitted) =
-        refusing_violations_with_mapped_echoes::<Inner>(svc.definition().protocol(), req);
+    // the echo recorded for that member. The collection is RENDERED from the member
+    // positions the walk reached rather than rebuilt from the request's string leaves, so a
+    // list whose elements are STRUCTURES is quoted too — each element printed over every
+    // member its shape declares, an unset one as `null`, which is the form this service
+    // renders a structure in everywhere else (`crate::state::rendered_structure`). An
+    // instant keeps the form the model spells on the wire.
+    let (refusing, submitted) = refusing_violations_with_mapped_echoes_printing::<Inner>(
+        svc.definition().protocol(),
+        req,
+        PrintedStructures::MembersDeclared,
+        modelled_instant,
+    );
     // The requirement that walk DECLARES and does not apply: a free-text member's open
     // expression, which WAF's own validator measures against the whole value
     // ([`super::applied_patterns`]). It is collected here so that one request breaking both

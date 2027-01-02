@@ -234,8 +234,9 @@ fn scope_offers_injection(scope: &str) -> bool {
 /// The `AssociationConfig` members a save SUPPLIED that the namespace it names does not
 /// offer, named as the request wrote them.
 ///
-/// One list rather than one judgement per member, because the refusal states which fields it
-/// is about ([`unavailable_fields_exception`]) and one request can supply more than one.
+/// One list rather than one judgement per member, because one request can supply more than
+/// one and the whole set is judged together before anything is written
+/// ([`unavailable_field_refusal`]).
 fn unavailable_fields(scope: &str, association_config: &AssociationConfig) -> Vec<&'static str> {
     let mut unavailable: Vec<&'static str> = Vec::new();
     if association_config
@@ -248,21 +249,26 @@ fn unavailable_fields(scope: &str, association_config: &AssociationConfig) -> Ve
     unavailable
 }
 
+/// The one sentence WAF answers a request that carries fields belonging to a feature the
+/// caller may not use: fixed text end to end, naming neither the fields nor the feature.
+///
+/// It is stated about the REQUEST and not about a member, so nothing of the request or of
+/// state reaches it — a caller is told that the call carries such fields, and which ones is
+/// not part of the sentence.
+const DISALLOWED_FEATURE_FIELDS: &str =
+    "Your request contains fields that belong to a feature you are not allowed to use.";
+
 /// `WAFInvalidOperationException` as WAF returns it for a request that supplied fields the
-/// namespace it saves into does not offer: the sentence states that the request carries such
-/// fields and names them.
+/// namespace it saves into does not offer: [`DISALLOWED_FEATURE_FIELDS`], whichever fields
+/// those were.
 ///
 /// It is the modelled `WAFInvalidOperationException` ("the operation isn't valid") rather
 /// than a bad-parameter one, the refusal for a call the configuration cannot support: every
 /// member the request carries is well formed on its own, and the scope it named is a value
 /// the enum declares — what cannot be done is supplying that field under that namespace.
-/// The fields are the only variable part of the sentence, taken from the request.
-pub fn unavailable_fields_exception(fields: &[&str]) -> WAFInvalidOperationException {
+pub fn unavailable_fields_exception() -> WAFInvalidOperationException {
     WAFInvalidOperationException {
-        message: Some(format!(
-            "Your request contains fields {} that are not allowed to use.",
-            fields.join(", ")
-        )),
+        message: Some(DISALLOWED_FEATURE_FIELDS.to_string()),
     }
 }
 
@@ -279,7 +285,7 @@ pub fn unavailable_field_refusal(
     association_config: Option<&AssociationConfig>,
 ) -> Option<WAFInvalidOperationException> {
     let fields = unavailable_fields(scope, association_config?);
-    (!fields.is_empty()).then(|| unavailable_fields_exception(&fields))
+    (!fields.is_empty()).then(unavailable_fields_exception)
 }
 
 /// The refusal a save earns from the `AssociationConfig` it carries, or `None` when every
@@ -608,12 +614,10 @@ mod tests {
             );
             if let Some(unavailable) = unavailable {
                 let message = unavailable.message.unwrap_or_default();
-                assert!(
-                    message.starts_with("Your request contains fields")
-                        && message.ends_with("not allowed to use.")
-                        && message.contains(FIELD_CHALLENGE_JAVASCRIPT_SDK_INJECTION),
-                    "case {case:?}: expected the sentence naming the supplied field, got \
-                     {message:?}"
+                assert_eq!(
+                    message, DISALLOWED_FEATURE_FIELDS,
+                    "case {case:?}: expected WAF's own fixed sentence \
+                     {DISALLOWED_FEATURE_FIELDS:?}, got {message:?}"
                 );
             }
             // Within the namespace that does offer it, the key is judged by the same

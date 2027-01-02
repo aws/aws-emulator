@@ -83,7 +83,19 @@ pub fn full_match_pattern(pattern: &str) -> String {
 /// the protected-resource kinds neither as the model declares them nor alphabetically
 /// (`smithy_query(query="shape",shape="ResourceType")` → `APPLICATION_LOAD_BALANCER,
 /// API_GATEWAY, APPSYNC, COGNITO_USER_POOL, APP_RUNNER_SERVICE,
-/// VERIFIED_ACCESS_INSTANCE, AMPLIFY, AMPLIFY_GEN_3, ELB_PROXY, AGENTCORE_GATEWAY`).
+/// VERIFIED_ACCESS_INSTANCE, AMPLIFY, AMPLIFY_GEN_3, ELB_PROXY, AGENTCORE_GATEWAY`); and
+/// it lists the pre-parse transformations neither as the model declares them nor
+/// alphabetically
+/// (`smithy_query(query="shape",shape="PreParseTextTransformationType")` → `NONE,
+/// URL_DECODE, URL_DECODE_UNI, COMBINE_DUPLICATE_QUERY_ARGS_BY_COMMA,
+/// REPLACE_SEMICOLONS_WITH_AMPERSANDS`); it lists the two ways stored request data is
+/// protected with the hash first, while the model declares the substitution first
+/// (`smithy_query(query="shape",shape="DataProtectionAction")` → `SUBSTITUTION, HASH`); and
+/// it lists the body-inspection limits and the protected field types neither as the model
+/// declares them nor by size or alphabetically
+/// (`smithy_query(query="shape",shape="SizeInspectionLimit,FieldToProtectType")` → `KB_8,
+/// KB_16, KB_32, KB_48, KB_64` and `SINGLE_HEADER, SINGLE_COOKIE, SINGLE_QUERY_ARGUMENT,
+/// QUERY_STRING, BODY`).
 ///
 /// Keyed by the value SET rather than by the member the violation was found on: an
 /// enum is identified by its own values, so every member and every operation that
@@ -93,6 +105,15 @@ pub fn full_match_pattern(pattern: &str) -> String {
 const STATED_ENUM_VALUE_ORDER: &[&[&str]] = &[
     &["MATCH", "NO_MATCH", "CONTINUE"],
     &["ALL", "VALUE", "KEY"],
+    &["HASH", "SUBSTITUTION"],
+    &["KB_64", "KB_32", "KB_48", "KB_16", "KB_8"],
+    &[
+        "BODY",
+        "SINGLE_HEADER",
+        "QUERY_STRING",
+        "SINGLE_QUERY_ARGUMENT",
+        "SINGLE_COOKIE",
+    ],
     &[
         "APPLICATION_LOAD_BALANCER",
         "COGNITO_USER_POOL",
@@ -105,30 +126,72 @@ const STATED_ENUM_VALUE_ORDER: &[&[&str]] = &[
         "APPSYNC",
         "API_GATEWAY",
     ],
+    &[
+        "COMBINE_DUPLICATE_QUERY_ARGS_BY_COMMA",
+        "REPLACE_SEMICOLONS_WITH_AMPERSANDS",
+        "URL_DECODE_UNI",
+        "NONE",
+        "URL_DECODE",
+    ],
 ];
 
-/// The structures this service's inputs NEST that declare a collection of constrained
-/// scalars, over which the set a clause states for such a collection's elements is read
-/// ([`element_set_at`]).
+/// Every structure this service's inputs NEST that declares a collection of constrained
+/// scalars, each paired with the member it is HELD UNDER, over which the set a clause
+/// states for such a collection's elements is read ([`element_set_at`]).
 ///
 /// A member schema carries its own traits and not the members of the shape it targets, so
 /// a collection member nested inside a structure is looked up by its own name in the
 /// structure that declares it. The operation's own input answers for every TOP-LEVEL
 /// collection member, so only the nesting structures are listed here. Source: the model's
 /// own structures, as `src/ops/types/shared_types.rs` renders them —
-/// `smithy_query(query="shape",shape="JsonMatchPattern,HeaderMatchPattern,CookieMatchPattern,LoggingConfiguration,ResponseInspectionBodyContains,ResponseInspectionHeader,ResponseInspectionJson,ResponseInspectionStatusCode")`
-/// lists the collections each declares. A member no shape here declares keeps the
-/// framework's own per-element clause, which is the fail-safe direction: a set that is not
-/// read off the model is not stated at all.
-const NESTED_COLLECTION_SHAPES: &[&Schema] = &[
-    crate::ops::types::JSON_MATCH_PATTERN_SCHEMA,
-    crate::ops::types::HEADER_MATCH_PATTERN_SCHEMA,
-    crate::ops::types::COOKIE_MATCH_PATTERN_SCHEMA,
-    crate::ops::types::LOGGING_CONFIGURATION_SCHEMA,
-    crate::ops::types::RESPONSE_INSPECTION_BODY_CONTAINS_SCHEMA,
-    crate::ops::types::RESPONSE_INSPECTION_HEADER_SCHEMA,
-    crate::ops::types::RESPONSE_INSPECTION_JSON_SCHEMA,
-    crate::ops::types::RESPONSE_INSPECTION_STATUS_CODE_SCHEMA,
+/// `smithy_query(query="shape",shape="JsonMatchPattern,HeaderMatchPattern,CookieMatchPattern,LoggingConfiguration,ResponseInspectionBodyContains,ResponseInspectionHeader,ResponseInspectionJson,ResponseInspectionStatusCode,ApplicationAttribute,FieldToProtect,GeoMatchStatement,ApiPatternFilter,MonetizationFilter,EventFilter")`
+/// lists the collections each declares.
+///
+/// The HOLDER is what tells two structures apart that declare a member of the SAME name:
+/// `Values` is declared by the application attribute (`@length(1..64)` on its element), by
+/// the monetization filter (`1..256`) and by the event filter (`1..2048`), so a lookup by
+/// the member name alone would state a set that is not true of the request. It is the
+/// member the structure is reached through, which the clause's own path carries ahead of
+/// the collection ([`holding_member`]) — and a holder more than one of these structures
+/// sits under is resolved by the collection's own name, since no two of them declare the
+/// same member under one holder except the two filters, whose sets differ and which
+/// therefore resolve to nothing ([`element_constraint_set`]).
+///
+/// A member no shape here declares keeps the framework's own per-element clause, which is
+/// the fail-safe direction: a set that is not read off the model is not stated at all.
+const NESTED_COLLECTION_SHAPES: &[(&str, &Schema)] = &[
+    ("matchPattern", crate::ops::types::JSON_MATCH_PATTERN_SCHEMA),
+    ("matchPattern", crate::ops::types::HEADER_MATCH_PATTERN_SCHEMA),
+    ("matchPattern", crate::ops::types::COOKIE_MATCH_PATTERN_SCHEMA),
+    (
+        "loggingConfiguration",
+        crate::ops::types::LOGGING_CONFIGURATION_SCHEMA,
+    ),
+    (
+        "bodyContains",
+        crate::ops::types::RESPONSE_INSPECTION_BODY_CONTAINS_SCHEMA,
+    ),
+    (
+        "header",
+        crate::ops::types::RESPONSE_INSPECTION_HEADER_SCHEMA,
+    ),
+    ("json", crate::ops::types::RESPONSE_INSPECTION_JSON_SCHEMA),
+    (
+        "statusCode",
+        crate::ops::types::RESPONSE_INSPECTION_STATUS_CODE_SCHEMA,
+    ),
+    ("attributes", crate::ops::types::APPLICATION_ATTRIBUTE_SCHEMA),
+    ("field", crate::ops::types::FIELD_TO_PROTECT_SCHEMA),
+    (
+        "geoMatchStatement",
+        crate::ops::types::GEO_MATCH_STATEMENT_SCHEMA,
+    ),
+    (
+        "apiPatternFilters",
+        crate::ops::types::API_PATTERN_FILTER_SCHEMA,
+    ),
+    ("filters", crate::ops::types::MONETIZATION_FILTER_SCHEMA),
+    ("filters", crate::ops::types::EVENT_FILTER_SCHEMA),
 ];
 
 /// The envelope this service answers for `violations`, in WAF's clause order and with
@@ -197,10 +260,47 @@ pub fn constraint_envelope_quoting_collections(
 /// the structures that input nests ([`NESTED_COLLECTION_SHAPES`]).
 fn element_set_at(input_schema: &'static Schema, collection: &str) -> Option<String> {
     let declared = element_constraint_set(&[input_schema], collection).or_else(|| {
-        element_constraint_set(NESTED_COLLECTION_SHAPES, declaring_member(collection))
+        element_constraint_set(&nesting_shapes(collection), declaring_member(collection))
     })?;
     let stated: Vec<String> = declared.into_iter().map(stated_requirement).collect();
     Some(element_set_requirement(&stated))
+}
+
+/// The structures a collection stated at `collection` could be declared by: the ones
+/// [`NESTED_COLLECTION_SHAPES`] lists under the member that HOLDS it
+/// ([`holding_member`]).
+///
+/// More than one may come back — three request components hold a `MatchPattern` — and the
+/// collection's own name then picks which of them declares it; two that declare the same
+/// member with DIFFERENT element constraints resolve to nothing, which is the one safe
+/// answer when the clause's path cannot say which of them the request carried
+/// ([`element_constraint_set`]).
+fn nesting_shapes(collection: &str) -> Vec<&'static Schema> {
+    let Some(holder) = holding_member(collection) else {
+        return Vec::new();
+    };
+    NESTED_COLLECTION_SHAPES
+        .iter()
+        .filter(|(held_under, _)| *held_under == holder)
+        .map(|(_, schema)| *schema)
+        .collect()
+}
+
+/// The member the structure declaring `collection` is itself HELD UNDER: the path's
+/// second-to-last DECLARED member, with the positions the validating walk writes for a
+/// list's elements dropped — `applicationConfig.attributes.1.member.values` is held under
+/// `attributes`, and `loggingConfiguration.logDestinationConfigs` under
+/// `loggingConfiguration`.
+///
+/// `None` for a top-level member, which the operation's own input answers for.
+fn holding_member(collection: &str) -> Option<&str> {
+    let declared: Vec<&str> = collection
+        .split('.')
+        .filter(|segment| {
+            *segment != "member" && !segment.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .collect();
+    declared.len().checked_sub(2).map(|holder| declared[holder])
 }
 
 /// The name a member is DECLARED under: the last segment of the path a clause states it
@@ -418,8 +518,63 @@ mod tests {
         );
     }
 
-    /// A member that breaks its pattern AND a length bound is reported pattern-first,
-    /// however the walk found them.
+    /// The element set a grouped clause nests is read off the structure that DECLARES the
+    /// list, found by the member that holds it — so two structures declaring a member of the
+    /// same name with different element bounds cannot be confused for one another. The rows
+    /// are the three `Values` members this service's shapes declare
+    /// (`smithy_query(query="shape",shape="ApplicationAttribute,MonetizationFilter,EventFilter")`):
+    /// the application attribute's bounds its element `1..64`, and the two filters, which
+    /// sit under one holder and bound theirs `1..256` and `1..2048`, so the clause's path
+    /// cannot say which of them the request carried and no set is stated at all.
+    #[test]
+    fn a_nested_list_takes_the_element_set_of_the_structure_that_declares_it() {
+        let rows: &[(&str, &str, &'static Schema, Option<&str>)] = &[
+            (
+                "an application attribute's values, on the create",
+                "applicationConfig.attributes.1.member.values",
+                crate::ops::types::CREATE_WEB_ACL_INPUT_SCHEMA,
+                Some(
+                    "Member must satisfy constraint: [Member must have length less than or \
+                     equal to 64, Member must have length greater than or equal to 1]",
+                ),
+            ),
+            (
+                "an application attribute's values, on the update",
+                "applicationConfig.attributes.2.member.values",
+                crate::ops::types::UPDATE_WEB_ACL_INPUT_SCHEMA,
+                Some(
+                    "Member must satisfy constraint: [Member must have length less than or \
+                     equal to 64, Member must have length greater than or equal to 1]",
+                ),
+            ),
+            (
+                "a protected field's keys",
+                "dataProtectionConfig.dataProtections.1.member.field.fieldKeys",
+                crate::ops::types::CREATE_WEB_ACL_INPUT_SCHEMA,
+                Some(
+                    "Member must satisfy constraint: [Member must have length less than or \
+                     equal to 64, Member must have length greater than or equal to 1, \
+                     Member must satisfy regular expression pattern: .*\\S.*]",
+                ),
+            ),
+            (
+                "an event filter's values, whose holder two shapes declare",
+                "filters.1.member.values",
+                crate::ops::types::LIST_EVENTS_INPUT_SCHEMA,
+                None,
+            ),
+        ];
+        for (case, collection, input_schema, expected) in rows {
+            let stated = element_set_at(input_schema, collection);
+            assert_eq!(
+                stated.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// A member that breaks its pattern AND a length bound is reported pattern-first,    /// however the walk found them.
     #[test]
     fn a_members_pattern_clause_is_stated_before_its_bounds() {
         let length = Violation {
