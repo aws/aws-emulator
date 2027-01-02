@@ -59,13 +59,11 @@ const BATCHED: &str = "SixClassesBatched";
 const GUARDED: &str = "SixClassesGuarded";
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
-/// here as a literal so the WORDING is what the rows are held to: the verdict and the phrase for
-/// that defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// here as a literal so the WORDING is what the rows are held to: the verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key`-shaped member earns ALONE for the same mismatch, which the message above
-/// states behind its verdict.
+/// The clause a `Key`-shaped member earns for the same mismatch, which the verdict above does
+/// NOT state.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The counted prefix every refusal about a member of a write's own request opens with.
@@ -190,10 +188,11 @@ async fn a_cursor_that_is_no_key_of_the_paged_schema_states_one_fixed_sentence()
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {status} with {body}"
             );
             // Nothing of the token, the schema or the index: the whole message is fixed text for
-            // the class — the verdict and the key schema's own mismatch phrase behind it.
+            // the class — the verdict, with no phrase about a key schema behind it.
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key-schema phrase stands behind the verdict, got {stated:?}"
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key-schema phrase does not stand behind the verdict, got \
+                 {stated:?}"
             );
             for absent in ["pk", "sk", "gpk", "spare", "other", INDEX] {
                 assert!(

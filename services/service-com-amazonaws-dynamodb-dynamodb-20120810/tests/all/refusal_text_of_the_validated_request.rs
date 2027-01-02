@@ -7,7 +7,7 @@
 //! attribute missing, an attribute outside that key schema, or a key attribute whose
 //! `AttributeValue` type is not the one the table's `AttributeDefinitions` declare) is
 //! refused with the FIXED invalid-token verdict, "The provided starting key is invalid", and
-//! the phrase for that defect class behind it — one
+//! nothing else — one
 //! message for the class, with no variable part and nothing of the token in it. The rows span
 //! HOW the token fails to be that key, the
 //! schema
@@ -53,10 +53,8 @@ use crate::emulator::{
 };
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out as a
-/// literal so the WORDING is what the rows are held to: the fixed invalid-token verdict and the
-/// phrase for that defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// literal so the WORDING is what the rows are held to: the fixed invalid-token verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The sibling sentence a token that IS that key but lies outside the comparison the query's
 /// condition draws earns, which RULE A must not borrow.
@@ -64,7 +62,7 @@ const OUTSIDE_THE_PREDICATE: &str = "The provided starting key does not match th
                                      predicate";
 
 /// The clause the schema states for a key that is not the one it declares, which a `Key` MEMBER
-/// earns ALONE — and which a refused resume token states behind its own verdict.
+/// earns — and which a refused resume token does NOT state.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table every row of RULE A pages: a composite primary key, a global secondary index of
@@ -242,11 +240,12 @@ async fn a_malformed_resume_token_states_the_fixed_class_message() {
                 stated, expected,
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
-            // Fixed text for the class: the invalid-token verdict with the key schema's own
-            // mismatch phrase behind it, and nothing the token or the request named.
+            // Fixed text for the class: the invalid-token verdict alone, and nothing the token
+            // or the request named.
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key-schema clause stands behind this verdict, got {stated:?}"
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key-schema clause does not stand behind this verdict, got \
+                 {stated:?}"
             );
             for absent in [
                 "pk",

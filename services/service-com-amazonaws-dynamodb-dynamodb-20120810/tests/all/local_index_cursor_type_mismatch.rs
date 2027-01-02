@@ -11,7 +11,7 @@
 //! the index the request addressed. The BASE table's own cursor has no index for such a
 //! sentence to name, so an element of one stated in another type leaves the token no key of
 //! that schema and earns the invalid-token refusal of that class: "The provided starting key
-//! is invalid: The provided key element does not match the schema".
+//! is invalid".
 //!
 //! A `Query` states that same refusal for EVERY token it cannot place in the schema it pages —
 //! the mistyped
@@ -37,10 +37,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// AWS's refusal of a token that is no key of the schema being paged: the fixed invalid-token
-/// verdict and, behind it, the phrase the key schema states for a key that is not the one it
-/// declares.
-const INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// verdict, which names neither the attribute nor the schema.
+const INVALID: &str = "The provided starting key is invalid";
 
 /// The same message, which is what a mistyped element of a BASE-TABLE cursor earns: the
 /// table's own order has no index for a sentence to name, so the token is simply no key of the

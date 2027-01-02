@@ -746,12 +746,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !forward {
             rows.reverse();
         }
-        // Whether this query's condition admits AT MOST ONE ROW: every element of the key of the
-        // schema it reads pinned to one value, with a SORT element among them where the schema
-        // being read is a secondary index ([`KeyCondition::selects_one_key`]). Read once, because
-        // it decides two things about the same query: that no `ExclusiveStartKey` can restart it,
-        // and that it reports no key for one either.
-        let admits_one_row = condition.selects_one_key(index.is_none());
+        // Whether this query's condition PINS THE WHOLE KEY of the schema it reads: every
+        // element of that key fixed to one value ([`KeyCondition::pins_the_whole_key`]), which
+        // is what makes a token outside the pinned partition a fact about the QUERY rather than
+        // about the boundary it fell outside.
+        let pins_the_whole_key = condition.pins_the_whole_key();
+        // And whether that makes the read ONE ROW the query cannot be restarted from: a key of
+        // the TABLE addresses a single item ("the primary key uniquely identifies each item in
+        // the table"), so a condition pinning every element of it leaves one row and no page;
+        // a secondary index's key addresses as many entries as carry it — an index entry is
+        // addressed by that key TOGETHER WITH the table's — so a read of one stays restartable
+        // however much of the index key the condition pins, and resumes from a cursor inside
+        // its boundaries like any other page ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
+        let admits_one_row = pins_the_whole_key && index.is_none();
         if let Some(start) = input.exclusive_start_key.as_ref() {
             // Read back through the schema this query walks, so a token that is not a
             // key of that schema is the invalid resume token it is
@@ -772,32 +779,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::StartKeyMismatchDetail::InvalidToken,
             )
             .map_err(lift)?;
-            // A condition that pins EVERY element of the schema this query READS leaves at
-            // most one entry for it to evaluate, so the read reports no page to resume from and
-            // there is nothing for a token to name: the refusal is about the QUERY's own shape
-            // rather than about the token, and it is stated AHEAD of the boundary comparisons
-            // below ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]). A caller whose condition admits
-            // one row cannot be helped by a token anywhere, so it is told the query cannot be
-            // restarted instead of being told to move the token.
-            //
-            // Asked over the schema the condition was RESOLVED against, the table's own key and
-            // a secondary index's alike: such a read reports no `LastEvaluatedKey` either (the
-            // page below is not stopped short for it), so this service never hands out a token
-            // for a query it would then refuse.
-            if admits_one_row {
-                return Err(crate::scaffolded::Scaffolded::validation(
-                    START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
-                ));
-            }
             // A page resumes at a key the condition SELECTS — "The primary key of the
             // first item that this operation will evaluate" (`Query$ExclusiveStartKey`)
             // — whichever schema the query walks; a key outside what the condition
             // selects is refused rather than paged from, by the half of the condition
-            // it falls outside ([`KeyCondition::starts_within`]). Asked of the RESTARTABLE
-            // queries alone, which is every condition that leaves a key element free: those
-            // are the reads a token can name a resume point inside or outside of.
-            if let Some(message) = condition.starts_within(table, start).map_err(lift)? {
-                return Err(crate::scaffolded::Scaffolded::validation(message));
+            // it falls outside ([`KeyCondition::starts_within`], [`ConditionHalf::refusal`]).
+            if let Some(half) = condition.starts_within(table, start).map_err(lift)? {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    half.refusal(pins_the_whole_key),
+                ));
+            }
+            // A condition that pins every element of the TABLE's own primary key leaves at most
+            // one item for this query to evaluate, so the read reports no page to resume from
+            // and there is nothing for a token to name, wherever the token points: the refusal
+            // is about the QUERY's own shape rather than about the token.
+            //
+            // A read of a SECONDARY INDEX is never that query: any number of entries can share
+            // one index key, so a token this read's boundaries DO select positions the walk and
+            // the page that follows it is answered, empty when no entry follows
+            // ([`KeyCondition::pins_the_whole_key`]).
+            if admits_one_row {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
+                ));
             }
             // "Use this value to start a new operation, EXCLUDING this value in the
             // new request" (`Query$LastEvaluatedKey`): resume strictly after the key
@@ -868,7 +872,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that there is more data in the result set" (`Query$LastEvaluatedKey`).
         //
         // Except for the query that CANNOT BE RESTARTED: a condition pinning every element of
-        // the schema it reads admits at most one row and is refused any `ExclusiveStartKey`
+        // the table's own primary key admits at most one row and is refused any `ExclusiveStartKey`
         // ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]), so it reports no key for a caller to resume
         // from either — a token this service would turn down is a token it does not hand out.
         let stopped = truncated || crate::state::page_budget_spent(page_size);
@@ -1051,6 +1055,12 @@ const KEY_CONDITION_ASK: usize = 2;
 /// condition, so every client that matches this refusal matches one string whatever it
 /// sent, and it is NOT the invalid-token sentence a token that is no key of the schema
 /// at all gets ([`crate::state::START_KEY_INVALID_MESSAGE`]).
+///
+/// It answers the conditions that draw a partition as a BOUNDARY, which is every condition
+/// that leaves a key element of the schema being read free: one that pins the whole key of
+/// that schema selects a single key of it rather than a range a token could be moved inside
+/// of, so such a token is told about the query's own shape instead
+/// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
 const START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE: &str =
     "The provided starting key is outside query boundaries based on provided conditions";
 
@@ -1062,37 +1072,81 @@ const START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE: &str =
 /// ([`START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE`]), while the comparison on the sort
 /// key is a PREDICATE the resume point has to satisfy, and AWS names that predicate in
 /// the refusal. Fixed text again, naming neither the token nor the comparison.
+///
+/// A predicate is a predicate whatever else the condition pins, so this sentence answers a
+/// token the sort comparison excludes even where the condition pins the whole key of the
+/// schema being read — which the partition half does not
+/// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
 const START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE: &str =
     "The provided starting key does not match the range key predicate";
 
-/// How a `Query` that pins every element of the schema it reads, and still carries an
-/// `ExclusiveStartKey`, is refused.
+/// How a `Query` whose condition pins the WHOLE key of the schema it reads answers an
+/// `ExclusiveStartKey` it has no page for.
 ///
 /// "The primary key of the first item that this operation will evaluate"
 /// (`Query$ExclusiveStartKey`) resumes a walk, and a condition that pins every element of the
-/// schema being read names ONE key of it: the query evaluates at most one entry, so it reports
-/// no `LastEvaluatedKey` and has no page for a token to resume. AWS states that about the
-/// QUERY rather than about the token: fixed text naming neither the member, the token nor the
-/// condition, and neither of the boundary sentences above nor the invalid-token sentence a
-/// token that is no key of the schema earns
+/// key of the schema being read selects ONE key of it rather than a range. AWS states that
+/// about the QUERY rather than about the token: fixed text naming neither the member, the
+/// token nor the condition, and neither of the boundary sentences above nor the invalid-token
+/// sentence a token that is no key of the schema earns
 /// ([`crate::state::START_KEY_INVALID_MESSAGE`]).
 ///
-/// It is stated AHEAD of the comparisons that place a token against the condition's boundaries
-/// ([`KeyCondition::starts_within`]): a query that can return at most one row is not
-/// restartable from ANY token, so where the token falls decides nothing — a caller told
-/// instead that its key is outside the query's boundaries would retry with another key, which
-/// can never succeed. The boundary sentences answer the restartable queries, which is every
-/// condition that leaves a key element of the schema being read free.
+/// It answers a token in TWO positions, and the order is what each of them says about the
+/// token:
 ///
-/// It follows the schema the query READS rather than the table: a condition over a secondary
-/// index that pins every element of that index's key — its partition attribute AND its sort
-/// attribute — is the same fully determined read, and is refused the same way, while an index
-/// keyed on a partition attribute ALONE holds an entry per item carrying that value and a read
-/// of it stays restartable ([`KeyCondition::selects_one_key`] answers what the condition pins
-/// over the schema it was resolved against). A read this sentence answers reports no stop key
-/// either, so this service hands out no token for a query it would then refuse.
+/// * a token outside the PARTITION such a condition pinned, in place of the boundary sentence
+///   ([`START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE`]): that partition is not a range the
+///   caller could move its token inside of, so what is wrong is the query it was sent with.
+///   The SORT comparison keeps its own sentence even then
+///   ([`START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE`]), because a predicate the resume point has
+///   to satisfy stays one whatever the condition pins;
+/// * and a token that condition DOES select, where the key it pinned addresses a single
+///   item — the table's own primary key, "the primary key uniquely identifies each item in the
+///   table": such a query evaluates at most one row, so there is no page to resume and no key
+///   a caller could name instead. A SECONDARY INDEX key addresses no entry on its own — an
+///   index entry is addressed by that key TOGETHER WITH the table's, so as many entries as
+///   carry it share it — so a read of one stays restartable: a token inside the pinned
+///   boundaries positions the walk and the page that follows it is answered, empty when no
+///   entry follows ([`KeyCondition::pins_the_whole_key`] answers what the condition pins over the
+///   schema it was resolved against).
+///
+/// A read this sentence answers in the second position reports no stop key either, so this
+/// service hands out no token for a query it would then refuse.
 const START_KEY_ON_ONE_KEY_QUERY_MESSAGE: &str =
     "The query can return at most one row and cannot be restarted";
+
+/// WHICH half of a key condition an `ExclusiveStartKey` fell outside
+/// ([`KeyCondition::starts_within`]): the two halves are refused separately, and the half is
+/// what the comparison establishes — the SENTENCE each earns is a fact about the condition as a
+/// whole ([`Self::refusal`]), so it is decided there rather than by the comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConditionHalf {
+    /// The PARTITION the condition draws: the token names a partition this query does not read.
+    Partition,
+    /// The comparison on the SORT element: the token is in that partition, and the predicate the
+    /// resume point has to satisfy excludes it.
+    SortPredicate,
+}
+
+impl ConditionHalf {
+    /// The sentence a token outside this half earns, where `pins_the_whole_key` says whether the
+    /// condition fixes every key attribute of the schema being read
+    /// ([`KeyCondition::pins_the_whole_key`]).
+    ///
+    /// The sort comparison is a PREDICATE whatever the condition pins, so it always answers with
+    /// its own sentence ([`START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE`]). The partition is a
+    /// BOUNDARY only while the condition leaves a key element free: a condition that pins the
+    /// whole key selects one key of that schema and draws no partition a caller could move its
+    /// token inside of, so such a token is told about the query's own shape instead
+    /// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
+    fn refusal(self, pins_the_whole_key: bool) -> &'static str {
+        match self {
+            Self::SortPredicate => START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE,
+            Self::Partition if pins_the_whole_key => START_KEY_ON_ONE_KEY_QUERY_MESSAGE,
+            Self::Partition => START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE,
+        }
+    }
+}
 
 /// A comparison one key condition makes against one attribute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1745,22 +1799,22 @@ impl KeyCondition {
     /// A `LastEvaluatedKey` is the key of an item the previous page evaluated, so a
     /// token a caller got from this same condition always passes; one from another
     /// partition, and one whose sort key the comparison excludes, are each refused by
-    /// the half of the condition they fall outside, and the `Some` says which sentence
-    /// that is.
+    /// the half of the condition they fall outside, and the `Some` says WHICH half that was
+    /// ([`ConditionHalf`]) rather than which sentence answers for it — what a token outside the
+    /// PARTITION is told depends on what the condition pinned, which is the caller's to decide
+    /// ([`ConditionHalf::refusal`]).
     ///
-    /// Asked of a RESTARTABLE query alone: a condition that pins every element of the schema
-    /// it reads admits at most one entry, and such a read is refused for its own shape before
-    /// any token is placed against it ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
+    /// Asked of EVERY condition a token was sent with, whatever it pins.
     fn starts_within(
         &self,
         table: &crate::state::Table,
         start: &crate::state::Item,
-    ) -> Result<Option<&'static str>, crate::state::RequestError> {
+    ) -> Result<Option<ConditionHalf>, crate::state::RequestError> {
         if stored_key_value(table, start, &self.partition_name).as_ref() != Some(&self.partition) {
-            return Ok(Some(START_KEY_OUTSIDE_QUERY_BOUNDARIES_MESSAGE));
+            return Ok(Some(ConditionHalf::Partition));
         }
         if !self.matches_equalities(table, start) {
-            return Ok(Some(START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE));
+            return Ok(Some(ConditionHalf::SortPredicate));
         }
         let Some(sort) = self.sort.as_ref() else {
             return Ok(None);
@@ -1769,34 +1823,29 @@ impl KeyCondition {
         if self.matches_sort(actual.as_ref())? {
             return Ok(None);
         }
-        Ok(Some(START_KEY_OUTSIDE_RANGE_PREDICATE_MESSAGE))
+        Ok(Some(ConditionHalf::SortPredicate))
     }
 
-    /// Whether this condition fully determines ONE entry of the schema it reads: every key
-    /// attribute that schema declares pinned to one value, over a key that then names at most
-    /// one entry.
+    /// Whether this condition pins the WHOLE key of the schema it reads: every key attribute
+    /// that schema declares fixed to one value.
     ///
     /// The partition value is always an equality, so what decides the pinning is whether every
     /// RANGE key attribute the schema declares is pinned too — by one of the leading
     /// equalities, or by the comparison on the last attribute the condition constrains
     /// where that comparison is `=`. A schema the condition leaves a range key attribute
-    /// free in selects a RANGE of keys, which is what a page walks.
+    /// free in selects a RANGE of keys, which is what a page walks; a schema keyed on its
+    /// partition attribute ALONE is pinned by the equality every key condition states, whether
+    /// that schema is the table's own key or a secondary index's.
     ///
     /// Asked over the schema the condition was RESOLVED against ([`Self::resolve`]), so a
     /// condition read through a secondary index is answered over that index's own key
-    /// attributes. `names_one_entry_when_pinned` says whether a key of that schema addresses at
-    /// most one entry once the partition equality alone has pinned it: a TABLE's own primary key
-    /// does ("the primary key uniquely identifies each item in the table"), so a table keyed on
-    /// its partition key ALONE has one row for such a query; a secondary index keyed on its
-    /// partition attribute alone holds an entry per item carrying that value — a page of them —
-    /// so a read of one stays restartable and resumes from the token this handler reported, while
-    /// an index whose key names a SORT attribute as well is pinned by equalities on BOTH to one
-    /// entry of its order, which is the read the recorded refusal of an `ExclusiveStartKey` on an
-    /// index states ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]).
-    fn selects_one_key(&self, names_one_entry_when_pinned: bool) -> bool {
-        if !names_one_entry_when_pinned && self.key_names.len() < 2 {
-            return false;
-        }
+    /// attributes.
+    ///
+    /// What a pinned key then MEANS for an `ExclusiveStartKey` is the caller's
+    /// ([`START_KEY_ON_ONE_KEY_QUERY_MESSAGE`]): a key of the TABLE addresses one item, so such
+    /// a query has no page for a token at all, while an index's key addresses as many entries
+    /// as carry it and a token inside the pinned boundaries positions the walk.
+    fn pins_the_whole_key(&self) -> bool {
         self.key_names.iter().all(|name| {
             *name == self.partition_name
                 || self.equalities.iter().any(|(pinned, _)| pinned == name)

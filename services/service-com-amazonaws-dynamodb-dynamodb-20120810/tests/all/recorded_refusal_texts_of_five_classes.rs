@@ -72,10 +72,8 @@ const PAGED: &str = "FiveClassesPaged";
 const PAGED_INDEX: &str = "ByGpk";
 
 /// AWS's whole refusal of such a token, written out here as a literal rather than read off the
-/// crate under test: the verdict, a colon, and the phrase the key schema states for a key that is
-/// not the one it declares.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// crate under test: the verdict, whole, with nothing behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// An emulator holding that table, ACTIVE, with one stored item.
 async fn paged() -> MultiServiceRouter {
@@ -616,20 +614,26 @@ async fn queried() -> MultiServiceRouter {
 async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
     let router = queried().await;
 
-    // Each row: the request, which pins every element of the key of the schema it READS. They
-    // span the
+    // Each row: the request, which pins every element of the key of the schema it READS, and the
+    // sentence it earns. They span the
     // SCHEMA (a table keyed on its partition key alone, a composite table, a composite global
     // index and a local one), WHERE the token
     // falls — the key the condition selects, a key of
     // another partition, a key the sort equality excludes — and which generation of the
     // key-condition member states the condition.
-    let rows: Vec<(&str, Value)> = vec![
+    //
+    // A key of the TABLE names one item, so such a query has no page for a token wherever it
+    // points; a token outside the PARTITION a fully pinned condition drew earns that same
+    // sentence, since that partition is no boundary a caller could move a token inside of; and
+    // the comparison on a SORT element stays the predicate it is, keeping its own sentence.
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "a table keyed on its partition key alone, the token it selects",
             json!({"TableName": ONE_KEY,
                    "KeyConditionExpression": "pk = :p",
                    "ExpressionAttributeValues": {":p": {"S": "one"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}}}),
+            AT_MOST_ONE_ROW,
         ),
         (
             "the same table with a token in another partition",
@@ -637,6 +641,7 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
                    "KeyConditionExpression": "pk = :p",
                    "ExpressionAttributeValues": {":p": {"S": "one"}},
                    "ExclusiveStartKey": {"pk": {"S": "other"}}}),
+            AT_MOST_ONE_ROW,
         ),
         (
             "a composite key pinned by two equalities, the token it selects",
@@ -644,13 +649,18 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
                    "KeyConditionExpression": "pk = :p AND sk = :s",
                    "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "sk": {"N": "1"}}}),
+            AT_MOST_ONE_ROW,
         ),
         (
+            // The comparison on the sort element is a PREDICATE the resume point has to
+            // satisfy, whatever else the condition pins, so a token it excludes is refused by
+            // that predicate rather than for the query's shape.
             "the same condition with a token its sort equality excludes",
             json!({"TableName": TWO_KEYS,
                    "KeyConditionExpression": "pk = :p AND sk = :s",
                    "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "sk": {"N": "2"}}}),
+            OUTSIDE_PREDICATE,
         ),
         (
             "the same condition through the legacy key-conditions map",
@@ -659,26 +669,43 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
                        "sk": {"ComparisonOperator": "EQ", "AttributeValueList": [{"N": "1"}]},
                    },
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "sk": {"N": "1"}}}),
+            AT_MOST_ONE_ROW,
         ),
         (
-            // A composite GLOBAL index pinned whole: the condition names one entry of the order
-            // that index holds its entries in, so the read is refused for the same query shape
-            // as the base table's — two of the stored items carry this index key, and the read
-            // still cannot be restarted.
-            "a composite global index pinned by two equalities",
-            json!({"TableName": TWO_KEYS, "IndexName": GLOBAL_INDEX,
-                   "KeyConditionExpression": "gpk = :g AND gsk = :s",
-                   "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
-                   "ExclusiveStartKey": {"gpk": {"S": "g"}, "gsk": {"N": "1"},
-                                         "pk": {"S": "one"}, "sk": {"N": "1"}}}),
-        ),
-        (
+            // A composite GLOBAL index pinned whole, with a token outside the index PARTITION
+            // that condition drew: that partition is no boundary a token could be moved inside
+            // of, so what the caller is told is about the query it sent.
             "the same index with a foreign hash in the token",
             json!({"TableName": TWO_KEYS, "IndexName": GLOBAL_INDEX,
                    "KeyConditionExpression": "gpk = :g AND gsk = :s",
                    "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"gpk": {"S": "elsewhere"}, "gsk": {"N": "1"},
                                          "pk": {"S": "one"}, "sk": {"N": "1"}}}),
+            AT_MOST_ONE_ROW,
+        ),
+    ];
+
+    for (case, request, expected) in rows {
+        let stated = refused(&router, case, "Query", request).await;
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // THE OTHER SIDE of the rule: a SECONDARY INDEX key addresses as many entries as carry it —
+    // an index entry is addressed by that key together with the table's — so a read of one stays
+    // restartable however much of the index key the condition pins: a token those boundaries DO
+    // select positions the walk and the page that follows it is answered.
+    for (case, request, entries) in [
+        (
+            "a composite global index pinned by two equalities",
+            json!({"TableName": TWO_KEYS, "IndexName": GLOBAL_INDEX,
+                   "KeyConditionExpression": "gpk = :g AND gsk = :s",
+                   "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
+                   "ExclusiveStartKey": {"gpk": {"S": "g"}, "gsk": {"N": "1"},
+                                         "pk": {"S": "one"}, "sk": {"N": "1"}}}),
+            1,
         ),
         (
             "a LOCAL index pinned by two equalities",
@@ -687,14 +714,23 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
                    "ExpressionAttributeValues": {":p": {"S": "one"}, ":l": {"N": "1"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "lsk": {"N": "1"},
                                          "sk": {"N": "1"}}}),
+            1,
         ),
-    ];
-
-    for (case, request) in rows {
-        let stated = refused(&router, case, "Query", request).await;
+        (
+            "the same global index with the LAST entry of its order as the token",
+            json!({"TableName": TWO_KEYS, "IndexName": GLOBAL_INDEX,
+                   "KeyConditionExpression": "gpk = :g AND gsk = :s",
+                   "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
+                   "ExclusiveStartKey": {"gpk": {"S": "g"}, "gsk": {"N": "1"},
+                                         "pk": {"S": "one"}, "sk": {"N": "2"}}}),
+            0,
+        ),
+    ] {
+        let page = ok(&router, "Query", request).await;
         assert_eq!(
-            stated, AT_MOST_ONE_ROW,
-            "case {case:?}: expected {AT_MOST_ONE_ROW:?}, got {stated:?}"
+            (page["Count"].clone(), page["ScannedCount"].clone()),
+            (json!(entries), json!(entries)),
+            "case {case:?}: the page after the token carries {entries} entries, got {page}"
         );
     }
 
@@ -789,9 +825,10 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
         );
     }
 
-    // ...and the query that cannot be restarted hands out no token to resume from: a fully
-    // pinned read stopped by its own `Limit` reports no `LastEvaluatedKey`, so this service
-    // never offers a key it would refuse.
+    // ...and the query that cannot be restarted hands out no token to resume from, while the
+    // INDEX read that stays restartable does: a fully pinned index read stopped by its own
+    // `Limit` reports where it stopped, and that token pages the rest, so this service offers a
+    // key exactly where it accepts one back.
     let limited = ok(
         &router,
         "Query",
@@ -801,10 +838,42 @@ async fn a_query_that_admits_one_row_is_refused_whatever_token_it_carries() {
                "Limit": 1}),
     )
     .await;
+    let stopped_at = limited.get("LastEvaluatedKey").cloned().unwrap_or(Value::Null);
+    assert!(
+        stopped_at.is_object(),
+        "case a fully pinned index read stopped by its Limit: it reports where it stopped, got \
+         {limited}"
+    );
+    let rest = ok(
+        &router,
+        "Query",
+        json!({"TableName": TWO_KEYS, "IndexName": GLOBAL_INDEX,
+               "KeyConditionExpression": "gpk = :g AND gsk = :s",
+               "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
+               "ExclusiveStartKey": stopped_at}),
+    )
+    .await;
     assert_eq!(
-        limited.get("LastEvaluatedKey"),
+        rest["Count"],
+        json!(1),
+        "case a fully pinned index read resumed from its own token: it pages the rest, got {rest}"
+    );
+
+    // The TABLE's own key names one item, so such a read hands out no token at all: nothing it
+    // would then refuse.
+    let pinned_table = ok(
+        &router,
+        "Query",
+        json!({"TableName": TWO_KEYS,
+               "KeyConditionExpression": "pk = :p AND sk = :s",
+               "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
+               "Limit": 1}),
+    )
+    .await;
+    assert_eq!(
+        pinned_table.get("LastEvaluatedKey"),
         None,
-        "case a fully pinned index read stopped by its Limit: it reports no key to resume from, \
-         got {limited}"
+        "case the table's own key pinned whole and stopped by its Limit: it reports no key to \
+         resume from, got {pinned_table}"
     );
 }

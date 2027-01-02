@@ -465,10 +465,12 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
     // query reads (a table keyed on its partition key alone, a composite table's own key
     // through either generation of the key-condition member, a composite secondary index and
     // one keyed on its partition attribute alone) and WHERE the token falls: a condition that
-    // pins every element of the key of the schema it READS admits at most one row, so it is
-    // refused for
-    // its own shape wherever the token falls, while a condition that leaves an element FREE is
-    // restartable and places the token against its boundaries.
+    // pins every element of the key of the schema it READS draws no PARTITION a token could be
+    // moved inside of, so a token outside it is told about the query's shape, and where the key
+    // pinned is the TABLE's own — which names one item — that is what a token the condition DOES
+    // select is told as well, while a condition that leaves an element FREE is restartable and
+    // places the token against its boundaries. The SORT comparison keeps its own sentence
+    // whatever the condition pins.
     let rows: Vec<(&str, Value, Option<u64>, &str)> = vec![
         (
             "a table keyed on its partition key alone",
@@ -504,6 +506,15 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
                    "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"pk": {"S": "one"}, "sk": {"N": "2"}}}),
             None,
+            OUTSIDE_THE_PREDICATE,
+        ),
+        (
+            "the same condition with a token in another partition",
+            json!({"TableName": COMPOSITE,
+                   "KeyConditionExpression": "pk = :p AND sk = :s",
+                   "ExpressionAttributeValues": {":p": {"S": "one"}, ":s": {"N": "1"}},
+                   "ExclusiveStartKey": {"pk": {"S": "other"}, "sk": {"N": "1"}}}),
+            None,
             AT_MOST_ONE_ROW,
         ),
         (
@@ -517,13 +528,28 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
             AT_MOST_ONE_ROW,
         ),
         (
-            // The index's OWN key is pinned whole, so the read names one entry of the order it
-            // walks and is refused for the same query shape as the base table's.
+            // The index's OWN key is pinned whole, and an index entry is addressed by that key
+            // TOGETHER WITH the table's: as many entries as carry the pinned key share it, so
+            // the read stays restartable and the token it DOES select positions the walk — the
+            // page after the only entry carrying that key is empty.
             "a composite secondary index pinned by two equalities",
             json!({"TableName": COMPOSITE, "IndexName": COMPOSITE_INDEX,
                    "KeyConditionExpression": "gpk = :g AND gsk = :s",
                    "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
                    "ExclusiveStartKey": {"gpk": {"S": "g"}, "gsk": {"N": "1"},
+                                         "pk": {"S": "one"}, "sk": {"N": "1"}}}),
+            Some(0),
+            "",
+        ),
+        (
+            // The same index read with a token outside the PARTITION that condition pinned:
+            // a fully pinned condition draws no partition to move a token inside of, so what
+            // the caller is told is about the query it sent.
+            "the same index read with a token in another index partition",
+            json!({"TableName": COMPOSITE, "IndexName": COMPOSITE_INDEX,
+                   "KeyConditionExpression": "gpk = :g AND gsk = :s",
+                   "ExpressionAttributeValues": {":g": {"S": "g"}, ":s": {"N": "1"}},
+                   "ExclusiveStartKey": {"gpk": {"S": "other"}, "gsk": {"N": "1"},
                                          "pk": {"S": "one"}, "sk": {"N": "1"}}}),
             None,
             AT_MOST_ONE_ROW,
@@ -544,9 +570,11 @@ async fn a_query_pinning_every_key_element_cannot_be_restarted_from_a_token() {
     ];
 
     for (case, request, served, expected) in rows {
-        // An index keyed on its partition attribute ALONE is pinned by no equality on a sort
-        // key, so such a query still walks a page and the token resumes it strictly after the
-        // entry it names: that row is the BOUNDARY of this rule.
+        // Two rows are SERVED rather than refused: an index keyed on its partition attribute
+        // ALONE is pinned by no equality on a sort key, and an index whose key IS pinned whole
+        // still addresses as many entries as carry that key — both stay restartable, and the
+        // token resumes the walk strictly after the entry it names, which is the BOUNDARY of
+        // this rule.
         if let Some(count) = served {
             let page = ok(&router, "Query", request).await;
             assert_eq!(

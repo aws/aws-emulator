@@ -526,11 +526,11 @@ async fn a_query_pinning_the_whole_key_has_no_page_to_resume() {
         "a range condition resumes strictly after the token, got {narrowed}"
     );
 
-    // And the same rule read through a SECONDARY INDEX: a condition that pins every element of
-    // the index's own key names one entry of the order that index holds its entries in, so a
-    // token is refused for the query's shape rather than resumed from — and such a read reports
-    // no stop key, so no token is handed out for it either.
-    let (status, body) = call(
+    // And the same rule read through a SECONDARY INDEX: an index entry is addressed by the
+    // index's key TOGETHER WITH the table's, so every entry carrying the pinned index key shares
+    // it and such a read stays restartable — a token among those entries positions the walk and
+    // the page that follows it is answered.
+    let positioned = ok(
         &router,
         "Query",
         json!({"TableName": TABLE,
@@ -542,13 +542,9 @@ async fn a_query_pinning_the_whole_key_has_no_page_to_resume() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&body).as_str(), message(&body).as_str()),
-        (
-            400,
-            "ValidationException",
-            "The query can return at most one row and cannot be restarted"
-        ),
-        "case a fully pinned INDEX query: it cannot be restarted either, got {status} with {body}"
+        positioned["Count"],
+        json!(2),
+        "case a fully pinned INDEX query: the cursor positions the walk, got {positioned}"
     );
     let limited = ok(
         &router,
@@ -560,11 +556,27 @@ async fn a_query_pinning_the_whole_key_has_no_page_to_resume() {
                "Limit": 1}),
     )
     .await;
+    let stopped_at = limited.get("LastEvaluatedKey").cloned().unwrap_or(Value::Null);
+    assert!(
+        stopped_at.is_object(),
+        "case a fully pinned INDEX query stopped by its Limit: it reports where it stopped, got \
+         {limited}"
+    );
+    let after = ok(
+        &router,
+        "Query",
+        json!({"TableName": TABLE,
+               "IndexName": "ByGpk",
+               "KeyConditionExpression": "gpk = :g AND gsk = :g2",
+               "ExpressionAttributeValues": {":g": {"S": "g"}, ":g2": {"N": "1"}},
+               "ExclusiveStartKey": stopped_at}),
+    )
+    .await;
     assert_eq!(
-        limited.get("LastEvaluatedKey"),
-        None,
-        "case a fully pinned INDEX query stopped by its Limit: it reports no key to resume from, \
-         got {limited}"
+        after["Count"],
+        json!(2),
+        "case a fully pinned INDEX query resumed from its own token: it pages the rest, got \
+         {after}"
     );
 
     // The CONTROL for that half: the same index read with its SORT key left free selects a

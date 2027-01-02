@@ -4,8 +4,7 @@
 //! requests rather than over one:
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged earns the fixed verdict
-//!    "The provided starting key is invalid" with the key schema's own mismatch phrase behind
-//!    it — whichever
+//!    "The provided starting key is invalid" and nothing behind it — whichever
 //!    paged read carries
 //!    it, whichever schema it is read through and however the token differs from that schema;
 //! 2. a legacy COMBINING member outside its value set is refused in the form the write that
@@ -68,13 +67,12 @@ const ABSENT: &str = "RecordedRefusalAbsent";
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
 /// here rather than read off the crate under test so the WORDING is what these rows are held to:
-/// the fixed invalid-token verdict and the defect class's phrase behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// the fixed invalid-token verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns ALONE, which the message
-/// above states BEHIND its verdict: one key schema, two members read through it, and only the
-/// `Key` member's refusal states the mismatch on its own.
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which the verdict above
+/// does NOT state: one key schema, two members read through it, each refused in the terms it is
+/// stated in.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The longest an ENTRY of a filtered export's substitution map may be, in bytes: the documented
@@ -200,8 +198,8 @@ async fn a_cursor_that_is_no_key_of_the_schema_states_the_fixed_class_message() 
                 "case {case:?}: expected exactly {START_KEY_INVALID:?}, got {status} with {body}"
             );
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the key schema's own clause stands behind this verdict, \
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the key schema's own clause does not stand behind this verdict, \
                  got {stated:?}"
             );
         }

@@ -38,14 +38,12 @@ const TABLE: &str = "RefusalDetail";
 /// That index: `gpk` (S) HASH, `gsk` (N) RANGE.
 const INDEX: &str = "ByGpk";
 
-/// The invalid-token verdict every refusal of an unusable resume token opens with — and, with
-/// the key schema's own mismatch phrase behind it, the WHOLE message a token that is no key of
-/// the schema being paged earns.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The invalid-token verdict every refusal of an unusable resume token opens with — and the
+/// WHOLE message a token that is no key of the schema being paged earns.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The clause the key schema states for a key that is not the one it declares, which a
-/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
+/// `Key`-shaped member earns and which the invalid-token verdict above does NOT state.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 /// The clause every refusal of a parameter value opens with.
@@ -191,9 +189,9 @@ async fn a_refused_resume_token_states_the_fixed_message() {
                 "case {case:?}: expected {expected:?}, got {stated:?}"
             );
             assert!(
-                stated.ends_with(NOT_THE_SCHEMA),
-                "case {case:?}: the clause {NOT_THE_SCHEMA:?} stands behind a refused token's \
-                 verdict, got {stated:?}"
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the clause {NOT_THE_SCHEMA:?} does not stand behind a refused \
+                 token's verdict, got {stated:?}"
             );
         }
     }

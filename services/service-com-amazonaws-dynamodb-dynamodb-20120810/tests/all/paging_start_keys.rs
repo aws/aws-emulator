@@ -12,9 +12,9 @@
 //!    left out, a declared key attribute stated in another TYPE than the schema declares —
 //!    is refused as the
 //!    invalid TOKEN it is: 400 `ValidationException` stating that the starting key is
-//!    invalid and, behind that verdict, the phrase for the defect class it fell into — the
-//!    key schema's own mismatch, which a `Key` member that addresses ONE item states ALONE
-//!    and which `GetItem` and `DeleteItem` carry that way;
+//!    invalid and nothing more — a caller does not compose a resume token, so which element
+//!    differed is not reported, while a `Key` member that addresses ONE item is told the key
+//!    schema's own mismatch, which `GetItem` and `DeleteItem` carry;
 //! 3. the refusal is the same for both paged reads and for both key schemas a table can
 //!    declare, and a refused request pages nothing.
 //!
@@ -29,17 +29,16 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::emulator::{call, describe_when_active, emulator, error_code, message, ok};
 
 /// The refusal AWS states for a starting key that is not a key of the schema being
-/// paged: the fixed invalid-token verdict, a colon, and the phrase the key schema states for
-/// a key that is not the one it declares — written out as a literal rather than read off the
+/// paged: the fixed invalid-token verdict ALONE, with no clause about the schema behind it —
+/// written out as a literal rather than read off the
 /// crate under test, so the WORDING is what these rows are held to.
 fn start_key_invalid() -> String {
-    "The provided starting key is invalid: The provided key element does not match the schema"
-        .to_string()
+    "The provided starting key is invalid".to_string()
 }
 
-/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which the
-/// paged read states behind its own invalid-token verdict instead of alone: each member is
-/// refused in the terms it is stated in.
+/// The clause AWS states for a `Key` MEMBER that is not the table's primary key, which is the
+/// member that states it: a paged read states its own invalid-token verdict and nothing else,
+/// so the two members are refused in the terms each is stated in.
 const KEY_SCHEMA_MISMATCH: &str =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::KEY_SCHEMA_MISMATCH_MESSAGE;
 

@@ -9,8 +9,8 @@
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged — HOWEVER it differs from
 //!    that schema — is refused `ValidationException` (400) whose message is the fixed
-//!    invalid-token verdict, "The provided starting key is invalid", with the phrase for that
-//!    defect class behind it: the whole message
+//!    invalid-token verdict, "The provided starting key is invalid", and nothing else: the whole
+//!    message
 //!    is fixed text for that class, so neither the attribute, nor the schema's own key, nor the
 //!    index being paged reaches it. Which paged read carries the token and which projection it
 //!    asks for change nothing, because the token is read through the key schema before any of
@@ -43,9 +43,8 @@ use crate::table_items::create_active_table;
 
 /// The WHOLE refusal a token that is no key of the schema being paged earns, written out here as
 /// a literal rather than read off the crate under test, so the wording is what these rows are held
-/// to: the fixed invalid-token verdict and the phrase for that defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// to: the fixed invalid-token verdict, and nothing behind it.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The fixed half of the numeric-conversion template, the separator that introduces the text
 /// included.

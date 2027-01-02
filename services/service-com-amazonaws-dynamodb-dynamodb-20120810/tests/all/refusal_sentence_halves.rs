@@ -6,8 +6,8 @@
 //! THE RULE, over the two classes this suite drives:
 //!
 //! 1. an `ExclusiveStartKey` that is no key of the schema being paged is refused with the
-//!    fixed invalid-token verdict and the phrase for that defect class behind it ("The provided
-//!    starting key is invalid: The provided key element does not match the schema"): that is the
+//!    fixed invalid-token verdict alone ("The provided
+//!    starting key is invalid"): that is the
 //!    whole message however the token differs from that
 //!    schema — one that states NO key element
 //!    at all, an INDEX cursor SHORT of an element either schema declares, an attribute the
@@ -44,13 +44,12 @@ use crate::emulator::{
 
 /// AWS's whole refusal of a resume token that is no key of the schema being paged, written out
 /// here as a literal so the WORDING is what these rows are held to: the fixed invalid-token
-/// verdict and the phrase for that defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The clause a `Key` MEMBER that is not the table's primary key earns ALONE, which a refused
-/// resume token states BEHIND its own verdict: one key schema, two members read through it, and
-/// only the `Key` member's refusal states the mismatch on its own — the ENVELOPE around it
+/// The clause a `Key` MEMBER that is not the table's primary key earns, which a refused
+/// resume token does NOT state: one key schema, two members read through it, each refused in the
+/// terms it is stated in — the ENVELOPE around it
 /// belonging to the member that carried the key.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
@@ -361,8 +360,8 @@ async fn a_cursor_that_is_no_key_of_an_index_states_the_fixed_message() {
                 );
             }
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the mismatch phrase stands behind the verdict, got \
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the mismatch phrase does not stand behind the verdict, got \
                  {stated:?}"
             );
         }

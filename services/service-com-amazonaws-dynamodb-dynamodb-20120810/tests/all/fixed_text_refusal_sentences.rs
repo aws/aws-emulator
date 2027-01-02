@@ -9,7 +9,7 @@
 //! one request:
 //!
 //! RULE 1 — a resume token (`ExclusiveStartKey`) that is no key of the schema being paged is
-//! refused with the fixed invalid-token verdict and the phrase for that defect class behind it:
+//! refused with the fixed invalid-token verdict, alone:
 //! one message for the class, with no attribute name, no
 //! schema and no index in it. The rows span HOW the
 //! token fails to be that key (a key attribute
@@ -55,16 +55,14 @@ const INDEX: &str = "ByGpk";
 
 /// AWS's refusal of a resume token that is no key of the schema being paged — the whole
 /// message, written out here rather than read off the crate under test so the WORDING is what
-/// these rows are held to: the fixed invalid-token verdict and the phrase for that defect class
-/// behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// these rows are held to: the fixed invalid-token verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The verdict that message opens with, before the reason it states behind it.
-const START_KEY_VERDICT: &str = "The provided starting key is invalid";
+/// The verdict that message opens with, which is the whole of it.
+const START_KEY_VERDICT: &str = START_KEY_INVALID;
 
 /// The clause the key schema states for a key that is not the one it declares, which a
-/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
+/// `Key`-shaped member earns and which that verdict does NOT state.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
@@ -221,10 +219,9 @@ async fn a_resume_token_that_is_no_key_of_the_schema_states_the_fixed_class_sent
                     "case {case:?}: expected exactly {expected:?}, got {stated:?}"
                 );
                 assert!(
-                    stated.starts_with(START_KEY_VERDICT)
-                        && stated.ends_with(KEY_SCHEMA_MISMATCH),
-                    "case {case:?}: the verdict {START_KEY_VERDICT:?} states \
-                     {KEY_SCHEMA_MISMATCH:?} behind it, got {stated:?}"
+                    stated == START_KEY_VERDICT && !stated.contains(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the verdict {START_KEY_VERDICT:?} stands alone, without \
+                     {KEY_SCHEMA_MISMATCH:?}, got {stated:?}"
                 );
             }
         }

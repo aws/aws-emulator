@@ -39,13 +39,11 @@ use crate::emulator::{
     call, describe_when_active, emulator, error_code, error_type, message, ok, ACCOUNT, REGION,
 };
 
-/// The whole refusal an unusable resume token earns: the fixed invalid-token verdict and the
-/// phrase for that defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// The whole refusal an unusable resume token earns: the fixed invalid-token verdict, alone.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The clause the key schema states for a key that is not the one it declares, which a
-/// `Key`-shaped member earns ALONE and which this message states behind its verdict.
+/// `Key`-shaped member earns and which the invalid-token verdict above does NOT state.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The envelope that counts ONE clause.
@@ -272,7 +270,7 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 request["ExpressionAttributeValues"] = json!({":p": value.clone()});
             }
             // Every read states the one message for every token it cannot place in the schema
-            // it pages: the fixed invalid-token verdict with its defect class's phrase behind it.
+            // it pages: the fixed invalid-token verdict, alone.
             let expected = START_KEY_INVALID;
             let stated = refusal(&router, &case, operation, request).await;
             assert_eq!(
@@ -280,8 +278,8 @@ async fn a_cursor_that_states_a_mismatched_key_element_is_told_which_rule_turned
                 "case {case:?}: expected exactly {expected:?}, got {stated:?}"
             );
             assert!(
-                stated.ends_with(KEY_SCHEMA_MISMATCH),
-                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} stands behind the \
+                !stated.contains(KEY_SCHEMA_MISMATCH),
+                "case {case:?}: the clause {KEY_SCHEMA_MISMATCH:?} does not stand behind the \
                  invalid-token verdict, got {stated:?}"
             );
             // The message is fixed text for the class: nothing the token named reaches it.

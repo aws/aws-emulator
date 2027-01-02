@@ -74,12 +74,11 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The whole message a token that is no key of the schema being paged AT ALL earns: that
-/// verdict with the key schema's own mismatch phrase behind it.
-const START_KEY_NOT_THE_SCHEMA: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// verdict, with nothing behind it.
+const START_KEY_NOT_THE_SCHEMA: &str = START_KEY_INVALID;
 
 /// The clause the schema states for a key that is not the one it declares, which a `Key`-shaped
-/// member earns ALONE and which this message states behind its verdict.
+/// member earns and which the invalid-token verdict above does NOT state.
 const NOT_THE_SCHEMA: &str = "The provided key element does not match the schema";
 
 
@@ -215,9 +214,9 @@ async fn an_unusable_resume_token_states_the_fixed_message() {
                  sentence, got {stated:?}"
             );
             assert!(
-                stated.contains(NOT_THE_SCHEMA),
-                "case {case:?}: the key-schema phrase stands behind the verdict, got \
-                 {stated:?}"
+                !stated.contains(NOT_THE_SCHEMA),
+                "case {case:?}: the key-schema phrase belongs to the member that ADDRESSES an \
+                 item, not behind this verdict, got {stated:?}"
             );
         }
     }

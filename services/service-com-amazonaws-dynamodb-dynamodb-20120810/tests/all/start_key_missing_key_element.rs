@@ -5,9 +5,8 @@
 //!
 //! RULE: a resume token that does not carry every key attribute of the schema being paged
 //! carries no key of that schema, so every read refuses it with
-//! `ValidationException` whose message is the fixed invalid-token verdict and the phrase for
-//! that defect class behind it — "The provided starting key is invalid: The provided key element
-//! does not match the schema" — exactly as it does for a token
+//! `ValidationException` whose message is the fixed invalid-token verdict alone — "The provided
+//! starting key is invalid" — exactly as it does for a token
 //! carrying those key attributes with one of them stated in another TYPE than the schema
 //! declares, for a token carrying NO attribute at all, and for an INDEX cursor SHORT of an
 //! element either schema declares (an index cursor carries both schemas' key attributes, so one
@@ -39,9 +38,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 
 /// The whole refusal a token that is no key of the schema being paged earns, written out here
 /// as a literal rather than read off the crate under test, so the WORDING is what these rows
-/// are held to: the fixed invalid-token verdict and the defect class's phrase behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// are held to: the fixed invalid-token verdict, whole.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// The same message, which is what a token that is no key of the schema being paged earns
 /// however it differs from that schema: one defect class, one sentence.

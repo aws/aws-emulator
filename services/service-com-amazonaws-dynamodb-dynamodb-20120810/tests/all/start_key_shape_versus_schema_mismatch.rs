@@ -3,9 +3,9 @@
 //! WHERE the line runs between a resume token a read can resume from and one it cannot.
 //!
 //! RULE: a refusal of an `ExclusiveStartKey` that is no key of the schema being paged states the
-//! fixed invalid-token verdict and, behind it, the phrase for that defect class
+//! fixed invalid-token verdict and nothing else
 //!
-//! > "The provided starting key is invalid: The provided key element does not match the schema"
+//! > "The provided starting key is invalid"
 //!
 //! however the token differs from that schema: one naming an attribute
 //! that schema declares no key for (a spare attribute beside the key included), one SHORT of an
@@ -37,14 +37,13 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's whole refusal of a token that is no key of the schema being paged, written out here
 /// as a literal rather than read off the crate under test so the WORDING is what these rows are
 /// held to.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
-/// The verdict that refusal opens with, which every row's message starts from.
-const START_KEY_VERDICT: &str = "The provided starting key is invalid";
+/// The verdict that refusal opens with, which is the whole of every row's message.
+const START_KEY_VERDICT: &str = START_KEY_INVALID;
 
 /// The clause the key schema states for a key that is not the one it declares, which this
-/// refusal states BEHIND its verdict — the same phrase a `Key`-shaped member earns alone.
+/// refusal does NOT state — it is what a `Key`-shaped member earns instead.
 const KEY_SCHEMA_MISMATCH: &str = "The provided key element does not match the schema";
 
 /// The table of ONE key attribute (`pk`, declared `S`).
@@ -293,12 +292,11 @@ async fn a_token_that_is_no_key_of_the_paged_schema_states_the_verdict_and_its_r
                     "case {case:?}: expected the refusal {expected:?}, got {status} with {body}"
                 );
                 // The message is fixed text for the class: nothing the token named reaches it,
-                // and the reason behind the verdict is the one the key schema states for a key
-                // it does not declare.
+                // and the verdict stands alone — the phrase the key schema states for a key it
+                // does not declare belongs to the member that ADDRESSES an item, not to a token.
                 assert!(
-                    answered.starts_with(START_KEY_VERDICT)
-                        && answered.ends_with(KEY_SCHEMA_MISMATCH),
-                    "case {case:?}: the refusal states {START_KEY_VERDICT:?} and then \
+                    answered == START_KEY_VERDICT && !answered.contains(KEY_SCHEMA_MISMATCH),
+                    "case {case:?}: the refusal states {START_KEY_VERDICT:?} alone, without \
                      {KEY_SCHEMA_MISMATCH:?}, got {answered:?}"
                 );
                 for named in ["pk", "sk", "gpk", "spare", "other", INDEX] {

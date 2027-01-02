@@ -6,19 +6,22 @@
 //! The rules pinned here:
 //!
 //! 1. a token that is no key of the schema being paged is refused as the invalid TOKEN
-//!    it is — the fixed verdict that the starting key is invalid and, behind it, the phrase for
-//!    that defect class, the key schema's own mismatch; it names neither the attribute
-//!    nor the schema — whichever paged read carries it, whether it
+//!    it is — the fixed verdict that the starting key is invalid, and nothing behind it: it names
+//!    neither the attribute, the schema nor the way the token missed it — whichever paged read
+//!    carries it, whether it
 //!    names an attribute that schema declares no key for, carries a spare one beside the key,
 //!    leaves a declared key attribute out, or states one of them in another type than
 //!    declared;
 //! 2. a `Query` token that IS a key of that schema but names a key the
 //!    `KeyConditionExpression` does not select is refused by the HALF of the condition it
-//!    falls outside, each with its own fixed sentence: a token in another partition is
-//!    outside the boundaries the condition draws, and one whose sort key the condition's
-//!    comparison excludes does not match the range key predicate — while a condition that pins
-//!    EVERY element of the key schema admits at most one row, so a token is refused for THAT
-//!    before it is placed against any boundary: such a query cannot be restarted at all;
+//!    falls outside, each with its own fixed sentence: a token whose SORT key the condition's
+//!    comparison excludes does not match the range key predicate, whatever the condition pins,
+//!    and a token in another partition is outside the boundaries the condition draws — except
+//!    where the condition pins EVERY element of the key schema being read, which draws no
+//!    partition a token could be moved inside of: such a token is told about the QUERY instead,
+//!    that it can return at most one row and cannot be restarted, which is also what a token
+//!    the condition DOES select is told where the key it pinned is the TABLE's own, since that
+//!    key names one item;
 //! 3. a token the condition DOES select resumes the page strictly after it, in the
 //!    direction the query walks, so the two refusals never stand in the way of paging.
 //!
@@ -39,10 +42,8 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// AWS's refusal of a starting key that is no key of the schema being paged — an
 /// attribute that schema declares no key for, a spare attribute beside the key, a declared
 /// key attribute left out, a declared key attribute stated in another type than the schema
-/// declares, or no attribute at all: the fixed invalid-token verdict and the phrase for that
-/// defect class behind it.
-const START_KEY_INVALID: &str =
-    "The provided starting key is invalid: The provided key element does not match the schema";
+/// declares, or no attribute at all: the fixed invalid-token verdict, alone.
+const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's fixed sentence for a starting key that is a key of the schema but lies outside
 /// the PARTITION the query's condition selects.
@@ -50,8 +51,9 @@ const START_KEY_OUTSIDE_BOUNDARIES: &str =
     "The provided starting key is outside query boundaries based on provided conditions";
 
 /// AWS's fixed sentence for a `Query` whose condition pins every element of the key schema it
-/// reads: such a query evaluates at most one row, so it reports no page and there is nothing for
-/// any token to resume — whether or not the condition would have selected that token.
+/// reads: the partition such a condition draws is no boundary a token could be moved inside of,
+/// and where the key it pins is the TABLE's own that query evaluates at most one row, so it
+/// reports no page and there is nothing for any token to resume.
 const QUERY_RETURNS_AT_MOST_ONE_ROW: &str =
     "The query can return at most one row and cannot be restarted";
 
@@ -216,11 +218,10 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
             START_KEY_OUTSIDE_PREDICATE,
         ),
         (
-            // A condition that pins the SORT key too pins every element of the key schema, so
-            // the query can return at most one row: the refusal is about the QUERY's own shape
-            // and is stated ahead of every boundary comparison, so a token the condition does
-            // NOT select earns it as well — there is no key such a query could be restarted
-            // from.
+            // A condition that pins the SORT key too pins every element of the key schema, and
+            // the comparison on that sort key stays a PREDICATE the resume point has to
+            // satisfy: a token it excludes is refused by that predicate, whatever else the
+            // condition pinned.
             Resume {
                 case: "a token other than the one sort key an equality condition selects",
                 table: NUMERIC_TABLE,
@@ -229,11 +230,25 @@ async fn a_starting_key_outside_the_key_conditions_is_refused_as_out_of_boundari
                 forward: true,
                 start: json!({"pk": {"S": "one"}, "sk": {"N": "3"}}),
             },
+            START_KEY_OUTSIDE_PREDICATE,
+        ),
+        (
+            // The same condition with a token in ANOTHER PARTITION: the partition a fully
+            // pinned condition draws is not a boundary a caller could move its token inside
+            // of, so what it is told is about the query's own shape.
+            Resume {
+                case: "a token from another partition under an equality condition",
+                table: NUMERIC_TABLE,
+                condition: "pk = :p AND sk = :s",
+                values: json!({":p": {"S": "one"}, ":s": {"N": "2"}}),
+                forward: true,
+                start: json!({"pk": {"S": "two"}, "sk": {"N": "2"}}),
+            },
             QUERY_RETURNS_AT_MOST_ONE_ROW,
         ),
         (
-            // The SAME condition with the token the condition DOES select: one row, one
-            // sentence, whichever key the token named.
+            // The SAME condition with the token the condition DOES select: the table's own key
+            // names one item, so that query has no page for a token wherever it points.
             Resume {
                 case: "the one sort key an equality condition selects",
                 table: NUMERIC_TABLE,
