@@ -241,7 +241,8 @@ const CONSTRAINT_PREAMBLE: &str = " failed to satisfy constraint: ";
 /// request the stage passed, so what the stage found is the whole of what is stated.
 ///
 /// The ORDER the clauses about one member are stated in is [`clause_order`]'s, the one place
-/// this crate states it: the expression a value had to match ahead of every bound on it.
+/// this crate states it: the bounds on a value's length ahead of the expression it had to
+/// match.
 fn constraint_message(violations: &[Violation]) -> String {
     let (stage, service): (Vec<&Violation>, Vec<&Violation>) =
         clause_order::in_stated_clause_order(violations)

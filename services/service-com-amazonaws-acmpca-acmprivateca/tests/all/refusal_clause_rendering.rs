@@ -10,9 +10,9 @@
 //!   opens `Value at '<member path>' failed to satisfy constraint: `, whichever constraint
 //!   class failed and whether or not the member carried a value at all;
 //! * when one value breaks a `@length` bound and the `@pattern` beside it, both clauses are
-//!   stated in one counted envelope joined by `; `, with the EXPRESSION the value had to match
-//!   ahead of the bound it broke — whichever of the member's two bounds that was, and whatever
-//!   member carries it, since this front door states every member the same way.
+//!   stated in one counted envelope joined by `; `, with the BOUND on the value's length ahead
+//!   of the expression it had to match — whichever of the member's two bounds that was, and
+//!   whatever member carries it, since this front door states every member the same way.
 //!
 //! The rows differ along what the rules generalise over: which operation carried the member,
 //! how deep in the request it sat, which constraint class failed, how many clauses one message
@@ -152,9 +152,9 @@ fn permission_request(members: &[(&str, Value)]) -> Value {
 }
 
 /// Two clauses about one member, every member stated in the one order this front door states
-/// them in: the expression ahead of the bound.
+/// them in: the bound on the value's length ahead of the expression.
 #[tokio::test]
-async fn two_clauses_about_one_member_state_the_expression_first() {
+async fn two_clauses_about_one_member_state_the_length_bound_first() {
     let emulator = Emulator::new();
 
     // The expressions the model declares for the members below, quoted as this front door
@@ -172,78 +172,78 @@ async fn two_clauses_about_one_member_state_the_expression_first() {
     // (case, operation, request, the whole message).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
-            "an audit report id one past its ceiling: the expression, then the bound",
+            "an audit report id one past its ceiling: the bound, then the expression",
             "DescribeCertificateAuthorityAuditReport",
             json!({"CertificateAuthorityArn": ca_arn(), "AuditReportId": audit_report_id(37)}),
             envelope(&[
                 clause(
                     "auditReportId",
-                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
+                    "Member must have length less than or equal to 36",
                 ),
                 clause(
                     "auditReportId",
-                    "Member must have length less than or equal to 36",
+                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
                 ),
             ]),
         ),
         (
-            "an audit report id far past its ceiling: the expression leads whatever the \
+            "an audit report id far past its ceiling: the bound leads whatever the \
              overshoot",
             "DescribeCertificateAuthorityAuditReport",
             json!({"CertificateAuthorityArn": ca_arn(), "AuditReportId": audit_report_id(72)}),
             envelope(&[
                 clause(
                     "auditReportId",
-                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
+                    "Member must have length less than or equal to 36",
                 ),
                 clause(
                     "auditReportId",
-                    "Member must have length less than or equal to 36",
+                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
                 ),
             ]),
         ),
         (
-            "an audit report id under its floor: the expression leads there too",
+            "an audit report id under its floor: the bound leads there too",
             "DescribeCertificateAuthorityAuditReport",
             json!({"CertificateAuthorityArn": ca_arn(), "AuditReportId": audit_report_id(35)}),
             envelope(&[
                 clause(
                     "auditReportId",
-                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
+                    "Member must have length greater than or equal to 36",
                 ),
                 clause(
                     "auditReportId",
-                    "Member must have length greater than or equal to 36",
+                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
                 ),
             ]),
         ),
         (
-            "a grant's source account under its floor: the expression, then the bound",
+            "a grant's source account under its floor: the bound, then the expression",
             "CreatePermission",
             permission_request(&[("SourceAccount", json!("abc"))]),
             envelope(&[
                 clause(
                     "sourceAccount",
-                    &format!("Member must satisfy regular expression pattern: {account_pattern}"),
+                    "Member must have length greater than or equal to 12",
                 ),
                 clause(
                     "sourceAccount",
-                    "Member must have length greater than or equal to 12",
+                    &format!("Member must satisfy regular expression pattern: {account_pattern}"),
                 ),
             ]),
         ),
         (
-            "a grant's principal past its ceiling: the expression, then the bound",
+            "a grant's principal past its ceiling: the bound, then the expression",
             "CreatePermission",
             permission_request(&[("Principal", json!("*".repeat(129)))]),
             envelope(&[
                 clause(
                     "principal",
-                    &format!("Member must satisfy regular expression pattern: {principal_pattern}"),
+                    "Member must have length less than or equal to 128",
                 ),
                 clause(
                     "principal",
-                    "Member must have length less than or equal to 128",
+                    &format!("Member must satisfy regular expression pattern: {principal_pattern}"),
                 ),
             ]),
         ),
@@ -260,7 +260,7 @@ async fn two_clauses_about_one_member_state_the_expression_first() {
             )]),
         ),
         (
-            "a subject country past its ceiling: the expression, then the bound",
+            "a subject country past its ceiling: the bound, then the expression",
             "CreateCertificateAuthority",
             {
                 let mut body = root_ca_request("clause-order-country");
@@ -270,26 +270,50 @@ async fn two_clauses_about_one_member_state_the_expression_first() {
             envelope(&[
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
+                    "Member must have length less than or equal to 2",
                 ),
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    "Member must have length less than or equal to 2",
+                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
                 ),
             ]),
         ),
         (
-            "a CA ARN under its floor: the expression leads there too",
+            "a CA ARN under its floor: the bound leads there too",
             "DescribeCertificateAuthority",
             json!({"CertificateAuthorityArn": "arn:"}),
             envelope(&[
                 clause(
                     "certificateAuthorityArn",
-                    &format!("Member must satisfy regular expression pattern: {arn_pattern}"),
+                    "Member must have length greater than or equal to 5",
                 ),
                 clause(
                     "certificateAuthorityArn",
+                    &format!("Member must satisfy regular expression pattern: {arn_pattern}"),
+                ),
+            ]),
+        ),
+        (
+            "two members each outside a bound and its expression: each stated bound-first, \
+             the members where the walk found them",
+            "DescribeCertificateAuthorityAuditReport",
+            json!({"CertificateAuthorityArn": "arn:", "AuditReportId": audit_report_id(37)}),
+            envelope(&[
+                clause(
+                    "certificateAuthorityArn",
                     "Member must have length greater than or equal to 5",
+                ),
+                clause(
+                    "certificateAuthorityArn",
+                    &format!("Member must satisfy regular expression pattern: {arn_pattern}"),
+                ),
+                clause(
+                    "auditReportId",
+                    "Member must have length less than or equal to 36",
+                ),
+                clause(
+                    "auditReportId",
+                    &format!("Member must satisfy regular expression pattern: {audit_report_pattern}"),
                 ),
             ]),
         ),

@@ -12,9 +12,9 @@
 //! * NO value stated at all — neither one the request sent nor a token standing in for one
 //!   an absent member never carried, so every clause opens `Value at '<member path>'`;
 //! * a `@pattern` quoted as the expression the value must match, with no `^`/`$` anchors;
-//! * one member that failed two of its constraints stating the EXPRESSION it had to match
-//!   first and the bound it broke behind it, which is the one order this front door states
-//!   every member in (`crate::refusal_clause_rendering` owns that order);
+//! * one member that failed two of its constraints stating the BOUND on its length first
+//!   and the expression it had to match behind it, which is the one order this front door
+//!   states every member in (`crate::refusal_clause_rendering` owns that order);
 //! * a violation of an enumerated type's value set stating the member and the admissible
 //!   set, under the same count prefix as every other constraint class (the ORDER the set
 //!   is listed in is `crate::enum_value_set_order`'s subject).
@@ -116,11 +116,11 @@ async fn a_constraint_violation_is_refused_with_the_member_and_the_requirement()
             expected: envelope(&[
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
+                    "Member must have length less than or equal to 2",
                 ),
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    "Member must have length less than or equal to 2",
+                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
                 ),
             ]),
         },
@@ -132,11 +132,11 @@ async fn a_constraint_violation_is_refused_with_the_member_and_the_requirement()
             expected: envelope(&[
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
+                    "Member must have length greater than or equal to 2",
                 ),
                 clause(
                     "certificateAuthorityConfiguration.subject.country",
-                    "Member must have length greater than or equal to 2",
+                    &format!("Member must satisfy regular expression pattern: {country_pattern}"),
                 ),
             ]),
         },
@@ -220,11 +220,11 @@ async fn a_constraint_violation_is_refused_with_the_member_and_the_requirement()
             expected: envelope(&[
                 clause(
                     "certificateAuthorityArn",
-                    &format!("Member must satisfy regular expression pattern: {arn_pattern}"),
+                    "Member must have length greater than or equal to 5",
                 ),
                 clause(
                     "certificateAuthorityArn",
-                    "Member must have length greater than or equal to 5",
+                    &format!("Member must satisfy regular expression pattern: {arn_pattern}"),
                 ),
             ]),
         },
