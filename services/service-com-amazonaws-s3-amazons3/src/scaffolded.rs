@@ -2447,7 +2447,7 @@ impl<E> Scaffolded<E> {
         }
         match rejection.argument() {
             Some((name, value)) => refusal.naming(ErrorDetail::Argument {
-                name: name.to_string(),
+                name,
                 value: Some(value),
             }),
             None => refusal,

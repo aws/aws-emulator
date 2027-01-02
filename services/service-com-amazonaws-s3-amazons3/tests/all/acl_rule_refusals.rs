@@ -169,13 +169,15 @@ fn malformed_acl() -> Expected {
     }
 }
 
-/// The `<ArgumentName>` S3 names a refused GRANTEE by: the `Grantee` MEMBER the value arrived
-/// in, spelled as the sentence beside it names it — `id` for the canonical user id ("Invalid
-/// id") and `uri` for the predefined group's URI ("Invalid group uri"). Written out here as the
-/// wire text a client reads rather than taken from the code under test.
-const GRANTEE_ID_ARGUMENT: &str = "id";
+/// The `<ArgumentName>` S3 names a refused GRANTEE by: the PATH that grantee's identity travels
+/// on within the access control policy document — the grantee's `Type`, a `/`, and the element
+/// of that type which carries the identity, so `CanonicalUser/ID` for the canonical user id and
+/// `Group/URI` for the predefined group's URI. Written out here as the wire text a client reads
+/// rather than taken from the code under test; the suite that spans the rule over every form and
+/// near-miss value is [`super::acl_grantee_argument_path`].
+const GRANTEE_ID_ARGUMENT: &str = "CanonicalUser/ID";
 /// See [`GRANTEE_ID_ARGUMENT`].
-const GRANTEE_URI_ARGUMENT: &str = "uri";
+const GRANTEE_URI_ARGUMENT: &str = "Group/URI";
 
 /// The `InvalidArgument` answer for a `Group` grantee naming `uri`, which is no predefined
 /// group: the fixed sentence for that kind of value, with the URI as sent in the argument pair.

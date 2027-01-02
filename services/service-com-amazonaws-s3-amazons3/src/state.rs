@@ -1154,18 +1154,54 @@ pub fn is_canonical_user_id(id: &str) -> bool {
     id.len() == CANONICAL_USER_ID_DIGITS && id.bytes().all(|digit| digit.is_ascii_hexdigit())
 }
 
-/// The `<ArgumentName>` S3 names a `Group` grantee's own identity by: the `Grantee` member
-/// that kind of grantee is named by, spelled the way the sentence beside it names it
-/// (`URI` → `uri`) rather than as a path this emulator composed out of the type and the member.
+/// The element a `Grantee` of each published `Type` carries its OWN identity in, paired with
+/// that type.
 ///
-/// The sentence of such a refusal states the RULE alone, so this pair — with the value as the
-/// request spelled it — is the only part of it that says WHICH grantee the caller must change.
-pub const GROUP_URI_ARGUMENT: &str = "uri";
+/// The member the wire shape names that kind of grantee by
+/// (`smithy_query(query="shape",shape="Grantee")`: a `CanonicalUser` is named by `ID`, a
+/// `Group` by `URI` and an `AmazonCustomerByEmail` by `EmailAddress`), in the order
+/// [`TYPE_VALUES`] publishes the types — so a type added to that set cannot leave this table
+/// without the element that names it.
+pub const GRANTEE_IDENTITY_MEMBERS: [(&str, &str); 3] = [
+    (GRANTEE_BY_EMAIL, GRANTEE_EMAIL_ADDRESS_MEMBER),
+    (GRANTEE_CANONICAL_USER, GRANTEE_ID_MEMBER),
+    (GRANTEE_GROUP, GRANTEE_URI_MEMBER),
+];
 
-/// The `<ArgumentName>` S3 names a `CanonicalUser` grantee's own identity by, read the way
-/// [`GROUP_URI_ARGUMENT`] is: the `Grantee$ID` member, spelled as the sentence beside it names
-/// it ("Invalid id", [`INVALID_GRANTEE_ID_MESSAGE`]) — recorded behaviour of such a put.
-pub const CANONICAL_USER_ID_ARGUMENT: &str = "id";
+/// The element a [`GRANTEE_CANONICAL_USER`] grantee is named by: `Grantee$ID`, "the canonical
+/// user ID of the grantee".
+pub const GRANTEE_ID_MEMBER: &str = "ID";
+/// The element a [`GRANTEE_GROUP`] grantee is named by: `Grantee$URI`, the predefined group's
+/// URI.
+pub const GRANTEE_URI_MEMBER: &str = "URI";
+/// The element a [`GRANTEE_BY_EMAIL`] grantee is named by: `Grantee$EmailAddress`.
+pub const GRANTEE_EMAIL_ADDRESS_MEMBER: &str = "EmailAddress";
+
+/// The element a grantee of `grantee_type` is named by ([`GRANTEE_IDENTITY_MEMBERS`]), or
+/// `None` for a `Type` outside [`TYPE_VALUES`].
+pub fn grantee_identity_member(grantee_type: &str) -> Option<&'static str> {
+    GRANTEE_IDENTITY_MEMBERS
+        .iter()
+        .find(|(published, _)| *published == grantee_type)
+        .map(|(_, member)| *member)
+}
+
+/// The `<ArgumentName>` S3's `InvalidArgument` document names a refused GRANTEE by: the path
+/// that grantee's identity travels on WITHIN the access control policy document — the
+/// `Grantee$Type` the document states, a `/`, and the element of that type which carries the
+/// identity ([`grantee_identity_member`]), so a canonical user's id is named
+/// `CanonicalUser/ID` and a predefined group's URI `Group/URI`.
+///
+/// The element PATH, not the lower-cased local element name: the sentence of such a refusal
+/// states the RULE alone ("Invalid id", [`INVALID_GRANTEE_ID_MESSAGE`]), so the pair — the path,
+/// with the value as the request spelled it — is the whole of what says WHICH grantee of the
+/// document the caller must change, and a bare local name matches no element of it.
+///
+/// `None` for a `Type` outside [`TYPE_VALUES`], which names no element of the document at all.
+pub fn grantee_argument_name(grantee_type: &str) -> Option<String> {
+    let member = grantee_identity_member(grantee_type)?;
+    Some(format!("{grantee_type}/{member}"))
+}
 
 /// Who an ACL grant gives its permission to: the `Grantee` of one `Grant`.
 ///
@@ -1511,17 +1547,16 @@ impl AclRejection {
     /// refused GRANTEE by, and `None` for a rejection whose document carries no such pair.
     ///
     /// The two codes whose sentence is about the grantee's own identity are the two that name
-    /// it: the pair is the `Grantee` member the refused value arrived in
-    /// ([`GROUP_URI_ARGUMENT`], [`CANONICAL_USER_ID_ARGUMENT`]), beside the value as the
-    /// request spelled it — which is the whole of what those fixed sentences leave unsaid.
-    pub fn argument(&self) -> Option<(&'static str, String)> {
-        match self {
-            Self::UnknownGroupUri { uri } => Some((GROUP_URI_ARGUMENT, uri.clone())),
-            Self::MalformedCanonicalUserId { id } => {
-                Some((CANONICAL_USER_ID_ARGUMENT, id.clone()))
-            }
-            _ => None,
-        }
+    /// it: the pair is the PATH that identity travels on inside the access control policy
+    /// document ([`grantee_argument_name`]), beside the value as the request spelled it — which
+    /// is the whole of what those fixed sentences leave unsaid.
+    pub fn argument(&self) -> Option<(String, String)> {
+        let (grantee_type, value) = match self {
+            Self::UnknownGroupUri { uri } => (GRANTEE_GROUP, uri),
+            Self::MalformedCanonicalUserId { id } => (GRANTEE_CANONICAL_USER, id),
+            _ => return None,
+        };
+        Some((grantee_argument_name(grantee_type)?, value.clone()))
     }
 
     /// The wire error code S3 answers this broken rule with, and the HTTP status its
@@ -1614,7 +1649,7 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
                 let Some(id) = named(grantee.id.as_ref()) else {
                     return Err(AclRejection::GranteeMemberMissing {
                         grantee_type: grantee.grantee_type.clone(),
-                        member: "ID",
+                        member: GRANTEE_ID_MEMBER,
                     });
                 };
                 if !is_canonical_user_id(&id) {
@@ -1625,7 +1660,7 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
                 let Some(uri) = named(grantee.uri.as_ref()) else {
                     return Err(AclRejection::GranteeMemberMissing {
                         grantee_type: grantee.grantee_type.clone(),
-                        member: "URI",
+                        member: GRANTEE_URI_MEMBER,
                     });
                 };
                 if !PREDEFINED_GROUP_URIS.contains(&uri.as_str()) {
@@ -1636,7 +1671,7 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
                 let Some(email_address) = named(grantee.email_address.as_ref()) else {
                     return Err(AclRejection::GranteeMemberMissing {
                         grantee_type: grantee.grantee_type.clone(),
-                        member: "EmailAddress",
+                        member: GRANTEE_EMAIL_ADDRESS_MEMBER,
                     });
                 };
                 if EMAIL_GRANTEE_DISCONTINUED_REGIONS.contains(&region) {
@@ -1793,13 +1828,14 @@ pub const UNRESOLVABLE_GRANT_BY_EMAIL_MESSAGE: &str =
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a `Group` grantee naming a URI
 /// outside [`PREDEFINED_GROUP_URIS`]: fixed text about the KIND of value that is not valid,
 /// which is the same sentence for every URI that is not a predefined group's — the URI the
-/// request carried travels in the `<ArgumentValue>` beside it ([`GROUP_URI_ARGUMENT`]).
+/// request carried travels in the `<ArgumentValue>` beside the `<ArgumentName>` naming it
+/// ([`grantee_argument_name`]).
 pub const INVALID_GROUP_URI_MESSAGE: &str = "Invalid group uri";
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a `CanonicalUser` grantee whose
 /// `ID` names no account ([`is_canonical_user_id`]), read the way [`INVALID_GROUP_URI_MESSAGE`]
-/// is: fixed text, with the id as sent in the `<ArgumentValue>` beside it
-/// ([`CANONICAL_USER_ID_ARGUMENT`]).
+/// is: fixed text, with the id as sent in the `<ArgumentValue>` beside the `<ArgumentName>`
+/// naming it ([`grantee_argument_name`]).
 pub const INVALID_GRANTEE_ID_MESSAGE: &str = "Invalid id";
 
 /// The code S3 answers a request the resource does not allow at all: "MethodNotAllowed -
