@@ -210,7 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A failed entry names the address it was SENT with, so a client can tell
                     // which of its entries failed, and carries the refusal in the per-item
                     // `ErrorDetail` the Data Catalog reports one in
-                    // (`crate::state::catalog_error_detail`).
+                    // (`crate::state::catalog_error_detail`) — worded as the component that
+                    // raised it words one, because an entry's failure is reported inside this
+                    // 200 rather than rendered as an exception document.
                     Err((error_code, message)) => failures.push(BatchGetTableOptimizerError2 {
                         error: Some(crate::state::catalog_error_detail(error_code, message)),
                         catalog_id: entry.catalog_id.clone(),

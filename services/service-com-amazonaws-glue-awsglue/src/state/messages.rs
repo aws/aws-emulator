@@ -1304,9 +1304,39 @@ fn with_diagnostic(
         .flatten()
         .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
     format!(
-        "{sentence} (Service: {service}; Status Code: {status_code}; Error Code: \
-             {error_code}; Request ID: {answered}; Proxy: null)"
+        "{sentence}{DIAGNOSTIC_CLAUSE_OPENING}{service}; Status Code: {status_code}; Error Code: \
+             {error_code}; Request ID: {answered}{DIAGNOSTIC_CLAUSE_CLOSING}"
     )
+}
+
+/// The text a diagnostic clause opens with, and the text it closes with: the two ends
+/// [`with_diagnostic`] writes and [`without_diagnostic`] reads one back off by.
+const DIAGNOSTIC_CLAUSE_OPENING: &str = " (Service: ";
+
+/// See [`DIAGNOSTIC_CLAUSE_OPENING`].
+const DIAGNOSTIC_CLAUSE_CLOSING: &str = "; Proxy: null)";
+
+/// `message` with the diagnostic clause THIS service appends removed, if it carries one — the
+/// refusal as the component that RAISED it worded one.
+///
+/// That clause is what the renderer of a TOP-LEVEL exception document appends; a failure
+/// reported per entry INSIDE a 2xx answer is no such document, so its message states neither the
+/// status and the code of an exception the call was not answered with, nor that document's
+/// request id ([`super::catalog_error_detail`]). A refusal this service RELAYS keeps the clause
+/// of the component that raised it ([`table_optimizer_entity_not_found`]): that one is part of
+/// the message handed over rather than of the envelope rendered around it, so the clause that
+/// comes off is the outermost one, and only where it names this service.
+pub fn without_diagnostic(message: &str) -> &str {
+    message
+        .strip_suffix(DIAGNOSTIC_CLAUSE_CLOSING)
+        .and_then(|head| head.rfind(DIAGNOSTIC_CLAUSE_OPENING).map(|at| head.split_at(at)))
+        .filter(|(_, clause)| {
+            clause
+                .strip_prefix(DIAGNOSTIC_CLAUSE_OPENING)
+                .and_then(|named| named.strip_prefix(DIAGNOSTIC_SERVICE_GLUE))
+                .is_some_and(|rest| rest.starts_with(';'))
+        })
+        .map_or(message, |(sentence, _)| sentence)
 }
 
 /// `CreateTableOptimizer` for a type the addressed table already has an optimizer of.

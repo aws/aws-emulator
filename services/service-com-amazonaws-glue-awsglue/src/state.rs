@@ -1088,10 +1088,19 @@ pub fn tagged_principal_permissions(stored: &PrincipalPermissions) -> PrincipalP
 ///
 /// Every batch operation that reports a per-item failure builds its `ErrorDetail` here,
 /// so the tag cannot be present on one operation's entries and absent from another's.
+///
+/// The message is the refusal as the component that RAISED it worded one: an entry's failure is
+/// reported inside a 2xx answer rather than rendered as an exception document, so the diagnostic
+/// clause this service appends when it renders one — the status and the code it raised the
+/// refusal with, and that document's request id — is not part of a per-entry message
+/// ([`messages::without_diagnostic`]). A refusal this service relays for another component
+/// keeps that component's own clause, which the component worded into the message it handed
+/// over. So a refusal both surfaces state is worded once, and each surface states it the way
+/// that surface states one.
 pub fn catalog_error_detail(error_code: &str, error_message: String) -> ErrorDetail {
     ErrorDetail {
         error_code: Some(error_code.to_string()),
-        error_message: Some(error_message),
+        error_message: Some(messages::without_diagnostic(&error_message).to_string()),
         __type: Some(ERROR_DETAIL_TYPE_TAG.to_string()),
     }
 }
