@@ -24,10 +24,11 @@
 //!   `$EndDate`): together they are an interval, and an interval that holds no
 //!   instant is a schedule that can never fire ([`schedule_window_violation`]).
 //! * an expression the service CAN read still has to name an occurrence inside
-//!   the window it is read with: one whose every occurrence falls outside the
-//!   span this service can name an instant in invokes its target never, which is
-//!   a condition of its own and worded apart from a malformed expression
-//!   ([`schedule_occurrence_violation`]).
+//!   the window it is read with, and its fields are WALL-CLOCK fields of the zone
+//!   the schedule states ([`expression_zone`]): one whose every occurrence falls
+//!   outside the span this service can name an instant in invokes its target
+//!   never, which is a condition of its own and worded apart from a malformed
+//!   expression ([`schedule_occurrence_violation`]).
 //! * both instants are stored at MILLISECOND resolution, at the NEAREST
 //!   millisecond to the instant the request stated
 //!   ([`to_millisecond_precision`]), which is the resolution a schedule's
@@ -419,35 +420,121 @@ fn utc_instant(at: DateTime) -> Option<::chrono::DateTime<::chrono::Utc>> {
     ::chrono::DateTime::from_timestamp(at.secs(), at.subsec_nanos())
 }
 
-/// The calendar year `at` falls in, read in UTC — the years a schedule's window
-/// opens in, which is the floor the feasible lookahead is measured from.
-fn year_of(at: ::chrono::DateTime<::chrono::Utc>) -> i32 {
+/// The zone a `ScheduleExpression` is read in when the schedule names none: UTC,
+/// which is the zone the two instants that bound a schedule are documented in.
+pub(crate) const DEFAULT_ZONE: ::chrono_tz::Tz = ::chrono_tz::Tz::UTC;
+
+/// The zone `timezone` names — "the timezone in which the scheduling expression is
+/// evaluated" (`CreateSchedule$ScheduleExpressionTimezone`) — [`DEFAULT_ZONE`] for a
+/// schedule naming none, and `None` for a value no IANA zone answers to, which is the
+/// zone rule's own refusal ([`schedule_expression_timezone_violation`]).
+///
+/// Declared here ONCE and read by every part of this service that resolves an
+/// expression's zone — this module's own rules, the skipped-hour rule beside them
+/// ([`super::schedule_dst`]) and the evaluator that names the instants of an accepted
+/// expression ([`super::occurrence`]) — so one expression is read in one zone
+/// wherever it is read.
+pub(crate) fn expression_zone(timezone: Option<&str>) -> Option<::chrono_tz::Tz> {
+    match timezone.filter(|zone| !zone.is_empty()) {
+        Some(named) => named.parse().ok(),
+        None => Some(DEFAULT_ZONE),
+    }
+}
+
+/// The WALL-CLOCK reading of the instant `at` in `zone`: the local date and time a
+/// clock there shows at that instant, which is what a schedule's expression states
+/// its occurrences in.
+///
+/// CHECKED, like every other reading of an instant on this path: a zone's offset moves
+/// the reading by up to a day either way, and the boundaries this is asked for are the
+/// REQUEST's own, so one near the end of what the calendar can name reads as `None`
+/// rather than carrying the reading past what a date can hold.
+pub(crate) fn wall_clock(
+    zone: ::chrono_tz::Tz,
+    at: ::chrono::DateTime<::chrono::Utc>,
+) -> Option<::chrono::NaiveDateTime> {
+    let offset = ::chrono::Offset::fix(at.with_timezone(&zone).offset());
+    at.naive_utc()
+        .checked_add_signed(::chrono::TimeDelta::seconds(i64::from(
+            offset.local_minus_utc(),
+        )))
+}
+
+/// The calendar year a LOCAL date and time falls in — the years a schedule's window
+/// covers as the zone its expression is read in reads them, which is the resolution
+/// the feasible lookahead is measured at.
+fn year_of(at: ::chrono::NaiveDateTime) -> i32 {
     ::chrono::Datelike::year(&at)
+}
+
+/// Whether one `cron(...)` expression names a LOCAL time from a floor on, as far as
+/// the shared grammar can read the expression at all.
+enum NamedOccurrence {
+    /// The first local time the expression names at or after the floor.
+    At(::chrono::NaiveDateTime),
+    /// The expression names no local time from the floor on.
+    Never,
+    /// The shared grammar cannot read the expression: a YEAR past the ceiling of its
+    /// own year ordinal, or a field in the service's own cron dialect.
+    Unread,
+}
+
+/// The first LOCAL time `fields` name at or after `from`.
+///
+/// A `cron(...)` body states WALL-CLOCK fields — minute, hour, day-of-month, month,
+/// day-of-week and year of the zone the expression is evaluated in — so the instants
+/// it names are read here as local times and compared with a window read the same way
+/// ([`wall_clock`]). WHETHER a local time a zone skips exists there is the sibling
+/// rule's question ([`super::schedule_dst`]) and not this one's, so nothing here
+/// drops an occurrence for it.
+fn first_named_local_time(fields: &[&str], from: ::chrono::NaiveDateTime) -> NamedOccurrence {
+    let Ok(schedule) = normalised_cron(fields).parse::<::cron::Schedule>() else {
+        return NamedOccurrence::Unread;
+    };
+    // The shared grammar's own iterator is strictly after its argument, so a local
+    // time exactly AT the floor is admitted by probing from the tick before it.
+    let Some(probe) = from
+        .and_utc()
+        .checked_sub_signed(::chrono::TimeDelta::nanoseconds(1))
+    else {
+        return NamedOccurrence::Unread;
+    };
+    match schedule.after(&probe).next() {
+        Some(occurrence) => NamedOccurrence::At(occurrence.naive_utc()),
+        None => NamedOccurrence::Never,
+    }
 }
 
 /// Refuse a readable `ScheduleExpression` that names no occurrence the schedule
 /// could ever be invoked at; `None` for one with an occurrence ahead of it.
 ///
-/// A cron expression's YEAR field states which years its instants fall in, so an
-/// expression none of whose years falls inside the schedule's window — behind the
-/// instant it opens at, past the instant it closes at, or past the end of the
-/// lookahead this service can name an instant in ([`LAST_FEASIBLE_YEAR`]) — has no
-/// occurrence in common with that window: the schedule would invoke its target
-/// never, which is refused when it is WRITTEN rather than stored as a schedule
-/// nothing will ever be delivered for.
+/// A `cron(...)` expression states WALL-CLOCK fields of the zone the schedule is read
+/// in — "the timezone in which the scheduling expression is evaluated"
+/// (`CreateSchedule$ScheduleExpressionTimezone`), UTC when the request states none —
+/// so the local times it names are judged against the window read as that zone's own
+/// clock reads it ([`wall_clock`]): an expression naming no local time from the
+/// window's opening to the instant it closes at has no occurrence in common with that
+/// window, and the schedule would invoke its target never, which is refused when it is
+/// WRITTEN rather than stored as a schedule nothing will ever be delivered for.
 ///
-/// The window opens at `StartDate` when the request carries one and at the instant
-/// of the request otherwise, which is the same opening the empty-window rule reads
-/// it at ([`schedule_window_violation`]), and closes at `EndDate` when the request
-/// carries one — both boundaries, the two the sentence states. The YEAR is the
-/// resolution the test is taken at: a year the window admits any part of still
-/// holds the instants of that year the expression names, so only a year wholly
-/// outside the window is ruled out. An expression the service cannot read at all is
-/// the malformed class instead ([`schedule_expression_violation`]), and a
-/// `rate(...)` names an occurrence a period on from wherever its series is started,
+/// The window opens at `StartDate` when the request carries one and at the instant of
+/// the request otherwise — the LATER of the two, since neither an instant already
+/// behind the clock nor one before the start can be invoked at — which is the same
+/// opening the empty-window rule reads it at ([`schedule_window_violation`]), and
+/// closes at `EndDate` when the request carries one: both boundaries, the two the
+/// sentence states.
+///
+/// An expression the shared grammar cannot read at all — one naming a YEAR past the
+/// ceiling of that grammar's own year ordinal ([`LAST_FEASIBLE_YEAR`]), or a field in
+/// the service's own cron dialect — is judged at the resolution of a YEAR instead: the
+/// years its field names ([`cron_years`]) against the years the window covers, so only
+/// a year wholly outside the window rules it out. An expression the service cannot
+/// read at all is the malformed class instead ([`schedule_expression_violation`]), and
+/// a `rate(...)` names an occurrence a period on from wherever its series is started,
 /// so neither is this rule's.
 pub fn schedule_occurrence_violation(
     expression: &str,
+    timezone: Option<&str>,
     start_date: Option<DateTime>,
     end_date: Option<DateTime>,
     now: SystemTime,
@@ -456,17 +543,29 @@ pub fn schedule_occurrence_violation(
         return None;
     };
     let fields = cron_fields(body)?;
-    let years = cron_years(fields.get(YEAR_FIELD)?)?;
-    let opens = year_of(::chrono::DateTime::<::chrono::Utc>::from(now));
+    let zone = expression_zone(timezone)?;
+    let now = ::chrono::DateTime::<::chrono::Utc>::from(now);
     let opens = match start_date.and_then(utc_instant) {
-        Some(start) => opens.max(year_of(start)),
-        None => opens,
+        Some(start) => start.max(now),
+        None => now,
     };
+    let opens = wall_clock(zone, opens)?;
     let closes = match end_date.and_then(utc_instant) {
-        Some(end) => LAST_FEASIBLE_YEAR.min(year_of(end)),
-        None => LAST_FEASIBLE_YEAR,
+        Some(end) => Some(wall_clock(zone, end)?),
+        None => None,
     };
-    (!years_reach(&years, opens, closes))
+    let names_an_occurrence = match first_named_local_time(&fields, opens) {
+        NamedOccurrence::At(at) => closes.is_none_or(|closes| at <= closes),
+        NamedOccurrence::Never => false,
+        NamedOccurrence::Unread => {
+            let years = cron_years(fields.get(YEAR_FIELD)?)?;
+            let closes = closes.map_or(LAST_FEASIBLE_YEAR, |closes| {
+                LAST_FEASIBLE_YEAR.min(year_of(closes))
+            });
+            years_reach(&years, year_of(opens), closes)
+        }
+    };
+    (!names_an_occurrence)
         .then(|| never_schedules_an_invocation(expression, start_date, end_date))
 }
 
@@ -967,8 +1066,9 @@ mod tests {
                 true,
             ),
             (
-                // The same expression with a close in its own year is reachable: the
-                // test is taken at the resolution of a year.
+                // The same expression with a close its own occurrence falls before is
+                // reachable: the first local time the expression names from the
+                // window's opening on lands inside it.
                 "a year the window's close falls in",
                 "cron(0 12 * * ? 2030)",
                 Some(at(1_800_000_000)),
@@ -991,7 +1091,8 @@ mod tests {
         ];
 
         for (case, expression, start_date, end_date, refused) in rows {
-            let violation = schedule_occurrence_violation(expression, start_date, end_date, now);
+            let violation =
+                schedule_occurrence_violation(expression, None, start_date, end_date, now);
             assert_eq!(
                 violation.is_some(),
                 refused,
@@ -1004,6 +1105,87 @@ mod tests {
                     "case {case:?}: expected the never-fires sentence, got {message:?}"
                 );
             }
+        }
+    }
+
+    /// RULE: a `cron(...)` body states WALL-CLOCK fields of the zone the schedule is
+    /// read in, so whether it still names an occurrence is decided in THAT zone — the
+    /// local literal of a future instant names one whatever the sign of the zone's
+    /// offset, and the same literal a day back, with its year pinned, names none.
+    ///
+    /// The rows differ along the zone: two behind UTC, UTC itself, two ahead of it by
+    /// a whole hour, one ahead by a half hour, and the zone furthest ahead of all —
+    /// and the same expression read in UTC is accepted exactly when its literal is
+    /// still ahead THERE, which is what pins the reading to the zone rather than to
+    /// the clock.
+    #[test]
+    fn a_cron_is_read_as_the_wall_clock_of_the_zone_the_schedule_states() {
+        // A clock instant whose local reading falls in the previous calendar year west
+        // of UTC and in the next one east of it: 2027-01-01T00:03:00Z.
+        let now = SystemTime::UNIX_EPOCH + ::std::time::Duration::from_secs(1_798_761_780);
+        let day = ::std::time::Duration::from_secs(24 * 60 * 60);
+        let zones = [
+            "America/Los_Angeles",
+            "America/New_York",
+            "UTC",
+            "Europe/Berlin",
+            "Asia/Kolkata",
+            "Australia/Sydney",
+            "Pacific/Kiritimati",
+        ];
+        for zone in zones {
+            let named: ::chrono_tz::Tz = zone
+                .parse()
+                .unwrap_or_else(|_| panic!("case {zone:?}: the test's own zone reads"));
+            // The local wall clock of one instant in `zone`, and the cron expression a
+            // client renders from it: minute, hour, day-of-month, month, no
+            // day-of-week, and the local year, so the expression names that minute and
+            // no other.
+            let local = |at: SystemTime| -> ::chrono::NaiveDateTime {
+                ::chrono::DateTime::<::chrono::Utc>::from(at)
+                    .with_timezone(&named)
+                    .naive_local()
+            };
+            let rendered = |at: ::chrono::NaiveDateTime| -> String {
+                format!("cron({})", at.format("%-M %-H %-d %-m ? %Y"))
+            };
+            // The minute a couple of minutes ahead of the clock, and the same local
+            // minute a day behind it.
+            let ahead = local(now + ::std::time::Duration::from_secs(180));
+            let behind = local(now + ::std::time::Duration::from_secs(180) - day);
+            for (case, at, refused) in [
+                (format!("{zone}: a local minute still ahead"), ahead, false),
+                (format!("{zone}: the same local minute a day back"), behind, true),
+            ] {
+                let expression = rendered(at);
+                let violation =
+                    schedule_occurrence_violation(&expression, Some(zone), None, None, now);
+                assert_eq!(
+                    violation.is_some(),
+                    refused,
+                    "case {case:?}: expected refused={refused} for {expression}, got \
+                     {violation:?}"
+                );
+                if let Some(message) = violation {
+                    assert_eq!(
+                        message,
+                        never_schedules_an_invocation(&expression, None, None),
+                        "case {case:?}: expected the never-fires sentence, got {message:?}"
+                    );
+                }
+            }
+
+            // The SAME expression read in UTC: its literal is the zone's wall clock
+            // read with no offset at all, so it is still ahead only where that zone is
+            // ahead of UTC — which is the difference the zone makes.
+            let expression = rendered(ahead);
+            let in_utc = schedule_occurrence_violation(&expression, None, None, None, now);
+            let ahead_in_utc = ahead >= ::chrono::DateTime::<::chrono::Utc>::from(now).naive_utc();
+            assert_eq!(
+                in_utc.is_none(),
+                ahead_in_utc,
+                "case {zone:?}: read in UTC, {expression} is ahead={ahead_in_utc}, got {in_utc:?}"
+            );
         }
     }
 

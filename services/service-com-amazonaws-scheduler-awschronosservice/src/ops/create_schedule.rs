@@ -235,12 +235,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::schedule_window_violation(input.start_date, input.end_date, now)
             })
             // An expression the service CAN read still has to name an occurrence
-            // inside the window it is read with: one whose occurrences all fall
-            // outside the span this service names instants in would invoke the
+            // inside the window it is read with, and its fields are the WALL CLOCK
+            // of the zone the schedule states them in: one whose occurrences all
+            // fall outside the span this service names instants in would invoke the
             // target never, which is its own condition and its own sentence.
             .or_else(|| {
                 crate::state::schedule_occurrence_violation(
                     &input.schedule_expression,
+                    input.schedule_expression_timezone.as_deref(),
                     input.start_date,
                     input.end_date,
                     now,

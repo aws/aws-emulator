@@ -35,16 +35,8 @@ use std::time::{Duration, SystemTime};
 use ::chrono::TimeZone;
 
 use super::schedule_definition::{
-    documented_cron_fields, normalised_cron, AT_EXPRESSION_FORMAT, RATE_UNITS,
+    documented_cron_fields, expression_zone, normalised_cron, AT_EXPRESSION_FORMAT, RATE_UNITS,
 };
-
-/// The zone an expression is read in when the schedule names none.
-///
-/// "The timezone in which the scheduling expression is evaluated"
-/// (`CreateSchedule$ScheduleExpressionTimezone`) is optional, and the two instants
-/// that bound a schedule are documented "in UTC" — so an expression with no zone
-/// of its own is read in UTC.
-const DEFAULT_ZONE: ::chrono_tz::Tz = ::chrono_tz::Tz::UTC;
 
 /// The instants one `ScheduleExpression` names, in the zone it is read in.
 #[derive(Debug, Clone)]
@@ -67,7 +59,7 @@ impl Occurrences {
     /// `cron(...)` body in the service's own dialect.
     #[must_use]
     pub fn parse(expression: &str, timezone: Option<&str>) -> Option<Self> {
-        let zone = zone_of(timezone)?;
+        let zone = expression_zone(timezone)?;
         let expression = expression.trim();
         if let Some(body) = body_of(expression, "at") {
             return at_instant(body, zone).map(Self::Once);
@@ -131,17 +123,6 @@ impl Occurrences {
     #[must_use]
     pub fn is_one_time(&self) -> bool {
         matches!(self, Self::Once(_))
-    }
-}
-
-/// The zone `timezone` names, or `None` when it names none the IANA database
-/// carries — which the write path has already refused
-/// ([`super::schedule_expression_timezone_violation`]), so a stored schedule
-/// carrying one was stored before it did.
-fn zone_of(timezone: Option<&str>) -> Option<::chrono_tz::Tz> {
-    match timezone.filter(|zone| !zone.is_empty()) {
-        Some(zone) => zone.parse().ok(),
-        None => Some(DEFAULT_ZONE),
     }
 }
 

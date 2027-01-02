@@ -267,11 +267,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             // An update is held to the same reachability rule a create is: an
             // expression this service can read but names no occurrence of inside
-            // the window it carries would leave the schedule invoking its target
-            // never, so it is refused rather than applied.
+            // the window it carries — its fields read as the WALL CLOCK of the zone
+            // the update states them in — would leave the schedule invoking its
+            // target never, so it is refused rather than applied.
             .or_else(|| {
                 crate::state::schedule_occurrence_violation(
                     &input.schedule_expression,
+                    input.schedule_expression_timezone.as_deref(),
                     input.start_date,
                     input.end_date,
                     now,

@@ -41,14 +41,9 @@ use ::aws_smithy_types::DateTime;
 use ::chrono::TimeZone;
 
 use super::schedule_definition::{
-    cron_body, documented_cron_fields, echoed_instant, normalised_cron,
+    cron_body, documented_cron_fields, echoed_instant, expression_zone, normalised_cron,
+    wall_clock,
 };
-
-/// The zone an expression is read in when the schedule names none: UTC, which observes no
-/// daylight-saving time and therefore has every local time
-/// (`super::occurrence`'s own default, for the same reason — the two instants that bound a
-/// schedule are documented "in UTC").
-const DEFAULT_ZONE: ::chrono_tz::Tz = ::chrono_tz::Tz::UTC;
 
 /// How many of an expression's occurrences are examined for a reachable one.
 ///
@@ -87,31 +82,15 @@ fn invocation_does_not_exist_in_the_zone(
 /// The zone `timezone` names and the NAME the sentence states it by — the value the request
 /// carried, which is the member a caller has to correct.
 ///
-/// `None` for a value no zone answers to, which is the zone rule's own refusal
-/// ([`super::schedule_expression_timezone_violation`]) and not this one's.
+/// The zone itself is resolved by the reading every rule of this service shares
+/// ([`expression_zone`]), so `None` for a value no zone answers to, which is the zone rule's
+/// own refusal ([`super::schedule_expression_timezone_violation`]) and not this one's.
 fn zone_of(timezone: Option<&str>) -> Option<(::chrono_tz::Tz, String)> {
-    match timezone.filter(|zone| !zone.is_empty()) {
-        Some(named) => named.parse().ok().map(|zone| (zone, named.to_string())),
-        None => Some((DEFAULT_ZONE, DEFAULT_ZONE.name().to_string())),
-    }
-}
-
-/// The wall-clock reading of the instant `at` in `zone`, which is the LOCAL time a schedule's
-/// expression names its occurrences in.
-///
-/// CHECKED, like every other reading of an instant on this path: a zone's offset moves the
-/// instant by up to a day either way, and both boundaries this is asked for are the REQUEST's
-/// own, so one near the end of what the calendar can name reads as `None` — no window to
-/// examine — rather than carrying the reading past what a date can hold.
-fn wall_clock(
-    zone: ::chrono_tz::Tz,
-    at: ::chrono::DateTime<::chrono::Utc>,
-) -> Option<::chrono::NaiveDateTime> {
-    let offset = ::chrono::Offset::fix(at.with_timezone(&zone).offset());
-    at.naive_utc()
-        .checked_add_signed(::chrono::TimeDelta::seconds(i64::from(
-            offset.local_minus_utc(),
-        )))
+    let zone = expression_zone(timezone)?;
+    let named = timezone
+        .filter(|named| !named.is_empty())
+        .unwrap_or_else(|| zone.name());
+    Some((zone, named.to_string()))
 }
 
 /// One wire instant as the UTC date and time it names, or `None` for one no calendar reading
