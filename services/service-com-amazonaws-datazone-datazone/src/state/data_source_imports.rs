@@ -128,9 +128,9 @@ pub fn read_data_source_source<Eng: Send + Sync + 'static>(
 /// Read the AWS Glue Data Catalog the `glueRunConfiguration` names: the tables of each
 /// database it lists that its filter expressions select.
 ///
-/// `Unreadable` for the FIRST database the catalog does not hold, relaying the Data
-/// Catalog's own sentence about it: a run reads every database its configuration names, so
-/// one it cannot read is a source it cannot read.
+/// `Unreadable` for the FIRST database the catalog does not hold, reported as
+/// [`unreadable_source_error`] words it: a run reads every database its configuration names,
+/// so one it cannot read is a source it cannot read.
 fn read_glue_source<Eng: Send + Sync + 'static>(
     engine: &Eng,
     glue: &crate::ops::types::GlueRunConfigurationOutput,
@@ -207,24 +207,38 @@ fn read_glue_source<Eng: Send + Sync + 'static>(
 
 /// The `DataSourceErrorMessage` a run that could not READ its source reports.
 ///
-/// A database the Data Catalog does not hold is a source the run cannot read: the run
-/// reports the `DataSourceErrorType` for a resource that is not there, and relays the
-/// sentence the system holding the source answered with
-/// (`glue_state::messages::database_not_found`) as the detail, so a client is told which
-/// database could not be read and by whom. Nothing of the REQUEST is in it: the database is
-/// the one the data source's own configuration names.
+/// A database of the Glue Data Catalog the run cannot read is a source the run cannot read,
+/// and the service does not distinguish a database that is ABSENT from one it is not
+/// permitted to read: both are reported as a failure to validate the run's configuration and
+/// the access it was given ([`super::DATA_SOURCE_ERROR_TYPE_VALIDATION`]), with the fixed
+/// remediation detail [`glue_catalog_database_error_detail`] renders. Nothing of the REQUEST
+/// that started the run is in it: the database is the one the data source's own
+/// configuration names.
 #[must_use]
-fn unreadable_source_error(
-    database_name: &str,
-) -> crate::ops::types::DataSourceErrorMessage {
+fn unreadable_source_error(database_name: &str) -> crate::ops::types::DataSourceErrorMessage {
     crate::ops::types::DataSourceErrorMessage {
-        error_type: super::DATA_SOURCE_ERROR_TYPE_RESOURCE_NOT_FOUND.to_string(),
-        error_detail: Some(
-            ::service_com_amazonaws_glue_awsglue::state::messages::database_not_found(
-                database_name,
-            ),
-        ),
+        error_type: super::DATA_SOURCE_ERROR_TYPE_VALIDATION.to_string(),
+        error_detail: Some(glue_catalog_database_error_detail(database_name)),
     }
+}
+
+/// The `errorDetail` a run that could not read the Glue Catalog database its configuration
+/// names carries: the service's own remediation sentence, which tells the caller to check the
+/// database it named and the access the data source's role was given.
+///
+/// RECORDED behaviour, and fixed text apart from the ONE substitution: the database name is
+/// the `relationalFilterConfigurations[].databaseName` of the data source's
+/// `glueRunConfiguration` that the run could not read, taken exactly as the configuration
+/// states it, and nothing else about the run, the caller or the store appears in it. One
+/// place builds it, so every report of such a failure — the run's own `errorMessage` and the
+/// data source's `lastRunErrorMessage`, which is read off the run — words it identically.
+#[must_use]
+pub fn glue_catalog_database_error_detail(database_name: &str) -> String {
+    format!(
+        "Make sure the provided Glue Catalog Database {database_name} is correct. Amazon \
+         DataZone needs IAM or LakeFormation permissions to access your AWS Glue tables. \
+         Configure the dataAccessRole with appropriate permissions."
+    )
 }
 
 /// Whether the filter expressions of a relational filter configuration select the source
@@ -601,7 +615,54 @@ pub const GLUE_TABLE_FORM_TYPE_NAME: &str = "amazon.datazone.GlueTableFormType";
 
 #[cfg(test)]
 mod tests {
-    use super::{filter_selects, FILTER_EXPRESSION_TYPE_EXCLUDE, FILTER_EXPRESSION_TYPE_INCLUDE};
+    use super::{
+        filter_selects, unreadable_source_error, FILTER_EXPRESSION_TYPE_EXCLUDE,
+        FILTER_EXPRESSION_TYPE_INCLUDE,
+    };
+
+    /// RULE: a run whose configured Glue Catalog database cannot be READ reports the
+    /// VALIDATION member of `DataSourceErrorType` — the service does not distinguish a
+    /// database that is absent from one it may not read — with the fixed remediation detail
+    /// whose ONE variable part is that configured database name.
+    ///
+    /// The rows differ along what the rule generalises over, the database NAME: a plain
+    /// name, one carrying digits and underscores the way a generated name does, a name with
+    /// hyphens and dots, a single character, and a long one.
+    #[test]
+    fn an_unreadable_glue_database_fails_the_run_as_a_validation_error() {
+        for (case, database) in [
+            ("a plain name", "sales".to_string()),
+            ("digits and underscores", "dzrun_db_01".to_string()),
+            ("hyphens and dots", "raw-zone.v2".to_string()),
+            ("a single character", "d".to_string()),
+            (
+                "the longest name the member admits",
+                // `RelationalFilterConfiguration.databaseName` is a string of 1 to 128
+                // characters (smithy_query shape="RelationalFilterConfiguration").
+                "d".repeat(128),
+            ),
+        ] {
+            let error = unreadable_source_error(&database);
+            assert!(
+                error.error_type == super::super::DATA_SOURCE_ERROR_TYPE_VALIDATION,
+                "case {case:?}: expected errorType {:?}, got {:?}",
+                super::super::DATA_SOURCE_ERROR_TYPE_VALIDATION,
+                error.error_type
+            );
+            let detail = error.error_detail.clone().unwrap_or_default();
+            assert!(
+                detail
+                    == format!(
+                        "Make sure the provided Glue Catalog Database {database} is correct. \
+                         Amazon DataZone needs IAM or LakeFormation permissions to access your \
+                         AWS Glue tables. Configure the dataAccessRole with appropriate \
+                         permissions."
+                    ),
+                "case {case:?}: expected the remediation detail naming {database:?}, got \
+                 {detail:?}"
+            );
+        }
+    }
 
     /// One filter expression of the kind `kind` carrying `expression`.
     fn expression(kind: &str, expression: &str) -> crate::ops::types::FilterExpression {

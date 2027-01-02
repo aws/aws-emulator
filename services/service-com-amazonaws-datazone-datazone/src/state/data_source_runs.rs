@@ -70,10 +70,12 @@ pub const DATA_ASSET_ACTIVITY_STATUSES_SKIPPED: &[&str] = &[
 /// The `DataSourceErrorType` members this emulator reports a failed import with (model enum
 /// `com.amazonaws.datazone#DataSourceErrorType`).
 ///
-/// A source the run cannot READ is the NOT FOUND one — the system holding the source
-/// answered that it holds no such database — and a data asset that did not fit this store's
-/// bound is the QUOTA one.
-pub const DATA_SOURCE_ERROR_TYPE_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND_EXCEPTION";
+/// A source the run cannot READ is the VALIDATION one: the service does not distinguish a
+/// database that is absent from one it is not allowed to read, reporting the whole class as
+/// a failure to validate the run's configuration and the access it was given (RECORDED
+/// behaviour — every member of the enum is legal and the model says which applies for none
+/// of them). A data asset that did not fit this store's bound is the QUOTA one.
+pub const DATA_SOURCE_ERROR_TYPE_VALIDATION: &str = "VALIDATION_EXCEPTION";
 pub const DATA_SOURCE_ERROR_TYPE_SERVICE_QUOTA_EXCEEDED: &str = "SERVICE_QUOTA_EXCEEDED_EXCEPTION";
 
 /// The `DataSourceRunType` of a run a CALLER asked for (model enum

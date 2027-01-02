@@ -5,9 +5,9 @@
 //!
 //! The rule under test: **a run of a data source whose configuration names a database of
 //! the AWS Glue Data Catalog imports the tables that database HOLDS — one inventory asset
-//! per table, recorded as one activity of that run — and a database the catalog does not
-//! hold is a source the run cannot read, which fails the run with the error type the
-//! catalog answered.** Every row of what `ListDataSourceRunActivities` reports therefore
+//! per table, recorded as one activity of that run — and a database the run cannot read is
+//! a source the run cannot read, which fails the run as a VALIDATION of its configuration
+//! and of the access it was given.** Every row of what `ListDataSourceRunActivities` reports therefore
 //! follows from what the Data Catalog holds at the instant the run was started: a table
 //! added between two runs is imported by the second, a table the inventory already holds an
 //! asset for is left exactly as it stands, and a table dropped from the catalog takes
@@ -648,17 +648,26 @@ async fn a_rerun_imports_only_what_the_catalog_gained_and_keeps_what_it_lost() {
     );
 }
 
+/// The `errorDetail` a run that could not read its Glue Catalog database carries: the
+/// service's fixed remediation sentence, whose only variable part is the database name the
+/// data source's configuration states. Written out here rather than read from the service's
+/// own code, so the suite pins the wording and not the emulator's agreement with itself.
+fn unreadable_database_detail(database: &str) -> String {
+    format!(
+        "Make sure the provided Glue Catalog Database {database} is correct. Amazon DataZone \
+         needs IAM or LakeFormation permissions to access your AWS Glue tables. Configure the \
+         dataAccessRole with appropriate permissions."
+    )
+}
+
 #[tokio::test]
-async fn a_run_whose_glue_database_is_absent_fails_with_the_catalogs_error() {
+async fn a_run_whose_glue_database_is_unreadable_fails_as_a_validation_error() {
     let router = build_router();
     catalog_database(&router, "served", &[("shipments", None, None)]).await;
 
     let domain = available_domain(&router, "datazone-glue-absent").await;
     let project_id = project(&router, &domain, "glue absent").await;
 
-    // The rows differ along WHY the database is not in the catalog at the instant the run
-    // reads it: one that was never created, and one a delete took away after a run of the
-    // same data source had already imported from it.
     let served =
         glue_data_source(&router, &domain, &project_id, "served-source", "served").await;
     let (first, _) = completed_run(&router, &domain, &served).await;
@@ -688,32 +697,77 @@ async fn a_run_whose_glue_database_is_absent_fails_with_the_catalogs_error() {
         deleted, 200,
         "deleting the database expected 200, got {deleted} {answered:?}"
     );
-    let never = glue_data_source(&router, &domain, &project_id, "absent-source", "nowhere").await;
 
-    for (case, data_source) in [
-        ("a database the catalog never held", never),
-        ("a database a delete took away", served),
+    // The rows differ along WHY the configured database cannot be read at the instant the
+    // run reads it — one a delete took away after a run of the same data source had already
+    // imported from it, and ones the catalog never held — and along the NAME the
+    // configuration states, which is the detail's one variable part: a plain name, one with
+    // digits and underscores, and one in mixed case.
+    let mut cases = vec![("a database a delete took away", served, "served".to_string())];
+    for (case, database) in [
+        ("a database the catalog never held", "nowhere".to_string()),
+        (
+            "a name carrying digits and underscores",
+            "raw_zone_2024".to_string(),
+        ),
+        ("a name in mixed case", "MixedCase_DB".to_string()),
     ] {
+        let name = format!("absent-source-{}", cases.len());
+        let data_source =
+            glue_data_source(&router, &domain, &project_id, &name, &database).await;
+        cases.push((case, data_source, database));
+    }
+
+    for (case, data_source, database) in cases {
         let (run, completed) = completed_run(&router, &domain, &data_source).await;
         assert_eq!(
             member(&completed, "status"),
             "FAILED",
             "case {case:?}: a run that could not read its source expected FAILED, got {completed:?}"
         );
+        // DataZone does not distinguish a database that is absent from one it may not read:
+        // both are reported as a validation of the run's configuration and of the access the
+        // data source was given, with the remediation detail naming the configured database.
         let error = completed.get("errorMessage").cloned().unwrap_or(Value::Null);
         assert_eq!(
             member(&error, "errorType"),
-            "RESOURCE_NOT_FOUND_EXCEPTION",
-            "case {case:?}: the run expected the catalog's not-found error type, got {completed:?}"
+            "VALIDATION_EXCEPTION",
+            "case {case:?}: the run expected the catalog validation error type, got {completed:?}"
         );
-        assert!(
-            member(&error, "errorDetail").contains("not found"),
-            "case {case:?}: the run expected the catalog's own sentence, got {completed:?}"
+        assert_eq!(
+            member(&error, "errorDetail"),
+            unreadable_database_detail(&database),
+            "case {case:?}: the run expected the remediation detail naming {database:?}, got \
+             {completed:?}"
         );
         let none = activities(&router, &domain, &run, None, None).await;
         assert!(
             none.is_empty(),
             "case {case:?}: a run that read nothing expected no activity, got {none:?}"
+        );
+
+        // The data source reports the SAME failure as its last run's: `lastRunErrorMessage`
+        // is read off that run, so the two cannot describe one failure differently.
+        let (status, source) = datazone(
+            &router,
+            "GET",
+            &format!("/v2/domains/{domain}/data-sources/{data_source}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading the data source expected 200, got {status} {source:?}"
+        );
+        assert_eq!(
+            member(&source, "lastRunStatus"),
+            "FAILED",
+            "case {case:?}: the data source expected its last run's status, got {source:?}"
+        );
+        assert_eq!(
+            source.get("lastRunErrorMessage"),
+            completed.get("errorMessage"),
+            "case {case:?}: the data source expected its last run's errorMessage, got {source:?}"
         );
     }
 }
