@@ -214,6 +214,16 @@ mod strokes_beside_a_stem;
 #[path = "glyphs/zztiedsweep.rs"]
 mod counted_at_every_size;
 
+/// Which character a mark whose ink is a BARE STEM is named, against the characters a face
+/// draws with a MARK OF ITS OWN standing clear of that stem.
+#[cfg(test)]
+mod marks_drawn_clear_of_a_stem;
+
+/// The same rule the other way about: ink that really does fall into two marks.
+#[cfg(test)]
+#[path = "glyphs/zzz_ell.rs"]
+mod ink_drawn_in_two_marks;
+
 /// The side of the grid a mark and a template are compared on.
 const FINE: usize = 16;
 
@@ -2560,6 +2570,22 @@ pub(super) fn recognise_in_face(
     Some(InFace { named: found, held })
 }
 
+/// The character the mark `glyph` is drawn with among the characters the bank draws in NO MORE
+/// SEPARATE MARKS than this ink falls into, measured exactly as [`recognise`] measures it.
+///
+/// What it is for: see [`drawn_in_marks_the_ink_does_not_carry`] and [`super::settle_dots`] —
+/// the reading for a mark whose ink is a bare stem on a line whose own rendering kept the marks
+/// its face draws clear of a stem. `None` where the ink agrees with none of those characters
+/// well enough to be read at all.
+pub(super) fn recognise_as_drawn(ink: &Ink, glyph: &GlyphBox, line: Line) -> Option<Named> {
+    let mark = measured(ink, *glyph, line, &|_, _| true)?;
+    let found: Vec<Candidate> = candidates(&mark)
+        .into_iter()
+        .filter(|candidate| !drawn_in_marks_the_ink_does_not_carry(&mark, candidate))
+        .collect();
+    named_from(&mark, &found, None)
+}
+
 /// What ONE face of the bank makes of a mark: the character of that face its ink agrees with,
 /// and how well the same face's cut of the character the WHOLE bank named it agrees with it.
 #[derive(Debug, Clone, Copy)]
@@ -3218,6 +3244,48 @@ fn agreed_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
         })
 }
 
+/// Whether the bank draws the character `held` with a MARK OF ITS OWN standing clear of the rest
+/// of it: ink falling into more than one separate mark in most of the faces that cut it.
+///
+/// A property of the CHARACTER rather than of one cut of it, over the bank's own faces: a face
+/// cuts `i` and `j` as a stem and the dot above it, and the faces that cut them as one unbroken
+/// mark are the rasters so small that the dot meets its own stem — which is how the character is
+/// drawn at that raster and not how it is drawn. Taken over most of the faces, the answer is the
+/// letterform's.
+fn drawn_with_a_mark_of_its_own(held: usize) -> bool {
+    let faces = &bank()[held].faces;
+    let apart = faces
+        .iter()
+        .filter(|cut| cut.ink.shape.strokes > 1)
+        .count();
+    apart * 2 > faces.len()
+}
+
+/// Whether the character `candidate` is drawn with a MARK OF ITS OWN standing clear of its stem
+/// where the mark's own ink is a BARE STEM: the dot of an `i` or of a `j`, against a page that
+/// drew one unbroken stroke and nothing else.
+///
+/// What it is FOR: a bare stem and the stem of an `i` lay their ink in the same cells of the
+/// frame whenever the capital height that frame is scaled by stands a little above the line's
+/// own — which is what a line of nothing but small letters measures, having no capital on it to
+/// measure and its ASCENDERS to measure instead ([`line_of`]). The one cell of difference left
+/// between the two characters is then the dot: a mark of a cell or two that the blur spreads
+/// over the cells beside it, that the measure settling a tie leaves out altogether
+/// ([`carried_apart_of`]) and that the shape counts charge half of a stroke for
+/// ([`STROKE_LOST`]), because a page's own rendering takes detail away from the characters it
+/// draws. So every measure taken over the two grids puts such a mark as near the character drawn
+/// with a dot as the characters really cut as that bare stem, and the hair between them says
+/// where the page laid its stem rather than which character it drew.
+///
+/// Whether the page's rendering really could have taken that dot away is not this measure's to
+/// answer — a dot that merged with its own stem leaves ink shaped exactly like a bare stem — and
+/// it is answered where the evidence for it is, on the LINE the mark stands on: a line is set in
+/// one face at one size by one renderer, so a rendering that kept the dot of one letter of it
+/// kept them all ([`super::settle_dots`]).
+fn drawn_in_marks_the_ink_does_not_carry(mark: &Mark, candidate: &Candidate) -> bool {
+    mark.is_bare_stem() && drawn_with_a_mark_of_its_own(candidate.held)
+}
+
 /// Which of the characters `named` a mark is read as, and what that reading leaves open.
 fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Option<Named> {
     // What the mark is READ as is taken from the characters the narrowing kept; the closest
@@ -3373,6 +3441,30 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
         stems,
         alike,
         face: best.face,
+        // Whether this ink really does carry a MARK OF ITS OWN clear of the rest of it, as the
+        // LETTER it was named is drawn with one: what says the page's own rendering KEPT the
+        // marks its face draws clear of a stem ([`super::settle_dots`]).
+        //
+        // A LETTER drawn in more than one mark is a stem and the dot above it, which is the very
+        // mark that reading is about. The points of a colon, the bars of an equals sign and the
+        // marks of any other punctuation a face draws in two stand clear of each other by more
+        // than a dot stands clear of its own stem, so a rendering that kept those says nothing
+        // about whether it kept a dot.
+        drawn_apart: mark.shape.strokes > 1
+            && best.ch.is_ascii_alphabetic()
+            && drawn_with_a_mark_of_its_own(best.held),
+        // And whether the reading rests on a character drawn with one where this ink is a bare
+        // stem — as the character it was NAMED, or as the LETTER it offers the word it stands in
+        // ([`Named::letter`]), which is what an open reading inside a word is settled as
+        // ([`super::settle_stems`]). Either way it is the line's rendering that settles it
+        // ([`drawn_in_marks_the_ink_does_not_carry`], [`super::settle_dots`]).
+        named_apart: drawn_in_marks_the_ink_does_not_carry(mark, &best)
+            || letter.is_some_and(|offered| {
+                named.iter().any(|candidate| {
+                    candidate.ch == offered
+                        && drawn_in_marks_the_ink_does_not_carry(mark, candidate)
+                })
+            }),
     })
 }
 
@@ -3731,6 +3823,16 @@ pub(super) struct Named {
     /// Which FACE of the bank cuts the character this way, where one of them agreed with the
     /// ink at all: what the face a LINE is set in is read off ([`super::settle_faces`]).
     pub(super) face: Option<usize>,
+    /// Whether this mark's ink carries a MARK OF ITS OWN standing clear of the rest of it — the
+    /// dot of an `i`, of a `j` — as the LETTER it was named is drawn with one: what says the
+    /// page's rendering kept the marks its face draws clear of a stem
+    /// ([`super::settle_dots`]).
+    pub(super) drawn_apart: bool,
+    /// Whether the reading rests on such a character where the ink itself is a BARE STEM, so the
+    /// page would have had to draw a mark of its own and did not — as the character it was
+    /// named, or as the letter the reading offers the word it stands in
+    /// ([`drawn_in_marks_the_ink_does_not_carry`]).
+    pub(super) named_apart: bool,
 }
 
 impl Named {

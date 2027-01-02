@@ -64,6 +64,8 @@ fn mark(x0: usize, width: usize, ch: char) -> Settled {
             stems: glyphs::StemSet::default(),
             alike: glyphs::Alike::default(),
             face: None,
+            drawn_apart: false,
+            named_apart: false,
         }),
         piece: None,
     }

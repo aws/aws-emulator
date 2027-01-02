@@ -412,6 +412,8 @@ fn marks_of(spec: &[Mark]) -> Vec<Settled> {
                 stems: glyphs::StemSet::default(),
                 alike: glyphs::Alike::default(),
                 face: Some(0),
+                drawn_apart: false,
+                named_apart: false,
             }),
             piece: None,
         });

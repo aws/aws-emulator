@@ -3882,6 +3882,47 @@ fn settle_faces(ink: &Ink, marks: &mut [Settled], line: glyphs::Line) {
     }
 }
 
+/// Read again the marks of one line that were named a character drawn with a MARK OF ITS OWN
+/// beside its stem while their own ink is a BARE STEM, where the LINE's own marks show that the
+/// rendering kept such marks.
+///
+/// A face draws its `i` and its `j` as a stem with a dot standing clear above it, and a page's
+/// rendering can run that dot into the stem it belongs to and leave ink shaped exactly like the
+/// bare stem of an `l`: so whether ink that is one unbroken stroke is the character drawn with a
+/// dot cannot be read off that ink at all ([`glyphs::recognise_as_drawn`]). What answers it is
+/// the LINE the mark stands on. A line is set in one face at one size and drawn by one renderer,
+/// so what that rendering did to the dot of one of its letters it did to every dot of the line:
+/// where the line carries a LETTER whose ink really does fall into a dot and a stem, the
+/// rendering kept its dots, and a mark of the same line whose ink is a bare stem is not a letter
+/// drawn with one — it is one of the characters the face cuts as that bare stem, which of them
+/// being the word's to settle ([`glyphs::STEMS`], [`settle_stems`]).
+///
+/// Where no mark of the line shows such a dot, nothing says the rendering kept them and every
+/// reading stands as the ink named it: a page set at a raster so small that its dots merged with
+/// their stems is read as the letters it drew.
+///
+/// What this costs: one naming per mark of the line whose ink is a bare stem that was named a
+/// letter drawn with a dot, which is at most one per mark the line was already named with — so
+/// it is bounded by the naming the page has already spent ([`MAX_NAMINGS_PER_PAGE`]) rather
+/// than by anything a request can grow.
+fn settle_dots(ink: &Ink, marks: &mut [Settled], line: glyphs::Line) {
+    let kept_its_dots = marks
+        .iter()
+        .filter_map(|mark| mark.named)
+        .any(|found| found.drawn_apart);
+    if !kept_its_dots {
+        return;
+    }
+    for mark in marks.iter_mut() {
+        if mark.named.is_none_or(|found| !found.named_apart) {
+            continue;
+        }
+        if let Some(found) = glyphs::recognise_as_drawn(ink, &mark.glyph, line) {
+            mark.named = Some(found);
+        }
+    }
+}
+
 /// Which face of the bank the marks of one line were READ FROM, where enough of them agree on
 /// one: the face that named most of them, and of two faces that named as many the one its
 /// marks agreed with more closely.
@@ -4135,16 +4176,25 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
             named[at].0 = if any(|ch| ch.is_ascii_digit()) {
                 '1'
             } else if any(|ch| ch.is_lowercase()) {
-                // Among small letters the mark is a letter, but which of the two letters it
-                // is the shape may still have had an opinion about — a tail on the l, a
-                // serif on the I — so that opinion stands. Where the ink did not separate
-                // those two at all ([`glyphs::StemSet`]), it had none to stand on and the
-                // POSITION decides: a stem that BEGINS a word of small letters is the
-                // capital that begins it, and one inside such a word is the small letter.
+                // Among small letters the mark is a letter, and WHICH of the two letter stems
+                // it is, is the POSITION's to say: a capital stands where a word of small
+                // letters BEGINS and nowhere else in it — a letter standing between two small
+                // letters is the small one, whatever the ink made of the serif, the tail or the
+                // foot a face draws on either of them. The shape's own opinion is an opinion
+                // about the FACE the bank holds, not about the page: the mark is a bare stem,
+                // and that it agreed with some face's capital i and not with that face's small
+                // l says only that the face cuts its l with a foot the page's face does not —
+                // which is no reason to spell a word of small letters with a capital inside it.
+                //
+                // Where the mark BEGINS the word, the two readings stand on the same footing —
+                // the capital that begins a word and the small letter that begins one are both
+                // ordinary — so there the shape's opinion is what there is to go on, and a
+                // capital is what a mark whose ink did not separate the two is read as
+                // ([`glyphs::StemSet`]).
                 match named[at].0 {
+                    _ if at != word.start => 'l',
                     letter @ ('I' | 'l') if !undecided[at] => letter,
-                    _ if at == word.start => 'I',
-                    _ => 'l',
+                    _ => 'I',
                 }
             } else if any(|ch| ch.is_uppercase()) {
                 'I'
@@ -4455,6 +4505,9 @@ impl InkLine {
         // And what they are in the face the line is SET IN, which is what settles a mark some
         // other face of the bank fits by a hair (see [`settle_faces`]).
         settle_faces(ink, &mut marks, line);
+        // And what a bare stem of a line whose rendering KEPT the dots of its letters is: not
+        // one of them (see [`settle_dots`]).
+        settle_dots(ink, &mut marks, line);
         // Where this line's words are, and what each of its marks was read as.
         let Separated {
             separators,
@@ -4557,6 +4610,12 @@ mod letters_set_tight;
 
 #[cfg(test)]
 mod probe;
+
+/// Reading a page whose lines are set in NOTHING BUT SMALL LETTERS, so the capital height its
+/// frames are scaled by was measured off its own ascenders.
+#[cfg(test)]
+#[path = "ocr/zzz_ell_probe.rs"]
+mod lines_of_small_letters;
 
 /// Reading a page drawn small and enlarged to be legible.
 #[cfg(test)]
