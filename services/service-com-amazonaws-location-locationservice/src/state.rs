@@ -123,8 +123,9 @@ pub use value_sets::{documented_value_set_refusal, validate_documented_value_set
 /// operations all reach the same per-account map and report a key the same way.
 mod api_keys;
 pub use api_keys::{
-    api_key_arn, mint_api_key_value, ApiKey, API_KEYS_CURSOR, API_KEY_ARN_PATH, API_KEY_RESOURCE,
-    API_KEY_STATUS_ACTIVE, API_KEY_STATUS_EXPIRED, MAX_API_KEYS, NO_EXPIRY_INSTANT,
+    api_key_arn, chosen_expiry, mint_api_key_value, ApiKey, API_KEYS_CURSOR, API_KEY_ARN_PATH,
+    API_KEY_RESOURCE, API_KEY_STATUS_ACTIVE, API_KEY_STATUS_EXPIRED, EXPIRE_TIME_MEMBER,
+    MAX_API_KEYS, NO_EXPIRY_INSTANT, NO_EXPIRY_MEMBER,
 };
 
 /// Whether the customer managed KMS key a create names is one KMS resolves, kept beside
@@ -1261,9 +1262,33 @@ pub fn field_validation_exception(
     member: &str,
     why: String,
 ) -> crate::ops::types::ValidationException {
+    member_validation_exception(FIELD_VALIDATION_FAILED, member, why)
+}
+
+/// The `ValidationException` this service states for a member the request never carried
+/// at all: the same shape as [`field_validation_exception`], with the reason the model's
+/// enum has for input that is ABSENT rather than invalid ([`MISSING_INPUT`]).
+///
+/// The `fieldList` entry still names a member, because the refusal is about a member the
+/// request had to carry: the one the sentence is stated about.
+pub fn missing_input_exception(
+    member: &str,
+    why: String,
+) -> crate::ops::types::ValidationException {
+    member_validation_exception(MISSING_INPUT, member, why)
+}
+
+/// The body both of those refusals carry: the sentence as `message`, `reason` naming the
+/// CLASS of failure, and one `fieldList` entry naming the member and repeating the
+/// sentence. Written once so the two classes cannot drift apart in shape.
+fn member_validation_exception(
+    reason: &str,
+    member: &str,
+    why: String,
+) -> crate::ops::types::ValidationException {
     crate::ops::types::ValidationException {
         message: why.clone(),
-        reason: FIELD_VALIDATION_FAILED.to_string(),
+        reason: reason.to_string(),
         field_list: vec![crate::ops::types::ValidationExceptionField {
             name: field_name(member),
             message: why,

@@ -18,8 +18,8 @@
 //! The table spans what the rule generalises over: the punctuation and the lengths
 //! `ResourceName` admits (`@length 1..100`, `^[-._\w]+$`, so a single character and the
 //! 100-character bound are both rows), which expiry form the request states (`ExpireTime`,
-//! `NoExpiry`, or neither — a key that never expires), how broad the restrictions are, and
-//! whether the key carries a description or tags.
+//! `NoExpiry` true, `NoExpiry` false beside no instant — a key that never expires), how
+//! broad the restrictions are, and whether the key carries a description or tags.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -27,12 +27,12 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::harness::{call, emulator, iso_millis, millis_of, wire_time, Answer, ACCOUNT, REGION};
 
 /// Where the API keys of an account are bound (`CreateKey`'s own `@http` URI), and the
-/// resource path the ARN built for one carries — the path this service's own state module
-/// names, read off the member doc that documents the format
-/// (`CreateKeyResponse$KeyArn`: "arn:aws:geo:region:account-id:key/ExampleKey").
+/// resource type the ARN built for one carries: an API key resource is identified as
+/// `api-key`, so the ARN a create answers is
+/// `arn:aws:geo:<region>:<account-id>:api-key/<KeyName>`. Written out here rather than read
+/// off the crate's own constant, so a change to that constant fails this assertion.
 const KEYS_PATH: &str = "/metadata/v0/keys";
-const KEY_ARN_PATH: &str =
-    service_com_amazonaws_location_locationservice::state::API_KEY_ARN_PATH;
+const KEY_ARN_PATH: &str = "api-key";
 
 /// The instant a key created with `NoExpiry` reports as its expiry: the last instant the ISO
 /// 8601 `date-time` form this model's timestamps are rendered in can spell, which is what
@@ -50,7 +50,7 @@ struct Case {
     /// The name the row creates. `String` because one row is built to the published bound.
     name: String,
     /// The expiry the request states, as `(member, value)` — or `None` for a request that
-    /// names no expiry at all.
+    /// names no expiry member at all, which `CreateKey` refuses.
     expiry: Option<(&'static str, Value)>,
     /// The instant the read must report as the key's expiry.
     expire_time: &'static str,
@@ -99,11 +99,11 @@ fn cases() -> Vec<Case> {
         },
         Case {
             // `ResourceName` is `@length 1..100`: the shallow bound itself. The request
-            // names NO expiry member at all, which is a key that never expires: a recorded
-            // deployment of an `AWS::Location::APIKey` declaring neither member is served.
-            case: "a key named by a single character, with no expiry member at all",
+            // states `NoExpiry` false and names no instant, which contradicts neither rule
+            // the two expiry members carry and is a key that never expires.
+            case: "a key named by a single character, with NoExpiry stated false",
             name: "k".to_string(),
-            expiry: None,
+            expiry: Some(("NoExpiry", json!(false))),
             expire_time: NO_EXPIRY_INSTANT,
             restrictions: json!({
                 "AllowActions": ["geo:GetMapTile"],
@@ -348,7 +348,7 @@ async fn a_second_create_of_one_name_is_a_conflict() {
             "case {case:?}: expected ConflictException, got {:?}",
             second.error_code()
         );
-        let expected = format!("API key already exists: {}.", row.name);
+        let expected = format!("Api key already exists: {}.", row.name);
         assert_eq!(
             second.message(),
             expected,
@@ -388,7 +388,7 @@ async fn a_deleted_api_key_stops_resolving_and_its_name_is_free_again() {
             deleted.status, deleted.body
         );
 
-        let expected = format!("API key not found: {}.", row.name);
+        let expected = format!("Api key not found: {}.", row.name);
         for (reader, answer) in [
             ("DescribeKey", describe_key(&router, &row.name).await),
             ("DeleteKey", delete_key(&router, &row.name).await),
@@ -428,23 +428,21 @@ async fn a_deleted_api_key_stops_resolving_and_its_name_is_free_again() {
     }
 }
 
-/// RULE: a key the create gave no expiry NEVER stops authorizing calls, so the read reports
-/// it at the farthest instant the wire's timestamp form can spell — whichever way the request
-/// said so: `NoExpiry`, no expiry member at all, or `NoExpiry` stated false beside no instant.
-///
-/// The member docs state "One of NoExpiry or ExpireTime must be set", but a recorded
-/// deployment of an `AWS::Location::APIKey` declaring neither is SERVED, so a request stating
-/// neither creates a key rather than earning a refusal.
+/// RULE: a key the create gave no expiry instant NEVER stops authorizing calls, so the read
+/// reports it at the farthest instant the wire's timestamp form can spell — whichever way the
+/// request said so: `NoExpiry` true, or `NoExpiry` stated false beside no instant.
 #[tokio::test]
 async fn a_key_with_no_expiry_reports_the_farthest_instant() {
     let router = emulator();
-    // The rows differ along HOW the request says the key has no expiry, and along what else
-    // it carries beside that, so the rule is about the expiry rather than about one request.
+    // The rows differ along HOW the request says the key has no expiry instant, and along
+    // what else it carries beside that, so the rule is about the expiry rather than about one
+    // request.
     let rows: &[(&str, Value)] = &[
         (
-            "no expiry member at all, with restrictions alone",
+            "NoExpiry stated TRUE, with restrictions alone",
             json!({
                 "KeyName": "no-expiry-stated.1",
+                "NoExpiry": true,
                 "Restrictions": {
                     "AllowActions": ["geo:GetMap*"],
                     "AllowResources": [format!("arn:aws:geo:{REGION}:{ACCOUNT}:map/ExampleMap")],
@@ -452,9 +450,10 @@ async fn a_key_with_no_expiry_reports_the_farthest_instant() {
             }),
         ),
         (
-            "no expiry member, with a description and tags beside the restrictions",
+            "NoExpiry stated TRUE, with a description and tags beside the restrictions",
             json!({
                 "KeyName": "no-expiry-stated.2",
+                "NoExpiry": true,
                 "Description": "a key nobody gave an expiry",
                 "Tags": { "env": "staging" },
                 "Restrictions": {
@@ -470,17 +469,6 @@ async fn a_key_with_no_expiry_reports_the_farthest_instant() {
             json!({
                 "KeyName": "no-expiry-stated.3",
                 "NoExpiry": false,
-                "Restrictions": {
-                    "AllowActions": ["geo:GetMapTile"],
-                    "AllowResources": [format!("arn:aws:geo:{REGION}:{ACCOUNT}:map/*")],
-                },
-            }),
-        ),
-        (
-            "NoExpiry stated TRUE, the member that asks for it",
-            json!({
-                "KeyName": "no-expiry-stated.4",
-                "NoExpiry": true,
                 "Restrictions": {
                     "AllowActions": ["geo:GetMapTile"],
                     "AllowResources": [format!("arn:aws:geo:{REGION}:{ACCOUNT}:map/*")],

@@ -17,8 +17,9 @@
 //! (one entry per page, a non-divisor of the collection size, the exact size, the modelled
 //! maximum and no `MaxResults` at all), the order the keys were created in against the order
 //! they are listed in, which expiry form the create stated (an instant that has passed, one
-//! still to come, `NoExpiry`, and no expiry member at all), whether the key carries a
-//! description, how broad its restrictions are, the punctuation a `ResourceName` admits
+//! still to come, `NoExpiry` true, and `NoExpiry` false beside no instant), whether the key
+//! carries a description, how broad its restrictions are, the punctuation a `ResourceName`
+//! admits
 //! (`^[-._\w]+$`), each value of the `KeyStatus` filter and the request that states none, and
 //! the shapes an unusable `NextToken` can take.
 
@@ -27,8 +28,11 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_location_locationservice::state;
+
 use crate::harness::{
-    call, emulator, iso_millis, millis_of, next_token, wire_time, Answer, ACCOUNT, REGION,
+    call, emulator_with_engine, iso_millis, millis_of, next_token, wire_time, Answer, ACCOUNT,
+    REGION,
 };
 
 /// Where the API keys of an account are bound (`CreateKey`'s own `@http` URI).
@@ -66,13 +70,15 @@ const STATUS_EXPIRED: &str = "Expired";
 /// How a row states the instant its key stops authorizing calls.
 #[derive(Debug, Clone, Copy)]
 enum Expiry {
-    /// `ExpireTime` at an instant that has already passed: the key is expired.
+    /// An expiry instant that has already passed: the key is expired. `CreateKey` refuses
+    /// an `ExpireTime` in the past, so such a key reaches that state the only way AWS
+    /// produces one — the clock passing the instant its create set ([`Emulator::create_key`]).
     Past(&'static str),
     /// `ExpireTime` at an instant still to come: the key is active until then.
     Future(&'static str),
     /// `NoExpiry: true`, the member that asks for a key that never stops.
     Never,
-    /// No expiry member at all, which is also a key that never stops.
+    /// `NoExpiry: false` beside no instant at all, which is also a key that never stops.
     Unstated,
 }
 
@@ -94,16 +100,22 @@ impl Expiry {
     }
 
     /// The members a `CreateKey` request states this expiry with.
+    ///
+    /// A row whose key must already be expired is created with [`AN_INSTANT_TO_COME`] and
+    /// aged past it afterwards: the create itself is a request AWS serves.
     fn members(self) -> Vec<(&'static str, Value)> {
         match self {
-            Expiry::Past(instant) | Expiry::Future(instant) => {
-                vec![("ExpireTime", wire_time(instant))]
-            }
+            Expiry::Past(_) => vec![("ExpireTime", wire_time(AN_INSTANT_TO_COME))],
+            Expiry::Future(instant) => vec![("ExpireTime", wire_time(instant))],
             Expiry::Never => vec![("NoExpiry", json!(true))],
-            Expiry::Unstated => Vec::new(),
+            Expiry::Unstated => vec![("NoExpiry", json!(false))],
         }
     }
 }
+
+/// The `ExpireTime` a key that is to be aged past its expiry is created with: an instant
+/// still to come, which is what `CreateKey` admits.
+const AN_INSTANT_TO_COME: &str = "2031-01-02T03:04:05.678Z";
 
 /// One key to create. The rows differ along the expiry form, the breadth of the
 /// restrictions, whether a description is carried and the punctuation the name holds; they
@@ -197,22 +209,45 @@ fn create_body(case: &KeyCase) -> Value {
 }
 
 /// Create one key, answering the `CreateTime` it persisted.
-async fn create_key(router: &MultiServiceRouter, case: &KeyCase) -> i64 {
+///
+/// A row whose key must already be EXPIRED is created with an instant still to come and then
+/// aged: the STORED expiry is moved back to the instant the row names, which is what the
+/// clock passing that instant would have left behind. `CreateKey` refuses an `ExpireTime`
+/// that has already passed, so this is the only way an expired key exists at all — and the
+/// store is reached for nothing else here.
+async fn create_key(
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    case: &KeyCase,
+) -> i64 {
     let created = call(router, "POST", KEYS_PATH, Some(create_body(case))).await;
     assert_eq!(
         created.status, 200,
         "case {:?}: CreateKey must succeed, got {} {:?}",
         case.name, created.status, created.body
     );
+    if let Expiry::Past(instant) = case.expiry {
+        let stored = state::service_state(engine).expect("the service state is reachable");
+        let mut guard = stored.lock();
+        let key = guard
+            .api_keys
+            .get_mut(case.name)
+            .unwrap_or_else(|| panic!("case {:?}: the create must have stored the key", case.name));
+        key.expire_time = Some(iso_millis(instant));
+    }
     millis_of(&created.json(), "CreateTime")
 }
 
 /// Create the first `count` rows of the table, answering what each must read back as, in NAME
 /// order — the order the listing has to report them in.
-async fn create_all(router: &MultiServiceRouter, count: usize) -> Vec<Stored> {
+async fn create_all(
+    router: &MultiServiceRouter,
+    engine: &engine::InMemoryEngine,
+    count: usize,
+) -> Vec<Stored> {
     let mut stored = Vec::new();
     for case in key_cases().iter().take(count) {
-        let create_time = create_key(router, case).await;
+        let create_time = create_key(router, engine, case).await;
         stored.push(Stored {
             name: case.name,
             expire_time: case.expiry.reported(),
@@ -379,8 +414,8 @@ async fn a_listing_reports_every_stored_key_on_every_page_size() {
     let total = key_cases().len();
     // Collection sizes spanning none held, one held, and the whole table.
     for held in [0, 1, total] {
-        let router = emulator();
-        let stored = create_all(&router, held).await;
+        let (router, engine) = emulator_with_engine();
+        let stored = create_all(&router, &engine, held).await;
         let expected: Vec<&Stored> = stored.iter().collect();
 
         // Page sizes spanning one entry per page, a non-divisor of the collection size, the
@@ -403,8 +438,8 @@ async fn a_listing_reports_every_stored_key_on_every_page_size() {
 /// RULE: a page carries a `NextToken` exactly when a further key follows it.
 #[tokio::test]
 async fn a_cursor_is_served_exactly_while_keys_remain() {
-    let router = emulator();
-    let stored = create_all(&router, key_cases().len()).await;
+    let (router, engine) = emulator_with_engine();
+    let stored = create_all(&router, &engine, key_cases().len()).await;
 
     // One entry per page: every page but the last names the next one.
     let mut token: Option<String> = None;
@@ -443,7 +478,7 @@ async fn a_cursor_is_served_exactly_while_keys_remain() {
     );
 
     // Nothing held at all: an empty page and no cursor.
-    let empty = emulator();
+    let (empty, _) = emulator_with_engine();
     let answer = list_keys(&empty, None, None, None).await;
     let entries = page_entries("an empty account", &answer);
     assert!(
@@ -463,8 +498,8 @@ async fn a_cursor_is_served_exactly_while_keys_remain() {
 /// created with no expiry at all — and the narrowing holds however the pages are cut.
 #[tokio::test]
 async fn the_filter_reports_only_the_keys_in_the_state_it_names() {
-    let router = emulator();
-    let stored = create_all(&router, key_cases().len()).await;
+    let (router, engine) = emulator_with_engine();
+    let stored = create_all(&router, &engine, key_cases().len()).await;
 
     // The rows are the filter's own value set and the request that states no filter at all.
     for status in [None, Some(STATUS_ACTIVE), Some(STATUS_EXPIRED)] {
@@ -503,8 +538,8 @@ async fn the_filter_reports_only_the_keys_in_the_state_it_names() {
 /// the next call and a deleted one is listed by none — and stops being described too.
 #[tokio::test]
 async fn the_listing_follows_creates_and_deletes() {
-    let router = emulator();
-    let stored = create_all(&router, 3).await;
+    let (router, engine) = emulator_with_engine();
+    let stored = create_all(&router, &engine, 3).await;
     let mut expected: Vec<String> = stored.iter().map(|row| row.name.to_string()).collect();
     let first = listed_names(&walk_pages(&router, None, None).await);
     assert_eq!(
@@ -520,7 +555,7 @@ async fn the_listing_follows_creates_and_deletes() {
         actions: &["geo:GetMap*"],
         resources: &["map/ExampleMap"],
     };
-    create_key(&router, &added).await;
+    create_key(&router, &engine, &added).await;
     expected.push(added.name.to_string());
     expected.sort();
     let after_create = listed_names(&walk_pages(&router, Some(2), None).await);
@@ -558,8 +593,8 @@ async fn the_listing_follows_creates_and_deletes() {
 /// as a page key, so a client is never silently handed the wrong page.
 #[tokio::test]
 async fn a_token_this_service_never_issued_is_refused() {
-    let router = emulator();
-    create_all(&router, key_cases().len()).await;
+    let (router, engine) = emulator_with_engine();
+    create_all(&router, &engine, key_cases().len()).await;
 
     for (case, token) in [
         ("a client-invented token", "YXBpLWtleXM"),
@@ -617,8 +652,8 @@ async fn a_token_this_service_never_issued_is_refused() {
 /// RULE: the listing is a report, so reading it changes nothing a later caller sees.
 #[tokio::test]
 async fn listing_does_not_change_what_a_later_caller_sees() {
-    let router = emulator();
-    let stored = create_all(&router, key_cases().len()).await;
+    let (router, engine) = emulator_with_engine();
+    let stored = create_all(&router, &engine, key_cases().len()).await;
     let expected: Vec<&Stored> = stored.iter().collect();
 
     let first = list_keys(&router, None, None, None).await.json();

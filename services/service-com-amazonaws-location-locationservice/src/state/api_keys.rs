@@ -27,28 +27,33 @@ pub struct ApiKey {
     pub description: Option<String>,
     pub restrictions: crate::ops::types::ApiKeyRestrictions,
     /// The instant the key stops authorizing calls, or `None` for a key that never does —
-    /// one whose create asked for no expiry (`CreateKeyRequest$NoExpiry`) or named none at
-    /// all.
+    /// one whose create asked for no expiry (`CreateKeyRequest$NoExpiry`).
     pub expire_time: Option<EpochMillis>,
     pub tags: BTreeMap<String, String>,
     pub create_time: EpochMillis,
     pub update_time: EpochMillis,
 }
 
-/// `arn:aws:geo:<region>:<account>:key/<name>` — the format `CreateKeyResponse$KeyArn`
-/// documents: "Format example: arn:aws:geo:region:account-id:key/ExampleKey"
-/// (`smithy_query(query="doc",shape="CreateKeyResponse",member="KeyArn")`), whose resource
-/// field is that path and the key's own name.
+/// `arn:aws:geo:<region>:<account>:api-key/<name>` — the ARN `CreateKeyResponse$KeyArn`
+/// answers for a key, whose resource field is the API key resource type
+/// ([`API_KEY_ARN_PATH`]) and the key's own name.
+///
+/// The member doc's "Format example: arn:aws:geo:region:account-id:key/ExampleKey"
+/// (`smithy_query(query="doc",shape="CreateKeyResponse",member="KeyArn")`) is NOT the
+/// resource type the service publishes: an API key is identified as `api-key`, which is
+/// also the resource type the resource catalogue of this account resolves to this service's
+/// key resources.
 pub fn api_key_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn("geo", region, &format!("{API_KEY_ARN_PATH}/{name}"))
 }
 
-/// The resource path an API key's ARN carries, as the member doc above spells it.
-pub const API_KEY_ARN_PATH: &str = "key";
+/// The resource type an API key's ARN carries, as this service identifies an API key
+/// resource.
+pub const API_KEY_ARN_PATH: &str = "api-key";
 
 /// How this service names an API key resource in a refusal about it, as the `*_RESOURCE`
 /// constants of [`super`] name the other resources of this API.
-pub const API_KEY_RESOURCE: &str = "API key";
+pub const API_KEY_RESOURCE: &str = "Api key";
 
 /// The cursor tag for `ListKeys`, whose page key is the `KeyName` of the next page's first
 /// entry: the account holds its API keys keyed by that name.
@@ -100,6 +105,68 @@ pub fn mint_api_key_value(store: &::emulator_server::CredentialStore) -> Option<
     // The key value is not a credential of this emulator; see above.
     let _ = store.delete(&minted.id);
     (value.chars().count() == API_KEY_VALUE_CHARACTERS).then_some(value)
+}
+
+/// The members a create states the key's expiry with, as the model spells them.
+pub const EXPIRE_TIME_MEMBER: &str = "ExpireTime";
+pub const NO_EXPIRY_MEMBER: &str = "NoExpiry";
+
+/// The expiry a create stores for the key it is about to make, or the refusal its expiry
+/// members earn.
+///
+/// Both members' docs state the rule: "One of `NoExpiry` or `ExpireTime` must be set"
+/// (`smithy_query(query="doc",shape="CreateKeyRequest",member="ExpireTime")` and the same
+/// sentence on `NoExpiry`), and the two are alternatives — `NoExpiry` asks for a key that
+/// never stops authorizing calls, `ExpireTime` names the instant one stops at. So a request
+/// that carries NEITHER has made no choice and is refused as input that is ABSENT, and one
+/// that asks for no expiry while naming an instant contradicts itself and is refused as a
+/// member whose value is invalid. An instant that has already passed is refused the same
+/// way: a key is created to authorize calls, and one that stopped before it existed never
+/// could.
+///
+/// `expire_time` is the instant the request named, in stored form, and `no_expiry` the
+/// boolean it carried — `None` for a member the request left out, which is what the rule is
+/// about. `now` is the instant of the call.
+///
+/// The checks run in that order: what the request failed to STATE, then the two members
+/// disagreeing, then the value of the instant itself — so a refusal is about the most
+/// structural thing wrong with the pair. `Ok(None)` is a key that never expires.
+pub fn chosen_expiry(
+    expire_time: Option<EpochMillis>,
+    no_expiry: Option<bool>,
+    now: EpochMillis,
+) -> Result<Option<EpochMillis>, crate::ops::types::ValidationException> {
+    if expire_time.is_none() && no_expiry.is_none() {
+        return Err(super::missing_input_exception(
+            EXPIRE_TIME_MEMBER,
+            format!(
+                "At least one of the following fields must be set: \
+                 '{EXPIRE_TIME_MEMBER}', '{NO_EXPIRY_MEMBER}'."
+            ),
+        ));
+    }
+    if no_expiry == Some(true) {
+        if expire_time.is_some() {
+            return Err(super::field_validation_exception(
+                EXPIRE_TIME_MEMBER,
+                format!(
+                    "'{EXPIRE_TIME_MEMBER}' must not be set when '{NO_EXPIRY_MEMBER}' \
+                     has value true."
+                ),
+            ));
+        }
+        return Ok(None);
+    }
+    if expire_time.is_some_and(|instant| instant < now) {
+        return Err(super::field_validation_exception(
+            EXPIRE_TIME_MEMBER,
+            format!("'{EXPIRE_TIME_MEMBER}' must not be in the past."),
+        ));
+    }
+    // A request that states `NoExpiry` false and names no instant has stated one of the two
+    // members and contradicts neither, so it is not refused: it asked for no expiry instant,
+    // and the key it creates never stops authorizing calls.
+    Ok(expire_time)
 }
 
 impl ApiKey {

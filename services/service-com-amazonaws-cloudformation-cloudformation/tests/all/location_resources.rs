@@ -183,8 +183,10 @@ struct Plane {
 ///
 /// Sources: each create's `@http` binding and its answer's ARN member in Amazon Location's own
 /// model (`smithy_query(operation="CreateGeofenceCollection,CreateMap,CreatePlaceIndex,
-/// CreateRouteCalculator,CreateTracker,CreateKey")`), and the ARN format each answer's member
-/// documents ("Format example: arn:aws:geo:region:account-id:place-index/ExamplePlaceIndex").
+/// CreateRouteCalculator,CreateTracker,CreateKey")`), and the resource type that service
+/// identifies each resource by ("Format example:
+/// arn:aws:geo:region:account-id:place-index/ExamplePlaceIndex"; an API key is identified as
+/// `api-key`).
 const PLANES: &[Plane] = &[
     Plane {
         resource_type: LOCATION_GEOFENCE_COLLECTION,
@@ -226,7 +228,7 @@ const PLANES: &[Plane] = &[
         path: "/metadata/v0/keys",
         name_member: "KeyName",
         arn_member: "KeyArn",
-        arn_path: "key",
+        arn_path: "api-key",
     },
 ];
 
@@ -718,7 +720,8 @@ struct Refused {
 }
 
 /// The rows: two members, two types each, so the rule is asserted over the CLASS of refusal
-/// rather than over one declaration.
+/// rather than over one declaration, plus one declaration refused for a member it never
+/// carried at all.
 fn refused_rows() -> Vec<Refused> {
     // The data providers each of those two members publishes, in the order their own docs
     // list them (`CreateRouteCalculatorRequest$DataSource`,
@@ -780,6 +783,27 @@ fn refused_rows() -> Vec<Refused> {
                          "KmsKeyId": "{absent_alias}"}}}}}}}}"#
             ),
             sentence: format!("NotFoundException: Alias {alias_arn} is not found."),
+        },
+        Refused {
+            // The API key's two expiry properties are alternatives and the API requires one
+            // of them, so a declaration carrying neither is a request that service refuses
+            // — the provider forwards what the declaration states and Amazon Location judges
+            // it, as it judges every other value here.
+            case: "an API key whose declaration makes no expiry choice",
+            resource_type: LOCATION_API_KEY,
+            stack_name: "loc-key-no-expiry",
+            logical_id: "Key",
+            declared_name: "sim2real-loc-key-no-expiry",
+            template: format!(
+                r#"{{"Resources": {{"Key": {{"Type": "{LOCATION_API_KEY}",
+                       "Properties": {{"KeyName": "sim2real-loc-key-no-expiry",
+                         "Restrictions": {{"AllowActions": ["geo:GetMap*"],
+                           "AllowResources": [
+                             "arn:aws:geo:{REGION}:{ACCOUNT}:map/ExampleMap"]}}}}}}}}}}"#
+            ),
+            sentence: "At least one of the following fields must be set: 'ExpireTime', \
+                       'NoExpiry'."
+                .to_string(),
         },
     ]
 }
@@ -861,13 +885,13 @@ async fn a_refused_location_declaration_fails_the_resource_and_rolls_the_stack_b
 
 /// RULE (an API key's own declaration): an `AWS::Location::APIKey` is created with the
 /// restrictions the declaration states whichever way it states the resources they scope the
-/// key to and whichever way it states the key's expiry — including stating none at all.
+/// key to and whichever way it makes the expiry choice the API requires of it.
 ///
 /// The rows differ along what the rule generalises over: how the declaration names the map
 /// the key is restricted to (the conventional `Arn` attribute, the type's own `MapArn`, an
 /// `Fn::Sub` over the map's `Ref`), which expiry form it states (`ExpireTime`, `NoExpiry`,
-/// neither), whether it carries the type's own `Tags`, and whether it carries the
-/// update-only `ForceUpdate` flag beside them.
+/// `NoExpiry` stated false beside an instant), whether it carries the type's own `Tags`, and
+/// whether it carries the update-only `ForceUpdate` flag beside them.
 #[tokio::test]
 async fn an_api_key_is_created_however_its_declaration_states_its_scope_and_expiry() {
     let variants: &[(&str, &str)] = &[
@@ -878,8 +902,9 @@ async fn an_api_key_is_created_however_its_declaration_states_its_scope_and_expi
                  "AllowResources": [{"Fn::GetAtt": ["Map", "Arn"]}]}"#,
         ),
         (
-            "no expiry member at all, the map named by its own MapArn",
-            r#""Restrictions": {"AllowActions": ["geo:GetMap*"],
+            "NoExpiry stated false beside an instant, the map named by its own MapArn",
+            r#""NoExpiry": false, "ExpireTime": "2031-01-02T03:04:05.678Z",
+               "Restrictions": {"AllowActions": ["geo:GetMap*"],
                  "AllowResources": [{"Fn::GetAtt": ["Map", "MapArn"]}]}"#,
         ),
         (
@@ -962,13 +987,13 @@ async fn an_api_key_is_created_however_its_declaration_states_its_scope_and_expi
 
 /// RULE (an API key's expiry): the instant a declaration states for a key is the instant
 /// RFC 3339 says its text names, whichever zone form that text carries — so a declaration
-/// written the way a client renders an instant deploys, and a declaration that states no
-/// expiry at all creates a key that never expires.
+/// written the way a client renders an instant deploys, and a declaration that asks for no
+/// expiry creates a key that never expires.
 ///
 /// The rows differ along what the rule generalises over: the zone form and the precision of
-/// the stated instant (`Z`, a numeric UTC offset, sub-second digits), a declaration that
-/// states no expiry member at all, and whether the key's name is the declaration's own or
-/// one CloudFormation generated for it.
+/// the stated instant (`Z`, a numeric UTC offset, sub-second digits), a declaration that asks
+/// for no expiry at all, and whether the key's name is the declaration's own or one
+/// CloudFormation generated for it.
 #[tokio::test]
 async fn an_api_key_takes_the_expiry_its_declaration_states_in_any_rfc3339_form() {
     let variants: &[(&str, &str, bool)] = &[
@@ -982,10 +1007,14 @@ async fn an_api_key_takes_the_expiry_its_declaration_states_in_any_rfc3339_form(
             r#""ExpireTime": "2031-01-02T03:04:05.678901Z","#,
             false,
         ),
-        ("no expiry member at all, with a generated name", "", true),
         (
-            "no expiry member at all, with the declaration's own name",
-            "",
+            "NoExpiry asked for, with a generated name",
+            r#""NoExpiry": true,"#,
+            true,
+        ),
+        (
+            "NoExpiry asked for, with the declaration's own name",
+            r#""NoExpiry": true,"#,
             false,
         ),
     ];

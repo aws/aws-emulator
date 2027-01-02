@@ -5,8 +5,9 @@
 //! [`crate::state::ComAmazonawsLocationLocationserviceState::api_keys`], keyed by
 //! `KeyName`, and answers with the stored name, the generated ARN, the minted key value
 //! and the stored creation timestamp. A name that already exists is a `ConflictException`;
-//! a request that names no expiry creates a key that never expires. This is the ONLY file
-//! to touch for this operation.
+//! a request that makes no expiry choice, contradicts itself about one, or names an
+//! instant already passed is a `ValidationException` and creates nothing. This is the ONLY
+//! file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -197,6 +198,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::validate_tag_keys(input.tags.iter().flatten().map(|(key, _)| key.as_str()))
             .map_err(|why| field_validation_failed(crate::state::TAGS_MEMBER, why))?;
 
+        let now = crate::state::now_millis();
+
+        // The expiry the request chose, judged BEFORE anything is minted or written: a
+        // request that states neither expiry member, one that contradicts itself, and one
+        // naming an instant already passed are all refused, so no key exists for a create
+        // the service never accepted ([`crate::state::chosen_expiry`]).
+        let expire_time = crate::state::chosen_expiry(
+            input.expire_time.as_ref().map(crate::state::from_date_time),
+            input.no_expiry,
+            now,
+        )
+        .map_err(CreateKeyErrorModeled::ValidationException)?;
+
         // The key VALUE is a secret, so it is cut from one the emulator's credential
         // store minted rather than composed here ([`crate::state::mint_api_key_value`]).
         let key_value =
@@ -207,7 +221,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
         let region = crate::state::request_region(ctx.parts());
-        let now = crate::state::now_millis();
         let mut store = state.lock();
 
         // A key name is unique within an account, so creating one that already exists
@@ -242,16 +255,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             key: key_value,
             description: input.description,
             restrictions: input.restrictions,
-            // A request that asked for no expiry stores none, and so does one that named
-            // no expiry at all: such a key never stops authorizing calls. (The member docs
-            // state "One of NoExpiry or ExpireTime must be set", but a recorded deployment
-            // of an `AWS::Location::APIKey` declaring neither is SERVED, so stating neither
-            // is not refused here.) Otherwise the instant the request named, in the
-            // millisecond resolution this service's timestamps carry.
-            expire_time: match input.no_expiry.unwrap_or(false) {
-                true => None,
-                false => input.expire_time.as_ref().map(crate::state::from_date_time),
-            },
+            // The expiry the request chose, already judged above: `None` is a key that
+            // never stops authorizing calls, and otherwise the instant the request named,
+            // in the millisecond resolution this service's timestamps carry.
+            expire_time,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             create_time: now,
             update_time: now,
