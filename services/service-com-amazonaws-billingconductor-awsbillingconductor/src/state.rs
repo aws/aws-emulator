@@ -2,13 +2,14 @@
 
 //! Engine state for the com-amazonaws-billingconductor-awsbillingconductor service.
 //!
-//! The pricing-rule / pricing-plan / billing-group core loop is persisted here.
-//! Every record is keyed by its FULL ARN, because that is the identity the wire
-//! uses: the modeled `BillingGroupArn` / `PricingPlanArn` / `PricingRuleArn`
-//! patterns accept either the full ARN or the bare resource id, so a handler
-//! normalises its input through [`normalize_billing_group_arn`] /
-//! [`normalize_pricing_plan_arn`] / [`normalize_pricing_rule_arn`] before touching
-//! the maps and two spellings of one resource cannot become two records.
+//! The pricing-rule / pricing-plan / billing-group / custom-line-item core loop is
+//! persisted here. Every record is keyed by its FULL ARN, because that is the identity
+//! the wire uses: the modeled `BillingGroupArn` / `PricingPlanArn` / `PricingRuleArn` /
+//! `CustomLineItemArn` patterns accept either the full ARN or the bare resource id, so a
+//! handler normalises its input through [`normalize_billing_group_arn`] /
+//! [`normalize_pricing_plan_arn`] / [`normalize_pricing_rule_arn`] /
+//! [`normalize_custom_line_item_arn`] before touching the maps and two spellings of one
+//! resource cannot become two records.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 mod association_periods;
