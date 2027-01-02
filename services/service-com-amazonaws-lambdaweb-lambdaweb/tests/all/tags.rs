@@ -32,10 +32,11 @@ const TAG_KEY_MAX_CHARS: usize = 128;
 /// `@length(0..256)` (source: `smithy_query(query="shape", shape="Tags")`).
 const TAG_VALUE_MAX_CHARS: usize = 256;
 
-/// The most tags one web function holds: `Tags` is `@length(0..200)`, and
-/// `ListTagsResponse$tags` targets it, so a function cannot hold more tags than
-/// its own reader can report (source: `smithy_query(query="shape", shape="Tags")`).
-const MAX_TAGS_PER_FUNCTION: usize = 200;
+/// The most tags one web function holds: the resource tag limit the service
+/// enforces, which sits BELOW the modelled map bound (`Tags` is `@length(0..200)`,
+/// source: `smithy_query(query="shape", shape="Tags")`). Written out here rather
+/// than taken from the crate's constant, so the test pins the limit.
+const MAX_TAGS_PER_FUNCTION: usize = 50;
 
 /// The whole message every tag path refuses a key set it may not apply with: ONE
 /// fixed sentence covering the rules it lists, with no part taken from the
@@ -583,10 +584,10 @@ async fn a_functions_delete_takes_its_tags_with_it() {
 
 #[tokio::test]
 async fn a_merge_that_would_cross_the_tag_bound_is_refused_and_applies_no_tags() {
-    // RULE: a function holds at most as many tags as `Tags` admits, because its own
-    // reader reports that shape; a merge that would cross the bound is refused and
-    // applies nothing, while a merge that only overwrites keys already stored stays
-    // inside it. The rows are exactly the bound and one key past it.
+    // RULE: a function holds at most the service's resource tag limit, which is lower
+    // than the map bound the model states; a merge that would cross the limit is
+    // refused and applies nothing, while a merge that only overwrites keys already
+    // stored stays inside it. The rows are exactly the limit and one key past it.
     let emulator = Emulator::new();
     let arn = create_function(&emulator, "tag-bound", None).await;
 

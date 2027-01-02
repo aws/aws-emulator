@@ -48,12 +48,39 @@ pub const INVALID_TAG_KEYS_MESSAGE: &str = "One or more of your tags are invalid
 
 /// The most tags one web function holds.
 ///
-/// Cited, not chosen: `Tags` is `@length(min: 0, max: 200)` and
-/// `ListTagsResponse$tags` targets it (source: `smithy_query(query="shape",
-/// shape="Tags")`), so a function holding more tags than this could not be
-/// reported by its own reader. A merge that would cross it is refused instead,
-/// with the quota error `TagResource` models.
-pub const MAX_TAGS_PER_FUNCTION: usize = 200;
+/// The SERVICE's limit, which the model does not state: `Tags` is
+/// `@length(min: 0, max: 200)` (source: `smithy_query(query="shape",
+/// shape="Tags")`), but the tag limit AWS enforces on a RESOURCE is lower than
+/// that map bound, so a request carrying a map the modelled bound admits can
+/// still be refused. The limit belongs to the resource rather than to one
+/// request, so every write path judges the count the function would hold once
+/// the request were applied: the create, which starts from nothing, and the
+/// merge, which starts from the map already stored
+/// ([`ComAmazonawsLambdawebLambdawebState::tag_count_after_merge`]).
+pub const MAX_TAGS_PER_FUNCTION: usize = 50;
+
+/// AWS's `ValidationException` message for a request that would leave a web
+/// function holding more tags than [`MAX_TAGS_PER_FUNCTION`].
+///
+/// One FIXED sentence with no variable parts: it names neither the count the
+/// request carried, nor the limit, nor the member the map arrived in. Like the
+/// reserved-namespace sentence above, it is deliberately NOT the framework's
+/// per-violation clause, which quotes the value and its member path: the rule it
+/// states is the SERVICE's own, judged where the model cannot express it, while
+/// the modelled map bound is judged against the model at the request boundary and
+/// stated in the framework's words.
+pub const TAG_LIMIT_EXCEEDED_MESSAGE: &str = "The number of tags exceeds the resource tag limit.";
+
+/// Why a web function may not be left holding `count` tags, or `None` when that
+/// many sit inside the service's resource tag limit.
+///
+/// `count` is the number of tags the function would carry once the request were
+/// applied, never the number of entries the request happens to spell: a key the
+/// function already carries is overwritten rather than added, so a write that only
+/// restates stored keys stays inside the limit however many it names.
+pub fn tag_count_violation(count: usize) -> Option<String> {
+    (count > MAX_TAGS_PER_FUNCTION).then(|| TAG_LIMIT_EXCEEDED_MESSAGE.to_string())
+}
 
 /// Whether `key` names a tag AWS owns rather than one the caller may write.
 pub fn is_reserved_tag_key(key: &str) -> bool {

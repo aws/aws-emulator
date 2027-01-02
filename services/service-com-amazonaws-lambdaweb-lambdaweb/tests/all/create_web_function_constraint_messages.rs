@@ -20,7 +20,8 @@
 //!   was;
 //! * a map's KEY is a constrained leaf like any other, so a key outside its shape refuses the
 //!   request and stores nothing; the clause quotes the map it was held in, except for a
-//!   `@sensitive` map, whose clause states no value at all;
+//!   `@sensitive` map, whose clause states no value at all — and a map's scalar VALUE is
+//!   judged and stated exactly the same way, under its own shape's declared set;
 //! * where ONE member broke several constraints, its `@pattern` clause is stated BEFORE its
 //!   other clauses: the expression is the shape of the value and every other requirement is a
 //!   bound on it.
@@ -556,6 +557,172 @@ async fn an_environment_variable_name_outside_its_shape_refuses_the_create() {
     assert_eq!(
         accepted.status, 202,
         "case an admitted name: expected 202, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+}
+
+/// RULE's fourth half for the VALUE side of the same two maps: a tag value outside the
+/// modelled value shape refuses the create, the clause quotes the map the request carried, and
+/// nothing is stored.
+///
+/// The rows span what the value shape generalises over: which part of it the value breaks (the
+/// alphabet in ASCII and beyond it, and the length ceiling), and whether the offending value
+/// sits alone or beside a well-formed one.
+#[tokio::test]
+async fn a_tag_value_outside_its_shape_refuses_the_create() {
+    let emulator = Emulator::new();
+    // The whole set the `Tags` VALUE declares, in the order a clause states it (source:
+    // `smithy_query(query="shape", shape="Tags")`).
+    let value_set = "Map value must satisfy constraint: [Member must have length less than or \
+                     equal to 256, Member must have length greater than or equal to 0, Member \
+                     must satisfy regular expression pattern: [a-zA-Z0-9 _\\.:/=+\\-@]*]";
+    let past_the_ceiling = "v".repeat(257);
+    // (case, the tags the create carries, the map as the clause quotes it)
+    let rows: Vec<(&str, Value, String)> = vec![
+        (
+            "a value carrying a character outside the set",
+            json!({ "cost-centre": "out#side" }),
+            "{cost-centre=out#side}".to_string(),
+        ),
+        (
+            "a value carrying another character outside the set",
+            json!({ "cost-centre": "out$side" }),
+            "{cost-centre=out$side}".to_string(),
+        ),
+        (
+            "a value carrying a non-ASCII letter",
+            json!({ "cost": "coût" }),
+            "{cost=coût}".to_string(),
+        ),
+        (
+            "a value one character past the length ceiling",
+            json!({ "k": past_the_ceiling.clone() }),
+            format!("{{k={past_the_ceiling}}}"),
+        ),
+        (
+            "an offending value beside a well-formed one, quoted in key order",
+            json!({ "team": "web", "cost": "no!" }),
+            "{cost=no!, team=web}".to_string(),
+        ),
+    ];
+    for (case, tags, quoted) in rows {
+        let name = "tag-value-refused";
+        let reply = create(
+            &emulator,
+            json!({
+                "functionName": name,
+                "revisionConfig": revision_config(name),
+                "tags": tags,
+            }),
+        )
+        .await;
+        assert_refused(
+            case,
+            &reply,
+            &one_error(&format!(
+                "Value '{quoted}' at 'tags' failed to satisfy constraint: {value_set}"
+            )),
+        );
+        assert_nothing_created(case, &emulator, name).await;
+    }
+
+    // The other side of the rule: a value the shape admits is applied — the empty string and a
+    // value at the ceiling included — so the rows above are refusals of the value and not of
+    // tagging.
+    let accepted = create(
+        &emulator,
+        json!({
+            "functionName": "tag-value-admitted",
+            "revisionConfig": revision_config("tag-value-admitted"),
+            "tags": {
+                "empty": "",
+                "punctuation": "a b_c.d:e/f=g+h-i@j",
+                "at-the-ceiling": "v".repeat(256),
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 202,
+        "case an admitted value: expected 202, got {} with {:?}",
+        accepted.status, accepted.body
+    );
+}
+
+/// RULE's fourth half for the VALUE side of the `@sensitive` map: an environment-variable
+/// value outside the modelled value shape refuses the create, the clause states NO value —
+/// neither the value nor the name it arrived under — and nothing is stored.
+///
+/// The rows span what the value shape generalises over: the one constraint it declares (the
+/// length floor), and whether the offending value sits alone or beside a well-formed one.
+#[tokio::test]
+async fn an_environment_variable_value_outside_its_shape_refuses_the_create() {
+    let emulator = Emulator::new();
+    // The set the `EnvironmentVariables` VALUE declares: a length FLOOR alone, because the
+    // shape declares nothing else (source: `smithy_query(query="shape",
+    // shape="EnvironmentVariables")`).
+    let value_set = "Map value must satisfy constraint: [Member must have length greater than \
+                     or equal to 1]";
+    // (case, the environment variables the create carries, a name none of the answer may hold)
+    let rows: Vec<(&str, Value, &str)> = vec![
+        ("an empty value", json!({ "GREETING": "" }), "GREETING"),
+        (
+            "an empty value beside a well-formed one",
+            json!({ "GREETING": "hello", "STAGE": "" }),
+            "STAGE",
+        ),
+    ];
+    for (case, variables, secret) in rows {
+        let name = "environment-value-refused";
+        let reply = create(
+            &emulator,
+            json!({
+                "functionName": name,
+                "revisionConfig": {
+                    "buildConfig": build_config("nodejs24.x", "demo-bucket", "app.zip", None),
+                    "serviceConfig": {
+                        "executionRoleArn": role_arn(name),
+                        "environmentVariables": variables,
+                    },
+                },
+            }),
+        )
+        .await;
+        assert_refused(
+            case,
+            &reply,
+            &one_error(&format!(
+                "Value at 'revisionConfig.serviceConfig.environmentVariables' failed to satisfy \
+                 constraint: {value_set}"
+            )),
+        );
+        assert!(
+            !reply.string("message").unwrap_or_default().contains(secret),
+            "case {case:?}: a sensitive map's clause discloses no entry, got {:?}",
+            reply.body
+        );
+        assert_nothing_created(case, &emulator, name).await;
+    }
+
+    // The other side of the rule: a value the shape admits is applied, and the shape declares
+    // no ceiling, so a long one is admitted too.
+    let accepted = create(
+        &emulator,
+        json!({
+            "functionName": "environment-value-admitted",
+            "revisionConfig": {
+                "buildConfig": build_config("nodejs24.x", "demo-bucket", "app.zip", None),
+                "serviceConfig": {
+                    "executionRoleArn": role_arn("environment-value-admitted"),
+                    "environmentVariables": { "GREETING": "h", "LONG": "x".repeat(4096) },
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        accepted.status, 202,
+        "case an admitted value: expected 202, got {} with {:?}",
         accepted.status, accepted.body
     );
 }

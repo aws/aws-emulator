@@ -292,8 +292,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tag-namespace rule below, because what a key may BE is the model's answer: a key
         // outside the shape (an empty one included) is no `TagKey` at all, and only a key the
         // shape admits is then judged for the namespace it sits in.
+        //
+        // A map's scalar VALUE is the model's answer too, and no walk reports one of these
+        // maps' values either — both declare their constraints on the value MEMBER, whose
+        // target shape carries none (`crate::state::map_value_constraints`) — so each map's
+        // value shape is applied right after its key shape, the key first because the entry a
+        // caller has to fix is named by its key.
         if let Some(tags) = &input.tags {
             if let Some(message) = crate::state::tag_key_constraint_refusal(TAGS_MEMBER, tags) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+            if let Some(message) = crate::state::tag_value_constraint_refusal(TAGS_MEMBER, tags) {
                 return Err(CreateWebFunctionErrorModeled::ValidationException(
                     ValidationException { message },
                 )
@@ -314,6 +326,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+            if let Some(message) = crate::state::environment_variable_value_refusal(
+                ENVIRONMENT_VARIABLES_MEMBER,
+                variables,
+            ) {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
         }
 
         // A tag key in the reserved namespace is not the caller's to write, on a
@@ -322,6 +343,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(tags) = &input.tags {
             if let Some(message) = crate::state::tag_map_violation(tags.keys().map(String::as_str))
             {
+                return Err(CreateWebFunctionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+        }
+
+        // The service's resource tag limit, which is LOWER than the modelled `Tags`
+        // map bound and so is the handler's to apply: the boundary judges a request
+        // against the model and passes a map the model admits, while the number of
+        // tags a web function may hold is the service's own rule
+        // (`crate::state::MAX_TAGS_PER_FUNCTION`). A create starts the function from no
+        // tags at all, so the count it would hold is the count the request carries, and
+        // the check runs before anything is stored, so a refused create leaves no
+        // function, no revision and no endpoint behind for a later call to read.
+        if let Some(tags) = &input.tags {
+            if let Some(message) = crate::state::tag_count_violation(tags.len()) {
                 return Err(CreateWebFunctionErrorModeled::ValidationException(
                     ValidationException { message },
                 )

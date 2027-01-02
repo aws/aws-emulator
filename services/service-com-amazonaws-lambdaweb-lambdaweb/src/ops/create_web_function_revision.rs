@@ -242,9 +242,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An environment-variable name outside the modelled key shape is refused before
         // anything is read or stored: no walk ahead of this handler reports a map's KEY, so
-        // the key shape is applied here (`crate::state::map_key_constraints`).
+        // the key shape is applied here (`crate::state::map_key_constraints`). Its VALUE shape
+        // is applied beside it, for the same reason: this map declares its value constraints
+        // on the value MEMBER, which no walk reads either
+        // (`crate::state::map_value_constraints`).
         if let Some(variables) = input.service_config.environment_variables.as_ref() {
             if let Some(message) = crate::state::environment_variable_name_refusal(
+                ENVIRONMENT_VARIABLES_MEMBER,
+                variables,
+            ) {
+                return Err(CreateWebFunctionRevisionErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into());
+            }
+            if let Some(message) = crate::state::environment_variable_value_refusal(
                 ENVIRONMENT_VARIABLES_MEMBER,
                 variables,
             ) {

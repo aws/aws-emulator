@@ -94,6 +94,11 @@ pub use tags::*;
 mod map_key_constraints;
 pub use map_key_constraints::*;
 
+/// The constraints a MAP's VALUE member declares, which no walk ahead of a handler reports
+/// either: a tag value's and an environment variable value's.
+mod map_value_constraints;
+pub use map_value_constraints::*;
+
 /// The region an emulated request is treated as having been made in when its
 /// SigV4 credential scope does not name one (an unsigned or anonymous request).
 pub const DEFAULT_REGION: &str = "us-east-1";

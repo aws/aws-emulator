@@ -200,6 +200,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
             );
         }
+        // And a tag VALUE outside the modelled value shape, for the same reason: this map
+        // declares its value constraints on the value MEMBER, which no walk ahead of the
+        // handler reads (`crate::state::map_value_constraints`), so this write path applies
+        // the value shape exactly as the function create's does.
+        if let Some(message) = crate::state::tag_value_constraint_refusal(TAGS_MEMBER, &input.tags)
+        {
+            return Err(
+                TagResourceErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
 
         // The reserved key namespace, checked over the WHOLE key set before the
         // store is touched: a request carrying one reserved key among valid ones
