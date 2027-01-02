@@ -263,11 +263,21 @@ const FILTER_ACTIVITY_STATUSES_MEMBER: &str = "filterActivityStatuses";
 ///
 /// Every refusal this operation words itself carries its sentence alone, not
 /// wrapped in the envelope `crate::state::stated_validation` states a condition
-/// in: an input BOUND (a page size above the ceiling it serves, a `nextToken` it
-/// never issued) is worded where the bound lives (`crate::state`), and a value
-/// outside an enumerated type is worded by the module that words the boundary
-/// walk's own refusal of it (`crate::service::validation`), which this service's
-/// recordings show carrying no second envelope.
+/// in, which is what this service's recordings show.
+///
+/// WHICH module words a sentence follows the KIND of condition and not where
+/// that condition is checked: an input BOUND this service enforces on top of the
+/// model's — a page size above the ceiling this listing serves — and a value
+/// outside an enumerated type are BOTH worded by the module that words the
+/// boundary walk's own refusal of a value ([`crate::service::validation`], its
+/// rules 7 and 8), through the very clause writer that walk's refusal goes
+/// through, so a clause, a member path and a value set have one rendering in
+/// this crate. The ceiling's own predicate sits beside the bound
+/// ([`crate::state::max_results_refusal`]); its SENTENCE does not. The one
+/// sentence `crate::state` words for this operation is the fixed one for a
+/// `nextToken` it never issued
+/// ([`crate::state::ACTIVITIES_INVALID_NEXT_TOKEN`]), which names no member, no
+/// requirement and no value.
 fn refusal(message: impl Into<String>) -> ListAccountActivitiesError {
     ListAccountActivitiesErrorModeled::ValidationException(ValidationException {
         message: message.into(),

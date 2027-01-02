@@ -73,6 +73,13 @@ mod one_reading_of_an_enum_value_set;
 #[cfg(test)]
 mod stored_offset_selection;
 
+/// WHICH module words each sentence a handler states for itself: the clause
+/// writer for a service-enforced bound ([`max_results_refusal`]) and for a value
+/// outside an enumerated type alike, and this store only for the fixed sentences
+/// it declares ([`ACTIVITIES_INVALID_NEXT_TOKEN`]), driven over the wire.
+#[cfg(test)]
+mod self_worded_refusal_sentences;
+
 /// `AccountPlanType` values, from the model's enum of the same name
 /// (`shared_types::ACCOUNT_PLAN_TYPE_VALUES`).
 pub const PLAN_TYPE_FREE: &str = "FREE";
