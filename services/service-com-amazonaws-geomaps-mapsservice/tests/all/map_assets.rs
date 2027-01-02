@@ -34,6 +34,7 @@ use service_com_amazonaws_geomaps_mapsservice::ops::types::{
     COLOR_SCHEME_VALUES, MAP_STYLE_VALUES, TILE_ADDITIONAL_FEATURE_VALUES, VARIANT_VALUES,
 };
 use service_com_amazonaws_geomaps_mapsservice::state::assets;
+use service_com_amazonaws_geomaps_mapsservice::state::canvas::RasterEncoding;
 use service_com_amazonaws_geomaps_mapsservice::state::style_layers::{
     feature_kinds, BASEMAP_LAYERS,
 };
@@ -1492,59 +1493,75 @@ async fn static_maps_render_every_documented_framing() {
     let emulator = Emulator::new();
     // Rows: each framing form, each file name (pixel ratio), and the styling
     // knobs that change the render — including both overlay notations, whose
-    // geometry is drawn on the image the row asks for.
-    let cases: [(&str, u32, u32, u32); 8] = [
-        ("/v2/static/map?width=600&height=400&center=-123.1,49.3&zoom=10", 600, 400, 1),
-        ("/v2/static/map?width=256&height=256&center=0,0&radius=5000", 256, 256, 1),
+    // geometry is drawn on the image the row asks for. The style each row draws
+    // in decides the encoding, so each row carries it.
+    let cases: [(&str, u32, u32, u32, MapStyleKind, ColorSchemeKind); 8] = [
+        ("/v2/static/map?width=600&height=400&center=-123.1,49.3&zoom=10&style=Standard", 600, 400, 1, MapStyleKind::Standard, ColorSchemeKind::Light),
+        ("/v2/static/map?width=256&height=256&center=0,0&radius=5000&style=Standard", 256, 256, 1, MapStyleKind::Standard, ColorSchemeKind::Light),
         (
-            "/v2/static/map?width=800&height=600&bounding-box=-123.17,49.26,-123.08,49.31",
+            "/v2/static/map?width=800&height=600&bounding-box=-123.17,49.26,-123.08,49.31&style=Standard",
             800,
             600,
             1,
+            MapStyleKind::Standard,
+            ColorSchemeKind::Light,
         ),
         (
-            "/v2/static/map?width=512&height=512&bounded-positions=97.17,78.03,99.04,27.17",
+            "/v2/static/map?width=512&height=512&bounded-positions=97.17,78.03,99.04,27.17&style=Standard",
             512,
             512,
             1,
+            MapStyleKind::Standard,
+            ColorSchemeKind::Light,
         ),
-        ("/v2/static/map@2x?width=320&height=240&center=13.4,52.5&zoom=12", 320, 240, 2),
+        ("/v2/static/map@2x?width=320&height=240&center=13.4,52.5&zoom=12&style=Standard", 320, 240, 2, MapStyleKind::Standard, ColorSchemeKind::Light),
         (
             "/v2/static/map?width=640&height=480&center=2.35,48.85&zoom=11&style=Satellite&color-scheme=Dark&label-size=Large&scale-unit=Miles&pois=Disabled&padding=20",
             640,
             480,
             1,
+            MapStyleKind::Satellite,
+            ColorSchemeKind::Dark,
         ),
         (
-            "/v2/static/map?width=400&height=400&center=-0.12,51.5&zoom=9&geojson-overlay=%7B%22type%22%3A%22Point%22%2C%22coordinates%22%3A%5B-0.12%2C51.5%5D%7D",
+            "/v2/static/map?width=400&height=400&center=-0.12,51.5&zoom=9&style=Standard&geojson-overlay=%7B%22type%22%3A%22Point%22%2C%22coordinates%22%3A%5B-0.12%2C51.5%5D%7D",
             400,
             400,
             1,
+            MapStyleKind::Standard,
+            ColorSchemeKind::Light,
         ),
         (
-            "/v2/static/map?width=400&height=400&center=-122.41,37.8&zoom=14&compact-overlay=line%3A-122.407653%2C37.798557%2C-122.413291%2C37.802443%3Bcolor%3D%2523DD0000%3Bwidth%3D7%7Cpoint%3A-122.40572%2C37.80004%3Blabel%3DFog%20Hill%20Market",
+            "/v2/static/map?width=400&height=400&center=-122.41,37.8&zoom=14&style=Standard&compact-overlay=line%3A-122.407653%2C37.798557%2C-122.413291%2C37.802443%3Bcolor%3D%2523DD0000%3Bwidth%3D7%7Cpoint%3A-122.40572%2C37.80004%3Blabel%3DFog%20Hill%20Market",
             400,
             400,
             1,
+            MapStyleKind::Standard,
+            ColorSchemeKind::Light,
         ),
     ];
 
-    let (content_type, pricing_bucket) = {
+    let pricing_bucket = {
         let catalog = emulator.catalog();
         let catalog = catalog.lock();
-        (
-            catalog.static_maps.content_type.clone(),
-            catalog.pricing_bucket(catalog.static_maps.pricing_bucket.as_ref()),
-        )
+        catalog.pricing_bucket(catalog.static_maps.pricing_bucket.as_ref())
     };
 
-    for (path, width, height, ratio) in cases {
+    for (path, width, height, ratio, style, scheme) in cases {
+        let encoding = {
+            let catalog = emulator.catalog();
+            let catalog = catalog.lock();
+            catalog
+                .style_ground_paint(style, scheme)
+                .unwrap_or_else(|| panic!("case {path:?}: the catalog must publish {style:?}"))
+                .encoding()
+        };
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            content_type,
-            "case {path:?}: the media type must come from the catalog"
+            encoding.media_type(),
+            "case {path:?}: the media type must be the encoding the style renders in"
         );
         assert_eq!(
             header(&response, "x-amz-geo-pricing-bucket"),
@@ -1557,7 +1574,10 @@ async fn static_maps_render_every_documented_framing() {
             "case {path:?}: the ETag must hash the body served"
         );
 
-        let (decoded_width, decoded_height, _) = decode_png(path, response.body());
+        let (decoded_width, decoded_height, _) = match encoding {
+            RasterEncoding::Png => decode_png(path, response.body()),
+            RasterEncoding::Jpeg => decode_jpeg(path, response.body()),
+        };
         assert_eq!(
             (decoded_width, decoded_height),
             (width * ratio, height * ratio),
@@ -1584,7 +1604,7 @@ async fn static_map_framing_changes_the_image() {
         "/v2/static/map?width=256&height=256&center=-123.1,49.3&zoom=11",
         "/v2/static/map?width=256&height=256&center=13.4,52.5&zoom=10",
         "/v2/static/map?width=256&height=256&center=-123.1,49.3&radius=20000",
-        "/v2/static/map?width=256&height=256&center=-123.1,49.3&zoom=10&style=Satellite",
+        "/v2/static/map?width=256&height=256&center=-123.1,49.3&zoom=10&style=Standard",
         "/v2/static/map?width=256&height=256&center=-123.1,49.3&zoom=10&color-scheme=Dark",
     ];
     for path in cases {
@@ -2083,7 +2103,17 @@ async fn computed_bodies_carry_no_object_headers() {
             ),
             (
                 "/v2/static/map?width=256&height=256&center=0,0&zoom=4".to_string(),
-                catalog.static_maps.content_type.clone(),
+                {
+                    // The style a request that names none is served in, and so
+                    // the encoding it is announced under.
+                    let style = catalog.static_maps.default_style;
+                    catalog
+                        .style_ground_paint(style, ColorSchemeKind::Light)
+                        .expect("the catalog publishes the default static-map style")
+                        .encoding()
+                        .media_type()
+                        .to_string()
+                },
             ),
         ];
         for (id, record) in &catalog.tilesets {

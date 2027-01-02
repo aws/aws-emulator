@@ -17,17 +17,21 @@
 //!   shape.
 //! * **A value AT a modeled bound is legal**: the edge of each bound is served,
 //!   so the refusal above is about crossing the bound and not about nearing it.
-//! * **A static map is a JPEG** of the pixel size the request asked for,
-//!   announced as `image/jpeg` — which is the only place a static-map consumer
-//!   can confirm the size it got.
+//! * **A static map is a raster** of the pixel size the request asked for,
+//!   announced as the encoding the requested style is rendered in — which is
+//!   the only place a static-map consumer can confirm the size and the format
+//!   it got.
 //!
 //! The suite reuses `map_assets.rs`'s harness (one engine, one router, real
 //! HTTP requests); automod compiles both as modules of the one test target, so
 //! the helpers are shared rather than copied.
 
 use bytes::Bytes;
+use service_com_amazonaws_geomaps_mapsservice::state::ColorSchemeKind;
 
-use crate::map_assets::{assert_ok, body_text, decode_png, error_code, header, Emulator};
+use crate::map_assets::{
+    assert_ok, body_text, decode_jpeg, decode_png, error_code, header, Emulator,
+};
 
 /// A `GetTile` address under the basemap tileset, at a zoom the catalog serves.
 const TILE: &str = "/v2/tiles/vector.basemap/10/165/360";
@@ -349,68 +353,102 @@ async fn a_value_at_a_modeled_bound_is_served() {
 /// (<https://www.w3.org/TR/png/#5PNG-file-signature>).
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 
-/// A static map is a PNG, announced as one, whose frame header carries the
-/// pixel size the request asked for.
+/// The start-of-image marker every JPEG document opens with (ITU-T T.81 B.1).
+const JPEG_SIGNATURE: [u8; 2] = [0xff, 0xd8];
+
+/// A static map is a raster whose frame header carries the pixel size the
+/// request asked for, in the encoding its style is rendered in.
 #[tokio::test]
-async fn a_static_map_is_a_png_of_the_requested_size() {
+async fn a_static_map_is_a_raster_of_the_requested_size() {
     let emulator = Emulator::new();
+    // The media type a request that names no style is served under: the
+    // encoding of the style the catalog publishes as this operation's own.
+    let default_media_type = {
+        let catalog = emulator.catalog();
+        let catalog = catalog.lock();
+        let style = catalog.static_maps.default_style;
+        catalog
+            .style_ground_paint(style, ColorSchemeKind::Light)
+            .expect("the catalog publishes the default static-map style")
+            .encoding()
+            .media_type()
+    };
     // Rows: the two file names (so both pixel ratios), each framing form, the
     // smallest size the model admits, and each style `StaticMapStyle` names —
-    // the encoding is the operation's in every row.
+    // the size is the request's in every row, and the encoding the style's.
     let rows = [
         (
             "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12",
             320,
             240,
+            default_media_type,
         ),
         (
             "/v2/static/map@2x?width=320&height=240&center=-122.335,47.608&zoom=12",
             640,
             480,
+            default_media_type,
         ),
         (
             "/v2/static/map?width=64&height=64&center=13.4,52.5&radius=1500",
             64,
             64,
+            default_media_type,
         ),
         (
             "/v2/static/map?width=256&height=128&bounding-box=-123.17075,49.26959,-123.08125,49.31429",
             256,
             128,
+            default_media_type,
         ),
         (
             "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12&style=Standard",
             320,
             240,
+            "image/png",
         ),
         (
             "/v2/static/map?width=320&height=240&center=-122.335,47.608&zoom=12&style=Satellite",
             320,
             240,
+            "image/jpeg",
         ),
         (
             "/v2/static/map@2x?width=320&height=240&center=-122.335,47.608&zoom=12&style=Satellite",
             640,
             480,
+            "image/jpeg",
         ),
     ];
-    for (path, width, height) in rows {
+    for (path, width, height, media_type) in rows {
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         assert_eq!(
             header(&response, "content-type"),
-            "image/png",
-            "case {path:?}: a static map is served as a PNG, got {:?}",
+            media_type,
+            "case {path:?}: a static map is announced as the encoding its style renders in, got {:?}",
             header(&response, "content-type")
         );
         let body = response.body();
-        assert_eq!(
-            body.get(..PNG_SIGNATURE.len()),
-            Some(&PNG_SIGNATURE[..]),
-            "case {path:?}: the body must open with the PNG signature, got {:?}",
-            body.get(..PNG_SIGNATURE.len())
-        );
-        let (decoded_width, decoded_height, _) = decode_png(path, body);
+        let (decoded_width, decoded_height) = if media_type == "image/jpeg" {
+            assert_eq!(
+                body.get(..JPEG_SIGNATURE.len()),
+                Some(&JPEG_SIGNATURE[..]),
+                "case {path:?}: the body must open with the JPEG start-of-image marker, got {:?}",
+                body.get(..JPEG_SIGNATURE.len())
+            );
+            let (w, h, _) = decode_jpeg(path, body);
+            (w, h)
+        } else {
+            assert_eq!(
+                body.get(..PNG_SIGNATURE.len()),
+                Some(&PNG_SIGNATURE[..]),
+                "case {path:?}: the body must open with the PNG signature, got {:?}",
+                body.get(..PNG_SIGNATURE.len())
+            );
+            let (w, h, _) = decode_png(path, body);
+            (w, h)
+        };
         assert_eq!(
             (decoded_width, decoded_height),
             (width, height),

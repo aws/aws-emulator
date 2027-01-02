@@ -422,37 +422,75 @@ async fn a_computed_body_is_announced_as_the_format_it_is() {
     }
 }
 
-/// A static map is the PNG raster it is rendered as, whatever the request
-/// framed, sized or styled: the encoding is the operation's, not the request's.
+/// A static map is the raster the STYLE it is served in is rendered as, whatever
+/// the request framed or sized: an imagery-backed style is a photograph and is
+/// served in the photographic encoding, a style drawn from vector sources is a
+/// drawing and is served losslessly — and in both cases the body really is that
+/// document.
 #[tokio::test]
-async fn every_static_map_is_the_png_raster_it_is_rendered_as() {
+async fn every_static_map_is_the_raster_its_style_is_rendered_as() {
     let emulator = Emulator::new();
+    // The media type a request that names no style is announced under: the
+    // encoding of the style the catalog publishes as this operation's own, read
+    // from state rather than assumed here.
+    let default_media_type = {
+        let catalog = emulator.catalog();
+        let catalog = catalog.lock();
+        let style = catalog.static_maps.default_style;
+        catalog
+            .style_ground_paint(style, ColorSchemeKind::Light)
+            .expect("the catalog publishes the default static-map style")
+            .encoding()
+            .media_type()
+    };
     // Rows: each framing form the operation admits, both pixel ratios, the
     // smallest and largest sides the model allows, both colour schemes, and
     // every style `StaticMapStyle` names (`Satellite | Standard`, read with
-    // `smithy_query(query="shape", shape="StaticMapStyle")`) — the inputs the
-    // rule generalises over, none of which changes the encoding.
+    // `smithy_query(query="shape", shape="StaticMapStyle")`) plus requests that
+    // name no style at all — the inputs the rule generalises over. What changes
+    // the encoding is the style the request is served in and nothing else.
     let cases = [
-        "/v2/static/map?width=256&height=256&center=0,0&zoom=4",
-        "/v2/static/map@2x?width=64&height=64&center=-122.335,47.608&zoom=12",
-        "/v2/static/map?width=1400&height=64&center=13.4,52.5&radius=1500",
-        "/v2/static/map?width=256&height=128&bounding-box=-123.17075,49.26959,-123.08125,49.31429",
-        "/v2/static/map?width=320&height=240&bounded-positions=97.17,78.03,99.04,27.17",
-        "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Standard",
-        "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Satellite",
-        "/v2/static/map@2x?width=256&height=256&center=0,0&zoom=4&style=Satellite",
-        "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Standard&color-scheme=Dark",
-        "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Satellite&color-scheme=Dark",
+        ("/v2/static/map?width=256&height=256&center=0,0&zoom=4", default_media_type),
+        (
+            "/v2/static/map@2x?width=64&height=64&center=-122.335,47.608&zoom=12",
+            default_media_type,
+        ),
+        (
+            "/v2/static/map?width=1400&height=64&center=13.4,52.5&radius=1500",
+            default_media_type,
+        ),
+        (
+            "/v2/static/map?width=256&height=128&bounding-box=-123.17075,49.26959,-123.08125,49.31429",
+            default_media_type,
+        ),
+        (
+            "/v2/static/map?width=320&height=240&bounded-positions=97.17,78.03,99.04,27.17",
+            default_media_type,
+        ),
+        ("/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Standard", PNG_MEDIA_TYPE),
+        ("/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Satellite", JPEG_MEDIA_TYPE),
+        (
+            "/v2/static/map@2x?width=256&height=256&center=0,0&zoom=4&style=Satellite",
+            JPEG_MEDIA_TYPE,
+        ),
+        (
+            "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Standard&color-scheme=Dark",
+            PNG_MEDIA_TYPE,
+        ),
+        (
+            "/v2/static/map?width=256&height=256&center=0,0&zoom=4&style=Satellite&color-scheme=Dark",
+            JPEG_MEDIA_TYPE,
+        ),
     ];
-    for path in cases {
+    for (path, expected) in cases {
         let response = emulator.get(path).await;
         assert_ok(path, &response);
         let actual = header(&response, "content-type");
         assert_eq!(
-            actual, PNG_MEDIA_TYPE,
-            "case {path:?}: a static map is a {PNG_MEDIA_TYPE}, got {actual:?}"
+            actual, expected,
+            "case {path:?}: expected {expected}, got {actual:?}"
         );
-        assert_body_is(path, PNG_MEDIA_TYPE, response.body());
+        assert_body_is(path, expected, response.body());
     }
 }
 

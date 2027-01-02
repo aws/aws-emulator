@@ -289,6 +289,41 @@ impl Canvas {
     }
 }
 
+/// How a rendered raster is encoded, and so the media type it is announced
+/// under.
+///
+/// The two are one value: a renderer picks the encoding from what it is
+/// depicting — photography of the ground is encoded as a photographic raster,
+/// a map drawn from vector geometry as a lossless one — and the response
+/// announces the encoding the bytes were produced in, so the header can never
+/// disagree with the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RasterEncoding {
+    /// A lossless RGBA PNG: flat fills and sharp edges survive it, which is
+    /// what a vector-drawn map is made of.
+    Png,
+    /// A baseline JPEG: the encoding photographic imagery is served in.
+    Jpeg,
+}
+
+impl RasterEncoding {
+    /// The media type a raster of this encoding is announced under.
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Png => super::PNG_MEDIA_TYPE,
+            Self::Jpeg => super::JPEG_MEDIA_TYPE,
+        }
+    }
+
+    /// Encode a canvas in this encoding.
+    pub fn encode(self, canvas: &Canvas) -> Vec<u8> {
+        match self {
+            Self::Png => canvas.to_png(),
+            Self::Jpeg => canvas.to_jpeg(),
+        }
+    }
+}
+
 /// The JPEG quality every photographic asset is encoded at. A fixed value, so
 /// the same asset always encodes to the same bytes; 85 is the usual quality for
 /// map imagery, high enough that the terrain shading survives it.

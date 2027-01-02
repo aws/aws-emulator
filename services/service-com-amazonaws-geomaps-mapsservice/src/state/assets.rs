@@ -28,8 +28,9 @@ use super::style_layers::{
 // The one grammar this service states a refused request value in.
 use crate::service::validation;
 use super::{
-    boundaries, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState, FontRecord, Hsla,
-    IconShape, MapStyleKind, PaintValue, Palette, RasterLayerSpec, Rgba, SpriteSheetRecord,
+    basemap, boundaries, ground, labels, ColorSchemeKind, ComAmazonawsGeomapsMapsserviceState,
+    FontRecord, Hsla, IconShape, MapStyleKind, PaintValue, Palette, RasterLayerSpec, Rgba,
+    SpriteSheetRecord,
     StyleRecord, TileFormat, TilesetRecord, VariantKind, ADMIN_LAYER, BUILDING_LAYER,
     CONTOUR_LAYER, GROUND_LAYER, HILLSHADE_LAYER, LOGISTICS_LAYER, POI_LAYER, ROAD_LAYER,
     TRAFFIC_FLOW_LAYER, TRAFFIC_INCIDENT_LAYER, TRANSIT_LAYER, WATER_LAYER,
@@ -315,6 +316,24 @@ impl Envelope {
         let latitude = self.center().1.to_radians().cos().abs().max(1e-6);
         span * EARTH_CIRCUMFERENCE_M * latitude / f64::from(width.max(1))
     }
+
+    /// Degrees of longitude one pixel of an image `width` pixels across covers:
+    /// the ground resolution the image is drawn at, which is the finest detail
+    /// it can carry.
+    pub fn degrees_per_pixel(self, width: u32) -> f64 {
+        (self.max_lon - self.min_lon).abs() / f64::from(width.max(1))
+    }
+
+    /// The Web Mercator zoom an image `width` pixels across covers this
+    /// envelope at: the zoom whose world is `TILE_SIZE * 2^zoom` pixels wide,
+    /// which is the zoom a published style's ramps are read at.
+    pub fn zoom_for(self, width: u32) -> f64 {
+        let span = (merc_x(self.max_lon) - merc_x(self.min_lon)).abs().max(1e-12);
+        let world_pixels = f64::from(width.max(1)) / span;
+        (world_pixels / f64::from(TILE_SIZE))
+            .log2()
+            .clamp(0.0, f64::from(STYLE_MAX_ZOOM))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -349,7 +368,7 @@ fn terrarium(elevation: f64) -> Rgba {
 /// The colour a surface at `elevation` is painted, shading land upward from
 /// `palette.land` towards `palette.building` and painting anything below sea
 /// level `palette.water`.
-fn terrain_color(palette: &Palette, elevation: f64) -> Rgba {
+pub fn terrain_color(palette: &Palette, elevation: f64) -> Rgba {
     if elevation < 0.0 {
         return palette.water.rgba();
     }
@@ -1560,11 +1579,12 @@ impl TileCoord {
         1_u64 << zoom.min(31)
     }
 
-    /// Normalized Web Mercator position of a pixel inside this tile, on a grid
-    /// of `grid` pixels to the side: the side the tileset's own tiles are
+    /// Normalized Web Mercator position of a pixel CORNER inside this tile, on a
+    /// grid of `grid` pixels to the side: the side the tileset's own tiles are
     /// rendered at, which is not always the side the zoom levels are defined in
     /// ([`TILE_SIZE`]) — a tileset published at a larger tile samples the same
-    /// ground more finely.
+    /// ground more finely. `(0, 0)` is the tile's own north-west corner and
+    /// `(grid, grid)` its south-east one.
     fn pixel_position_on(self, grid: u32, column: u32, row: u32) -> Position {
         let axis = (Self::axis_tiles(self.z) * u64::from(grid)) as f64;
         let nx = (f64::from(self.x) * f64::from(grid) + f64::from(column)) / axis;
@@ -1572,9 +1592,27 @@ impl TileCoord {
         (inv_merc_x(nx), inv_merc_y(ny))
     }
 
-    /// Normalized Web Mercator position of a pixel inside this tile.
+    /// Normalized Web Mercator position of a pixel corner inside this tile.
     fn pixel_position(self, column: u32, row: u32) -> Position {
         self.pixel_position_on(TILE_SIZE, column, row)
+    }
+
+    /// The ground a pixel of this tile DEPICTS, on a grid of `grid` pixels to
+    /// the side: the position at the centre of the cell that pixel covers,
+    /// which is what a raster pixel stands for — the same point a static-map
+    /// render samples for the pixel over that ground, so the two rasters of one
+    /// piece of ground agree.
+    pub fn pixel_center_on(self, grid: u32, column: u32, row: u32) -> Position {
+        let axis = (Self::axis_tiles(self.z) * u64::from(grid)) as f64;
+        let nx = (f64::from(self.x) * f64::from(grid) + f64::from(column) + 0.5) / axis;
+        let ny = (f64::from(self.y) * f64::from(grid) + f64::from(row) + 0.5) / axis;
+        (inv_merc_x(nx), inv_merc_y(ny))
+    }
+
+    /// The ground a pixel of this tile depicts on the grid the zoom levels are
+    /// defined in.
+    pub fn pixel_center(self, column: u32, row: u32) -> Position {
+        self.pixel_center_on(TILE_SIZE, column, row)
     }
 
     /// The ground this tile covers, which is what decides which of the world's
@@ -1806,16 +1844,35 @@ fn feature_id(coord: TileCoord, layer: usize, slot: u64) -> u64 {
 /// begin: more than the classes and grades any layer of the catalogue carries.
 const FEATURE_SLOTS_PER_LAYER: u64 = 1024;
 
-/// A raster tile: the terrain field sampled over the tile's own pixel grid, so
-/// the imagery really is a picture of this tile's ground.
+/// A raster tile: the ground the tile covers, photographed at the tile's own
+/// pixel grid — the cover each pixel's ground carries, with that cover's
+/// texture — so the imagery really is a picture of this tile's ground, and the
+/// picture agrees with every other raster this service draws over it.
 fn raster_tile_bytes(tileset: &TilesetRecord, coord: TileCoord) -> Vec<u8> {
     let side = tileset.tile_size.max(1);
     let mut canvas = Canvas::new(side, side, tileset.palette.land.rgba());
+    // One tile spans `360 / 2^z` degrees across the `side` pixels this tileset
+    // publishes its tiles at, which is the ground resolution its imagery is
+    // photographed at.
+    let degrees_per_pixel = 360.0 / (f64::from(side) * TileCoord::axis_tiles(coord.z) as f64);
+    let zoom = f64::from(coord.z);
+    // As in a static-map render: one inverse Mercator per row and per column,
+    // not one per pixel. Each pixel depicts the ground at the centre of the cell
+    // it covers ([`TileCoord::pixel_center_on`]).
+    let longitudes: Vec<f64> = (0..side)
+        .map(|column| coord.pixel_center_on(side, column, 0).0)
+        .collect();
     for row in 0..side {
-        for column in 0..side {
-            let (lon, lat) = coord.pixel_position_on(side, column, row);
-            let color = terrain_color(&tileset.palette, elevation_at(lon, lat));
-            canvas.put(i64::from(column), i64::from(row), color);
+        let lat = coord.pixel_center_on(side, 0, row).1;
+        for (column, &lon) in longitudes.iter().enumerate() {
+            let color = ground::imagery_rgba(
+                &tileset.palette,
+                lon,
+                lat,
+                zoom,
+                degrees_per_pixel,
+            );
+            canvas.put(column as i64, i64::from(row), color);
         }
     }
     // A one-pixel edge, which is what makes a tile seam visible at all.
@@ -1827,14 +1884,15 @@ fn raster_tile_bytes(tileset: &TilesetRecord, coord: TileCoord) -> Vec<u8> {
     canvas.to_jpeg()
 }
 
-/// A terrain tile: every pixel is the elevation at that pixel's position, in
-/// the Terrarium encoding, over the grid the tileset publishes its tiles at.
+/// A terrain tile: every pixel is the elevation at the centre of the ground
+/// that pixel covers, in the Terrarium encoding, over the grid the tileset
+/// publishes its tiles at.
 fn dem_tile_bytes(side: u32, coord: TileCoord) -> Vec<u8> {
     let side = side.max(1);
     let mut canvas = Canvas::new(side, side, [0, 0, 0, 0xff]);
     for row in 0..side {
         for column in 0..side {
-            let (lon, lat) = coord.pixel_position_on(side, column, row);
+            let (lon, lat) = coord.pixel_center_on(side, column, row);
             canvas.put(
                 i64::from(column),
                 i64::from(row),
@@ -2083,47 +2141,103 @@ pub struct StaticMapView {
     /// `PoliticalView`: the country code whose view of a disputed boundary the
     /// image draws, or `None` for the de-facto boundaries.
     pub political_view: Option<String>,
+    /// What the map paints its ground from — the imagery the requested style
+    /// reads, or its vector sources — which also decides the encoding the
+    /// render is served in ([`ground::GroundPaint::encoding`]).
+    pub ground: ground::GroundPaint,
+    /// The tileset the style's vector source reads, whose features the render
+    /// draws over the ground ([`super::basemap::draw_frame`]), and `None` for a
+    /// style that declares no vector source at all.
+    pub basemap: Option<TilesetRecord>,
 }
 
 impl StaticMapView {
     /// The image size in device pixels.
+    ///
+    /// Saturating, so this type cannot be asked for a size that overflows the
+    /// pixel count: the operation refuses a side outside the modeled
+    /// `Width`/`Height` range long before here, and [`Canvas::new`] clamps
+    /// whatever it is handed.
     pub fn pixel_size(&self) -> (u32, u32) {
-        (self.width * self.pixel_ratio, self.height * self.pixel_ratio)
+        (
+            self.width.saturating_mul(self.pixel_ratio),
+            self.height.saturating_mul(self.pixel_ratio),
+        )
     }
 }
 
-/// Render a static map: the terrain field inside the framed envelope, a
-/// graticule, the political boundaries the requested view recognises, the
-/// requested markers and overlay, the places the frame carries with their
-/// labels, and a scale bar.
+/// Render a static map: the ground inside the framed envelope, a graticule, the
+/// political boundaries the requested view recognises, the requested markers
+/// and overlay, the places the frame carries with their labels, and a scale bar.
+///
+/// The bytes are in the encoding the requested style is rendered in
+/// ([`StaticMapView::ground`]), so what the response announces is what the
+/// render produced.
 pub fn render_static_map(palette: &Palette, view: &StaticMapView) -> Vec<u8> {
-    let (pixel_width, pixel_height) = view.pixel_size();
-    let mut canvas = Canvas::new(pixel_width, pixel_height, palette.land.rgba());
-    let inset = view.padding * view.pixel_ratio;
+    let (requested_width, requested_height) = view.pixel_size();
+    let mut canvas = Canvas::new(requested_width, requested_height, palette.land.rgba());
+    // The canvas's own size, which [`Canvas::new`] has clamped: every loop and
+    // every allocation below is sized from the raster that exists rather than
+    // from what the request asked for.
+    let (pixel_width, pixel_height) = (canvas.width(), canvas.height());
+    let inset = view
+        .padding
+        .saturating_mul(view.pixel_ratio)
+        .min(pixel_width.min(pixel_height) / 2);
     let frame_width = pixel_width.saturating_sub(inset * 2).max(1);
     let frame_height = pixel_height.saturating_sub(inset * 2).max(1);
 
-    // The map surface, sampled from the shared terrain field. Elevation is
-    // evaluated once per block rather than per pixel: a 1400x1400@2x image is
-    // 7.8M pixels, and a block is far finer than any feature of the field.
-    let block = (4 * view.pixel_ratio).max(1);
-    for row in (0..frame_height).step_by(block as usize) {
-        for column in (0..frame_width).step_by(block as usize) {
-            let fx = (f64::from(column) + f64::from(block) / 2.0) / f64::from(frame_width);
-            let fy = (f64::from(row) + f64::from(block) / 2.0) / f64::from(frame_height);
-            let (lon, lat) = view.envelope.unproject_fraction(fx, fy);
-            let color = terrain_color(palette, elevation_at(lon, lat));
-            canvas.fill_rect(
-                i64::from(inset + column),
+    // The map surface: the ground the frame covers, sampled once per DEVICE
+    // PIXEL, so the raster carries the detail the requested pixel size can hold
+    // rather than a quantized wash. What each pixel shows is the cover its own
+    // ground carries ([`ground`]) — photographed for an imagery-backed style,
+    // painted in the style's published cover colours for a vector one.
+    //
+    // A column's longitude and a row's latitude are each a function of that one
+    // axis, so they are unprojected once per column and once per row rather
+    // than once per pixel: the inverse Mercator is the costly part of a sample.
+    let degrees_per_pixel = view.envelope.degrees_per_pixel(frame_width);
+    let zoom = view.envelope.zoom_for(frame_width);
+    let longitudes: Vec<f64> = (0..frame_width)
+        .map(|column| {
+            let fx = (f64::from(column) + 0.5) / f64::from(frame_width);
+            view.envelope.unproject_fraction(fx, 0.0).0
+        })
+        .collect();
+    for row in 0..frame_height {
+        let fy = (f64::from(row) + 0.5) / f64::from(frame_height);
+        let lat = view.envelope.unproject_fraction(0.0, fy).1;
+        for (column, &lon) in longitudes.iter().enumerate() {
+            let color = match view.ground {
+                ground::GroundPaint::Imagery => {
+                    ground::imagery_rgba(palette, lon, lat, zoom, degrees_per_pixel)
+                }
+                ground::GroundPaint::Basemap => ground::basemap_rgba(palette, lon, lat, zoom),
+            };
+            canvas.put(
+                i64::from(inset) + column as i64,
                 i64::from(inset + row),
-                block,
-                block,
                 color,
             );
         }
     }
 
     draw_graticule(&mut canvas, palette, view, (frame_width, frame_height));
+
+    // The basemap the style reads: the features the tile plane serves for the
+    // tiles this frame covers, drawn over the ground and under the annotations,
+    // the way a client rendering the same style from the same tiles draws them.
+    if let Some(tileset) = &view.basemap {
+        basemap::draw_frame(
+            &mut canvas,
+            palette,
+            tileset,
+            view.envelope,
+            (frame_width, frame_height),
+            inset,
+            view.pixel_ratio,
+        );
+    }
 
     let project = |position: Position| {
         let (px, py) = view
@@ -2244,10 +2358,9 @@ pub fn render_static_map(palette: &Palette, view: &StaticMapView) -> Vec<u8> {
     );
     canvas.vline(right, i64::from(inset), bottom, palette.graticule.rgba());
 
-    // A static map is served as a PNG raster, and announces that same media
-    // type ([`crate::state::StaticMapRecord::content_type`]). The frame the
-    // image carries is the pixel size the request asked for.
-    canvas.to_png()
+    // The raster, in the encoding this render is served in: the media type the
+    // response announces is this same value, so the two cannot disagree.
+    view.ground.encoding().encode(&canvas)
 }
 
 /// How many place candidates there are per axis of the frame.
@@ -2292,7 +2405,13 @@ fn fits_inside(anchor: (i64, i64), extent: (u32, u32), inset: u32, frame: (u32, 
 
 /// Draw a line `thickness` pixels wide, so a one-pixel feature stays visible at
 /// a higher device pixel ratio.
-fn thick_line(canvas: &mut Canvas, from: (i64, i64), to: (i64, i64), color: Rgba, thickness: u32) {
+pub(super) fn thick_line(
+    canvas: &mut Canvas,
+    from: (i64, i64),
+    to: (i64, i64),
+    color: Rgba,
+    thickness: u32,
+) {
     for offset in 0..i64::from(thickness.max(1)) {
         canvas.line((from.0, from.1 + offset), (to.0, to.1 + offset), color);
         canvas.line((from.0 + offset, from.1), (to.0 + offset, to.1), color);
@@ -2895,9 +3014,15 @@ fn geojson_positions(
 /// members — the same list `GetStaticMap`'s refusal message quotes — so a value
 /// the model adds later is admitted here (as long as `MapStyle` names it too,
 /// which is what gives it a palette) without this function being edited.
-pub fn static_map_style(value: Option<&str>) -> Option<MapStyleKind> {
+///
+/// A request that names no style is served in `default_style`, the style the
+/// catalog publishes as the operation's own
+/// ([`crate::state::StaticMapRecord::default_style`]): the model declares no
+/// default for the member, so which style that is is catalog data rather than a
+/// constant here.
+pub fn static_map_style(value: Option<&str>, default_style: MapStyleKind) -> Option<MapStyleKind> {
     match value {
-        None => Some(MapStyleKind::Standard),
+        None => Some(default_style),
         Some(name) => {
             if !STATIC_MAP_STYLE_VALUES.contains(&name) {
                 return None;

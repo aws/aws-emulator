@@ -266,8 +266,14 @@ async fn a_compact_overlay_inside_its_bound_is_drawn() {
     let (content_type, pricing_bucket) = {
         let catalog = emulator.catalog();
         let catalog = catalog.lock();
+        let style = catalog.static_maps.default_style;
         (
-            catalog.static_maps.content_type.clone(),
+            catalog
+                .style_ground_paint(style, ColorSchemeKind::Light)
+                .expect("the catalog publishes the default static-map style")
+                .encoding()
+                .media_type()
+                .to_string(),
             catalog.pricing_bucket(catalog.static_maps.pricing_bucket.as_ref()),
         )
     };

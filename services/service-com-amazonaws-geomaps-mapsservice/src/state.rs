@@ -23,9 +23,11 @@
 //! derived from it.
 
 pub mod assets;
+pub mod basemap;
 pub mod boundaries;
 pub mod canvas;
 pub mod glyph_pbf;
+pub mod ground;
 pub mod labels;
 pub mod style_layers;
 pub mod validation;
@@ -728,11 +730,25 @@ pub const PRICING_BUCKET_CORE: &str = "Core";
 pub const PRICING_BUCKET_TILES: &str = "Tiles";
 
 /// What `GetStaticMap` reports around the image it renders.
+///
+/// The media type is NOT part of this record: a static map announces the
+/// encoding its own render produced, which follows from the style the request
+/// was served in (see
+/// [`ComAmazonawsGeomapsMapsserviceState::ground_paint`]), so there is no one
+/// type for the whole operation to state here.
 #[derive(Debug, Clone)]
 pub struct StaticMapRecord {
-    /// The media type a static-map render is announced under, which is the
-    /// encoding it is rendered in; see [`assets::render_static_map`].
-    pub content_type: String,
+    /// The style a request that names none is served in.
+    ///
+    /// `GetStaticMapRequest$Style` declares no default, so the operation's own
+    /// is catalog data. It is the imagery-backed style: the payload member's
+    /// documentation states the body of a static map is "a map image as a
+    /// `jpeg`"
+    /// (`smithy_query(query="doc", shape="GetStaticMapResponse", member="Blob")`),
+    /// which is the encoding a photograph is served in, and a recorded 200 for a
+    /// request that names no style carries that media type — while a request
+    /// that names the vector style is recorded as a lossless raster.
+    pub default_style: MapStyleKind,
     pub cache_control: String,
     /// The bucket `GetStaticMap` reports; `None` falls back to
     /// [`ComAmazonawsGeomapsMapsserviceState::default_pricing_bucket`].
@@ -785,6 +801,58 @@ impl ComAmazonawsGeomapsMapsserviceState {
         record
             .cloned()
             .unwrap_or_else(|| self.default_pricing_bucket.clone())
+    }
+
+    /// What a map drawn in `style` paints its ground from: the imagery a style
+    /// that reads a photographic raster tileset of its own is a picture of, and
+    /// the style's vector surfaces otherwise.
+    ///
+    /// Read from the style's own published sources and the format of the
+    /// tilesets they name, so a style whose sources change is rendered — and
+    /// announced ([`ground::GroundPaint::encoding`]) — as what it now reads,
+    /// rather than as whatever value a record once stated.
+    pub fn ground_paint(&self, style: &StyleRecord) -> ground::GroundPaint {
+        let imagery = style.sources.iter().any(|source| {
+            self.tilesets
+                .get(&source.tileset)
+                .is_some_and(|tileset| matches!(tileset.format, TileFormat::RasterJpeg))
+        });
+        if imagery {
+            ground::GroundPaint::Imagery
+        } else {
+            ground::GroundPaint::Basemap
+        }
+    }
+
+    /// The tileset a style draws its VECTOR features from: the first of the
+    /// style's published sources that reads a vector tileset, and `None` for a
+    /// style that declares none at all (an imagery-only style).
+    ///
+    /// Read from the style's own sources, so the features a render draws are
+    /// the ones a client reading the same style would fetch.
+    pub fn vector_source_tileset(&self, style: &StyleRecord) -> Option<&TilesetRecord> {
+        style.sources.iter().find_map(|source| {
+            self.tilesets
+                .get(&source.tileset)
+                .filter(|tileset| matches!(tileset.format, TileFormat::VectorMvt))
+        })
+    }
+
+    /// What a map drawn in `style` under `scheme` paints its ground from, or
+    /// `None` when the catalog publishes no such style.
+    ///
+    /// The by-name form of [`Self::ground_paint`], for a caller that has the
+    /// style the request named rather than the record it resolves to — this
+    /// crate's own suites among them, which state the media type a request is
+    /// announced under from the catalog rather than from a literal.
+    pub fn style_ground_paint(
+        &self,
+        style: MapStyleKind,
+        scheme: ColorSchemeKind,
+    ) -> Option<ground::GroundPaint> {
+        self.styles
+            .get(&(style, scheme))
+            .map(|record| self.ground_paint(record))
     }
 
     /// The language an image's labels are written in for a request that asked
@@ -844,11 +912,9 @@ fn seed() -> ComAmazonawsGeomapsMapsserviceState {
             cache_control: ASSET_CACHE_CONTROL.to_string(),
         },
         static_maps: StaticMapRecord {
-            // The media type a static-map render is served under, and the
-            // encoding it is rendered in: the image this operation renders is a
-            // PNG and announces itself as one (see
-            // `assets::render_static_map`).
-            content_type: PNG_MEDIA_TYPE.to_string(),
+            // The style a static map that names none is drawn in; see the
+            // field's own documentation for why it is the imagery-backed one.
+            default_style: MapStyleKind::Satellite,
             cache_control: "max-age=300".to_string(),
             // A static-map render is charged in the service's base billing
             // class ([`PRICING_BUCKET_CORE`]).

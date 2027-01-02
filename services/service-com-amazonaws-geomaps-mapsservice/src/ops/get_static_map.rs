@@ -4,10 +4,19 @@
 //! Renders one static map image. The request's framing (`BoundingBox`,
 //! `BoundedPositions`, or `Center` with `Zoom` or `Radius`) becomes the
 //! geographic envelope the image covers; the stored style record in
-//! [`crate::state`] supplies the palette, and the catalog supplies the media
-//! type, the cache directive and the pricing bucket. A request that frames
-//! nothing, or that combines framing parameters the model's own documentation
-//! says cannot be combined, is a `ValidationException`.
+//! [`crate::state`] supplies the palette and decides what the map is a render
+//! OF — the imagery a style backed by a photographic raster source reads, or the
+//! vector features its own tileset serves — and the catalog supplies the cache
+//! directive and the pricing bucket. A request that frames nothing, or that
+//! combines framing parameters the model's own documentation says cannot be
+//! combined, is a `ValidationException`.
+//!
+//! The media type is not catalog data: it is the encoding the render itself was
+//! produced in ([`crate::state::ground::GroundPaint::encoding`]), so a
+//! photographic render is announced as a JPEG and a vector-drawn one as a PNG,
+//! and the header can never disagree with the body. A request that names no
+//! `Style` is served in the style the catalog publishes as this operation's own
+//! ([`crate::state::StaticMapRecord::default_style`]).
 //!
 //! `PoliticalView` selects between the boundary lines a disputed territory has
 //! under the views the model documents (`crate::state::boundaries`), `Language`
@@ -444,7 +453,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(missing_framing());
         };
 
-        let Some(style) = assets::static_map_style(input.style.as_deref()) else {
+        // `Style` names the style the map is drawn in; a request that names none
+        // is served in the style the catalog publishes as this operation's own.
+        let default_style = state.lock().static_maps.default_style;
+        let Some(style) = assets::static_map_style(input.style.as_deref(), default_style) else {
             return Err(refuse(validation::field_validation_failed(
                 "Style",
                 validation::enumerated_value("Style", "StaticMapStyle"),
@@ -479,7 +491,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Read the catalog, then release it: the render is the expensive part
         // and nothing in it reads state, so it must not hold this service's one
         // shared lock.
-        let (palette, content_type, cache_control, pricing_bucket, label_font, label_language) = {
+        let (palette, ground, basemap, cache_control, pricing_bucket, label_font, label_language) = {
             let catalog = state.lock();
             let Some(style_record) = catalog.styles.get(&(style, scheme)) else {
                 return Err(refuse(FieldFault::new(
@@ -504,7 +516,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .clone();
             (
                 style_record.palette.clone(),
-                catalog.static_maps.content_type.clone(),
+                // What this style's render paints its ground from, which is also
+                // the encoding the image is produced in and announced under: the
+                // style's own published sources decide it, not this handler.
+                catalog.ground_paint(style_record),
+                // The tileset this style reads its vector features from: the
+                // render draws the features the tile plane serves for the
+                // frame's tiles, which is the map a client would draw itself.
+                catalog.vector_source_tileset(style_record).cloned(),
                 catalog.static_maps.cache_control.clone(),
                 catalog.pricing_bucket(catalog.static_maps.pricing_bucket.as_ref()),
                 label_font,
@@ -550,6 +569,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // request walk has already enforced; which views have a claim to
             // apply is the boundary catalog's business, not this handler's.
             political_view: input.political_view.clone(),
+            ground,
+            basemap,
         };
         // Rendering a full-size image is millions of pixel writes with no
         // await point in it, so it runs on the blocking pool rather than
@@ -572,7 +593,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetStaticMapOutput {
             pricing_bucket,
-            content_type: Some(content_type),
+            // The media type of the encoding the render was produced in, which
+            // is the one value the render itself was encoded with.
+            content_type: Some(ground.encoding().media_type().to_string()),
             cache_control: Some(cache_control),
             e_tag: Some(assets::etag(&body)),
             blob: Some(body),

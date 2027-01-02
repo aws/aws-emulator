@@ -183,6 +183,61 @@ fn zigzag(value: i32) -> u32 {
     ((value << 1) ^ (value >> 31)) as u32
 }
 
+/// The paths one feature's geometry stream draws, in the layer's extent
+/// coordinates: the reading half of [`GeometryWriter`].
+///
+/// A path is one `MoveTo` and the `LineTo` run that follows it — a point, a
+/// line, or a polygon ring — so a multipoint answers one path per point and a
+/// polygon one path per ring. `ClosePath` adds no coordinate: a ring's closing
+/// edge runs from its last point back to its first, which a reader draws
+/// without a repeated coordinate (§4.3.3).
+///
+/// A stream a writer could not have produced — a truncated parameter pair, a
+/// `LineTo` with no path open — ends the walk: the paths read so far are
+/// returned rather than a guess at what the rest meant.
+pub fn decode_geometry(stream: &[u32]) -> Vec<Vec<(i32, i32)>> {
+    let mut paths: Vec<Vec<(i32, i32)>> = Vec::new();
+    let mut cursor = (0_i32, 0_i32);
+    let mut index = 0_usize;
+    while index < stream.len() {
+        let id = stream[index] & 0x7;
+        let count = stream[index] >> 3;
+        index += 1;
+        match id {
+            CMD_MOVE_TO | CMD_LINE_TO => {
+                for _ in 0..count {
+                    let (Some(dx), Some(dy)) = (stream.get(index), stream.get(index + 1)) else {
+                        return paths;
+                    };
+                    index += 2;
+                    cursor = (
+                        cursor.0.wrapping_add(unzigzag(*dx)),
+                        cursor.1.wrapping_add(unzigzag(*dy)),
+                    );
+                    if id == CMD_MOVE_TO {
+                        paths.push(vec![cursor]);
+                    } else {
+                        match paths.last_mut() {
+                            Some(path) => path.push(cursor),
+                            None => return paths,
+                        }
+                    }
+                }
+            }
+            CMD_CLOSE_PATH => {}
+            // A command id the specification does not define: the rest of the
+            // stream cannot be followed, since its parameter count is unknown.
+            _ => return paths,
+        }
+    }
+    paths
+}
+
+/// Zig-zag decoding, the inverse of [`zigzag`].
+fn unzigzag(value: u32) -> i32 {
+    ((value >> 1) as i32) ^ -((value & 1) as i32)
+}
+
 /// An attribute value a feature carries, in the three forms these tiles use.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TagValue {
@@ -391,5 +446,77 @@ mod tests {
             vec![9_u32, 2, 2],
             "expected only the MoveTo command, got {stream:?}"
         );
+    }
+
+    /// One row of the round-trip table: the case's name, the paths written, and
+    /// whether each is closed as a ring.
+    type PathRow = (&'static str, &'static [&'static [(i32, i32)]], bool);
+
+    /// RULE: [`decode_geometry`] reads back exactly the paths a writer wrote —
+    /// one path per `MoveTo` and the `LineTo` run after it — whatever geometry
+    /// the stream draws. The table spans the three geometry kinds, a multipoint
+    /// (two `MoveTo`s in one stream) and a ring, whose `ClosePath` adds no
+    /// coordinate.
+    #[test]
+    fn a_geometry_stream_reads_back_as_the_paths_it_was_written_from() {
+        let rows: &[PathRow] = &[
+            ("point", &[&[(2048, 2048)]], false),
+            ("line", &[&[(0, 10), (100, 10), (100, 210)]], false),
+            ("ring", &[&[(10, 10), (20, 10), (20, 20)]], true),
+            (
+                "multipoint",
+                &[&[(5, 5)], &[(-7, 9)], &[(4096, 0)]],
+                false,
+            ),
+            (
+                "two rings",
+                &[
+                    &[(10, 10), (4000, 10), (4000, 4000), (10, 4000)],
+                    &[(100, 100), (200, 100), (200, 200)],
+                ],
+                true,
+            ),
+        ];
+        for (case, paths, closed) in rows {
+            let mut writer = GeometryWriter::new();
+            for path in *paths {
+                let [first, rest @ ..] = path else {
+                    panic!("case {case:?}: a path carries at least one point");
+                };
+                writer.move_to(first.0, first.1);
+                writer.line_to(rest);
+                if *closed {
+                    writer.close_path();
+                }
+            }
+            let decoded = decode_geometry(&writer.finish());
+            let expected: Vec<Vec<(i32, i32)>> =
+                paths.iter().map(|path| path.to_vec()).collect();
+            assert_eq!(
+                decoded, expected,
+                "case {case:?}: expected the paths written, got {decoded:?}"
+            );
+        }
+    }
+
+    /// RULE: a stream a writer could not have produced ends the walk, so a
+    /// reader hands back the paths it did read instead of a guess.
+    #[test]
+    fn a_malformed_geometry_stream_stops_at_the_fault() {
+        // Row = (case, stream, the paths a reader may still report).
+        let rows: &[(&str, &[u32], usize)] = &[
+            ("a truncated parameter pair", &[9, 4096], 0),
+            ("a LineTo with no path open", &[18, 2, 2, 4, 4], 0),
+            ("an undefined command id", &[9, 2, 2, 3], 1),
+            ("a trailing ClosePath alone", &[15], 0),
+        ];
+        for (case, stream, paths) in rows {
+            let decoded = decode_geometry(stream);
+            assert_eq!(
+                decoded.len(),
+                *paths,
+                "case {case:?}: expected {paths} path(s), got {decoded:?}"
+            );
+        }
     }
 }
