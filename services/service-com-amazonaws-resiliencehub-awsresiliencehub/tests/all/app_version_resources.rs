@@ -140,9 +140,11 @@ struct Resource {
     request: fn() -> Value,
     /// The `PhysicalIdentifierType` the identifier's form implies.
     identifier_type: &'static str,
-    /// The `physicalResourceId.awsRegion` / `.awsAccountId` the rule derives.
-    region: &'static str,
-    account: &'static str,
+    /// The `physicalResourceId.awsRegion` / `.awsAccountId` the rule reports —
+    /// `None` for an `Arn` identifier, which states both within itself and is
+    /// reported with its two required members alone.
+    region: Option<&'static str>,
+    account: Option<&'static str>,
 }
 
 /// The account every resource below is owned by when neither the request nor an
@@ -172,8 +174,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "an ARN identifier in this region and account",
@@ -188,8 +190,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Arn",
-            region: "us-east-1",
-            account: "000000000000",
+            region: None,
+            account: None,
         },
         Resource {
             label: "an ARN identifier owned by another region and account",
@@ -204,8 +206,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Arn",
-            region: "eu-west-3",
-            account: "111122223333",
+            region: None,
+            account: None,
         },
         Resource {
             label: "a native identifier whose region and account the request names",
@@ -221,11 +223,11 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: "us-west-2",
-            account: "444455556666",
+            region: Some("us-west-2"),
+            account: Some("444455556666"),
         },
         Resource {
-            label: "a request's own region and account override the identifier's ARN",
+            label: "an ARN identifier beside a region the request names",
             request: || {
                 json!({
                     "resourceName": "cross-account-topic",
@@ -233,13 +235,12 @@ fn resource_table() -> Vec<Resource> {
                     "physicalResourceId": "arn:aws:sns:eu-west-3:111122223333:alerts",
                     "resourceType": "AWS::SNS::Topic",
                     "awsRegion": "ap-southeast-2",
-                    "awsAccountId": "777788889999",
                     "appComponents": ["messaging-tier"],
                 })
             },
             identifier_type: "Arn",
-            region: "ap-southeast-2",
-            account: "777788889999",
+            region: None,
+            account: None,
         },
         Resource {
             label: "a logicalResourceId carrying every member it has",
@@ -259,8 +260,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "a resource belonging to three Application Components",
@@ -276,8 +277,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "a resource belonging to no Application Component",
@@ -291,8 +292,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "one additionalInfo entry",
@@ -310,8 +311,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "additionalInfo at the top of AdditionalInfoValueList's 1..10 length",
@@ -329,8 +330,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "a physicalResourceId at the top of the identifier's 1..255 length",
@@ -344,8 +345,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "a physicalResourceId at the bottom of the identifier's 1..255 length",
@@ -359,8 +360,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
         Resource {
             label: "two resources may share a logical identifier under different stacks",
@@ -377,8 +378,8 @@ fn resource_table() -> Vec<Resource> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
         },
     ]
 }
@@ -420,13 +421,15 @@ fn assert_resource(case: &str, actual: &Value, request: &Value, row: &Resource) 
     assert_eq!(
         actual["physicalResourceId"]["awsRegion"],
         json!(row.region),
-        "case {case:?}: expected awsRegion {:?}, got {actual:?}",
+        "case {case:?}: expected awsRegion {:?} (an Arn identifier states its own Region and \
+         carries none beside it), got {actual:?}",
         row.region
     );
     assert_eq!(
         actual["physicalResourceId"]["awsAccountId"],
         json!(row.account),
-        "case {case:?}: expected awsAccountId {:?}, got {actual:?}",
+        "case {case:?}: expected awsAccountId {:?} (an Arn identifier states its own account \
+         and carries none beside it), got {actual:?}",
         row.account
     );
     assert_eq!(
@@ -568,6 +571,208 @@ async fn each_created_resource_is_read_back_from_the_draft_version() {
             &described.ok(case)["physicalResource"],
             &request,
             &row,
+        );
+    }
+}
+
+/// The MEMBER SET a reported `physicalResourceId` carries follows the identifier's
+/// type, and an ARN identifier carries no account beside it — the request that
+/// states one is refused.
+///
+/// `PhysicalResourceId` makes `identifier` and `type` `@required` and leaves
+/// `awsRegion` and `awsAccountId` OPTIONAL (`smithy_query query="shape"
+/// shape="PhysicalResourceId"`). An `Arn` identifier names the Region and the
+/// account of its resource within itself, so it is reported with the two required
+/// members alone, whichever operation reports it; a `Native` identifier names
+/// neither, so both are reported beside it — the request's, else the caller's own.
+///
+/// The rows differ along what the rule generalises over: the identifier's form and
+/// service, whether the request states a Region, an account, both or neither, and
+/// which read reports the resource back.
+#[tokio::test]
+async fn an_arn_identifier_is_reported_without_a_region_or_an_account() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avr-identifier-members").await;
+
+    // (case, the create body minus appArn, the physicalResourceId the rule reports)
+    let rows: [(&str, Value, Value); 6] = [
+        (
+            "an SNS topic ARN, nothing else stated",
+            json!({
+                "logicalResourceId": {"identifier": "AlertsTopic"},
+                "physicalResourceId": "arn:aws:sns:us-west-2:000000000000:alerts",
+                "resourceType": "AWS::SNS::Topic",
+                "appComponents": ["messaging-tier"],
+            }),
+            json!({
+                "identifier": "arn:aws:sns:us-west-2:000000000000:alerts",
+                "type": "Arn",
+            }),
+        ),
+        (
+            "a load balancer ARN of another account, beside the Region it states",
+            json!({
+                "logicalResourceId": {"identifier": "EdgeLoadBalancer"},
+                "physicalResourceId":
+                    "arn:aws:elasticloadbalancing:eu-west-3:111122223333:loadbalancer/app/edge/01",
+                "resourceType": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+                "awsRegion": "eu-west-3",
+                "appComponents": ["edge-tier"],
+            }),
+            json!({
+                "identifier":
+                    "arn:aws:elasticloadbalancing:eu-west-3:111122223333:loadbalancer/app/edge/01",
+                "type": "Arn",
+            }),
+        ),
+        (
+            "an ARN of a partition and service of its own",
+            json!({
+                "logicalResourceId": {"identifier": "GovFunction"},
+                "physicalResourceId": "arn:aws-us-gov:lambda:us-gov-west-1:111122223333:function:orders",
+                "resourceType": "AWS::Lambda::Function",
+                "appComponents": ["compute-tier"],
+            }),
+            json!({
+                "identifier": "arn:aws-us-gov:lambda:us-gov-west-1:111122223333:function:orders",
+                "type": "Arn",
+            }),
+        ),
+        (
+            "a native identifier, nothing else stated",
+            json!({
+                "logicalResourceId": {"identifier": "OrdersTable"},
+                "physicalResourceId": "orders-table",
+                "resourceType": "AWS::DynamoDB::Table",
+                "appComponents": ["database-tier"],
+            }),
+            json!({
+                "identifier": "orders-table",
+                "type": "Native",
+                "awsRegion": REGION,
+                "awsAccountId": CALLER_ACCOUNT,
+            }),
+        ),
+        (
+            "a native identifier whose account the request states",
+            json!({
+                "logicalResourceId": {"identifier": "SharedBucket"},
+                "physicalResourceId": "shared-bucket",
+                "resourceType": "AWS::S3::Bucket",
+                "awsAccountId": "444455556666",
+                "appComponents": ["storage-tier"],
+            }),
+            json!({
+                "identifier": "shared-bucket",
+                "type": "Native",
+                "awsRegion": REGION,
+                "awsAccountId": "444455556666",
+            }),
+        ),
+        (
+            "a native identifier whose Region and account the request states",
+            json!({
+                "logicalResourceId": {"identifier": "FailoverGroup"},
+                "physicalResourceId": "failover-group",
+                "resourceType": "AWS::AutoScaling::AutoScalingGroup",
+                "awsRegion": "ap-southeast-2",
+                "awsAccountId": "777788889999",
+                "appComponents": ["compute-tier"],
+            }),
+            json!({
+                "identifier": "failover-group",
+                "type": "Native",
+                "awsRegion": "ap-southeast-2",
+                "awsAccountId": "777788889999",
+            }),
+        ),
+    ];
+
+    for (case, body, expected) in rows {
+        let mut request = body.clone();
+        request["appArn"] = json!(app_arn);
+        let created = post(&router, "/create-app-version-resource", &request).await;
+        assert_eq!(
+            created.ok(case)["physicalResource"]["physicalResourceId"],
+            expected,
+            "case {case:?}: expected the identifier {expected:?}, got {:?}",
+            created.body
+        );
+
+        // The same member set on every read of the stored resource.
+        let described = post(
+            &router,
+            "/describe-app-version-resource",
+            &json!({
+                "appArn": app_arn,
+                "appVersion": DRAFT_APP_VERSION,
+                "logicalResourceId": body["logicalResourceId"],
+            }),
+        )
+        .await;
+        assert_eq!(
+            described.ok(case)["physicalResource"]["physicalResourceId"],
+            expected,
+            "case {case:?}: a read of the stored resource must report the same identifier, \
+             got {:?}",
+            described.body
+        );
+
+        // An ARN identifies its resource on its own, so a read that repeats the
+        // Region and the account the ARN already states addresses that same
+        // resource rather than narrowing past it; a Native identifier's owner is
+        // what the pair addresses, so there it narrows.
+        if expected["type"] == json!("Arn") {
+            let narrowed = post(
+                &router,
+                "/describe-app-version-resource",
+                &json!({
+                    "appArn": app_arn,
+                    "appVersion": DRAFT_APP_VERSION,
+                    "physicalResourceId": expected["identifier"],
+                    "awsRegion": "eu-west-3",
+                    "awsAccountId": "111122223333",
+                }),
+            )
+            .await;
+            assert_eq!(
+                narrowed.ok(case)["physicalResource"]["physicalResourceId"],
+                expected,
+                "case {case:?}: an ARN addresses its resource whatever Region or account a \
+                 read states beside it, got {:?}",
+                narrowed.body
+            );
+        }
+    }
+
+    // An ARN states the account that owns its resource, so an account stated
+    // beside one is refused rather than stored.
+    for (case, identifier) in [
+        ("an SNS topic ARN", "arn:aws:sns:us-west-2:000000000000:other-alerts"),
+        (
+            "a table ARN of another account",
+            "arn:aws:dynamodb:eu-west-3:111122223333:table/Orders",
+        ),
+    ] {
+        let refused = post(
+            &router,
+            "/create-app-version-resource",
+            &json!({
+                "appArn": app_arn,
+                "logicalResourceId": {"identifier": format!("{case}-rejected")},
+                "physicalResourceId": identifier,
+                "resourceType": "AWS::SNS::Topic",
+                "awsAccountId": "000000000000",
+                "appComponents": ["messaging-tier"],
+            }),
+        )
+        .await;
+        refused.refused(case, 400, "ValidationException");
+        assert_eq!(
+            refused.body["message"].as_str().unwrap_or_default(),
+            "Property: accountId is not supported for resource identifier type: Arn",
+            "case {case:?}: expected the account-not-supported refusal, got {:?}",
+            refused.body
         );
     }
 }

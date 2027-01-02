@@ -423,9 +423,11 @@ struct ResourceRow {
     request: fn() -> Value,
     /// The `PhysicalIdentifierType` the identifier's form implies.
     identifier_type: &'static str,
-    /// The region and account the rule resolves as the resource's owner.
-    region: &'static str,
-    account: &'static str,
+    /// The region and account the rule reports as the resource's owner — `None`
+    /// for each member an `Arn` identifier carries nothing beside it for, the ARN
+    /// itself being what states them.
+    region: Option<&'static str>,
+    account: Option<&'static str>,
     /// The `resourceName` the stored resource carries, `None` when the resource
     /// can carry none.
     name: Option<String>,
@@ -454,8 +456,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: Some("orders-queue".to_string()),
         },
         ResourceRow {
@@ -469,8 +471,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Arn",
-            region: "eu-west-3",
-            account: "111122223333",
+            region: None,
+            account: None,
             name: Some("FailoverTable".to_string()),
         },
         ResourceRow {
@@ -486,8 +488,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Arn",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: None,
+            account: None,
             name: Some("static-site".to_string()),
         },
         ResourceRow {
@@ -502,8 +504,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: "ap-southeast-2",
-            account: CALLER_ACCOUNT,
+            region: Some("ap-southeast-2"),
+            account: Some(CALLER_ACCOUNT),
             name: Some("RegionOnly".to_string()),
         },
         ResourceRow {
@@ -518,12 +520,12 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: "444455556666",
+            region: Some(REGION),
+            account: Some("444455556666"),
             name: Some("AccountOnly".to_string()),
         },
         ResourceRow {
-            label: "a request's own pair overriding the identifier's ARN",
+            label: "a request naming a region beside the identifier's ARN",
             request: || {
                 json!({
                     "resourceName": "cross-account-topic",
@@ -531,13 +533,12 @@ fn resource_table() -> Vec<ResourceRow> {
                     "physicalResourceId": "arn:aws:sns:eu-west-3:111122223333:alerts",
                     "resourceType": "AWS::SNS::Topic",
                     "awsRegion": "eu-central-1",
-                    "awsAccountId": "777788889999",
                     "appComponents": ["messaging-tier"],
                 })
             },
             identifier_type: "Arn",
-            region: "eu-central-1",
-            account: "777788889999",
+            region: None,
+            account: None,
             name: Some("cross-account-topic".to_string()),
         },
         ResourceRow {
@@ -551,8 +552,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: Some(identifier_of_length(2)),
         },
         ResourceRow {
@@ -566,8 +567,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: None,
         },
         ResourceRow {
@@ -581,8 +582,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: Some(identifier_of_length(60)),
         },
         ResourceRow {
@@ -596,8 +597,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: None,
         },
         ResourceRow {
@@ -611,8 +612,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Native",
-            region: REGION,
-            account: CALLER_ACCOUNT,
+            region: Some(REGION),
+            account: Some(CALLER_ACCOUNT),
             name: None,
         },
         ResourceRow {
@@ -627,8 +628,8 @@ fn resource_table() -> Vec<ResourceRow> {
                 })
             },
             identifier_type: "Arn",
-            region: "us-east-1",
-            account: "000000000000",
+            region: None,
+            account: None,
             name: Some("orders-function".to_string()),
         },
     ]
@@ -649,17 +650,19 @@ async fn a_physical_resource_carries_its_owner_and_its_name() {
         let created = post(&router, "/create-app-version-resource", &request).await;
         let resource = created.ok(case)["physicalResource"].clone();
 
+        let mut expected_identifier = json!({
+            "identifier": request["physicalResourceId"],
+            "type": row.identifier_type,
+        });
+        // An `Arn` identifier states its own Region and account, so the reported
+        // identifier carries neither beside it; a `Native` one carries both.
+        if let (Some(region), Some(account)) = (row.region, row.account) {
+            expected_identifier["awsRegion"] = json!(region);
+            expected_identifier["awsAccountId"] = json!(account);
+        }
         assert_eq!(
-            resource["physicalResourceId"],
-            json!({
-                "identifier": request["physicalResourceId"],
-                "type": row.identifier_type,
-                "awsRegion": row.region,
-                "awsAccountId": row.account,
-            }),
-            "case {case:?}: expected the identifier owned by {} in {}, got {resource:?}",
-            row.account,
-            row.region
+            resource["physicalResourceId"], expected_identifier,
+            "case {case:?}: expected the identifier {expected_identifier:?}, got {resource:?}"
         );
         assert_eq!(
             resource["resourceName"],
@@ -672,16 +675,15 @@ async fn a_physical_resource_carries_its_owner_and_its_name() {
         );
 
         // Each member the read path addresses a resource by resolves to exactly
-        // what the create persisted — including the owning pair, which narrows a
-        // lookup by physical identifier.
-        let mut selectors = vec![
-            json!({"logicalResourceId": request["logicalResourceId"]}),
-            json!({
-                "physicalResourceId": request["physicalResourceId"],
-                "awsRegion": row.region,
-                "awsAccountId": row.account,
-            }),
-        ];
+        // what the create persisted — including the owning pair a `Native`
+        // identifier carries, which narrows a lookup by physical identifier.
+        let mut selectors = vec![json!({"logicalResourceId": request["logicalResourceId"]})];
+        let mut by_identifier = json!({"physicalResourceId": request["physicalResourceId"]});
+        if let (Some(region), Some(account)) = (row.region, row.account) {
+            by_identifier["awsRegion"] = json!(region);
+            by_identifier["awsAccountId"] = json!(account);
+        }
+        selectors.push(by_identifier);
         if let Some(name) = row.name.as_deref() {
             selectors.push(json!({"resourceName": name}));
         }

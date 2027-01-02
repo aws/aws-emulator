@@ -5,17 +5,18 @@
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with a
 //! restJson1 request — and asserts the response BODY, not just the status.
 //!
-//! The rule under test: `ResolveAppVersionResources` records a FRESH,
-//! server-generated resolution of the app version it addresses — any version the
-//! application has, whatever that version holds — reports it with the
-//! non-terminal `Pending` status, and makes it that version's CURRENT resolution;
-//! the resolution finishes one `RESOLUTION_SPAN` after the call that started it,
-//! so `DescribeAppVersionResourcesResolutionStatus` reports that same resolution
-//! — addressed by its `resolutionId` or by none at all — as `Pending` until its
-//! completion instant and as the terminal `Success` from then on; and a path that
-//! does not resolve (an unknown application, an app version the application does
-//! not have, a `resolutionId` that version has no resolution for, or no
-//! resolution at all) is refused with the modelled 404.
+//! The rule under test: `ResolveAppVersionResources` records a resolution of the
+//! app version it addresses — any version the application has, whatever that
+//! version holds — reports it with the non-terminal `Pending` status, and makes it
+//! that version's CURRENT resolution; the resolution finishes one
+//! `RESOLUTION_SPAN` after the call that started it, so every
+//! `DescribeAppVersionResourcesResolutionStatus` read of it — addressed by its
+//! `resolutionId` or by none at all — reports the terminal `Success`; resolving a
+//! version nothing has edited since answers the resolution it already has rather
+//! than recording a second one; and a path that does not resolve (an unknown
+//! application, an app version the application does not have, a `resolutionId`
+//! that version has no resolution for, or no resolution at all) is refused with
+//! the modelled 404.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -209,22 +210,6 @@ fn completion_instant(
         .completes_at
 }
 
-/// Move the clock a resolution is waiting on into the PAST, so a case can read
-/// what the finished resolution reports without sleeping through its span.
-fn finish_the_resolution(
-    engine: &Arc<engine::InMemoryEngine>,
-    app_arn: &str,
-    app_version: &str,
-    resolution_id: &str,
-) {
-    engine
-        .state::<ComAmazonawsResiliencehubAwsresiliencehubState>()
-        .lock()
-        .resolution_mut(app_arn, app_version, resolution_id)
-        .expect("the resolution the call recorded")
-        .completes_at = SystemTime::now() - Duration::from_secs(1);
-}
-
 /// A row of the resolve table: what the draft gains before this resolve, and
 /// which version the resolve addresses.
 ///
@@ -267,11 +252,6 @@ fn resolve_table() -> Vec<Resolve> {
             label: "the second published version",
             adds: &["orders-topic"],
             publish_first: true,
-        },
-        Resolve {
-            label: "the draft again, unchanged since the last resolve",
-            adds: &[],
-            publish_first: false,
         },
     ]
 }
@@ -353,50 +333,74 @@ async fn each_resolve_records_a_resolution_read_back_by_the_status_reader() {
         );
 
         // The round trip: the recorded resolution is what the status reader
-        // returns, addressed by its own id or as the version's current one.
+        // returns, addressed by its own id or as the version's current one — and
+        // the resolution's completion instant has passed by the time any read
+        // reaches it, so what it reports is the TERMINAL status.
         for (selector, addressed_by) in [
             ("by its resolutionId", Some(resolution_id.as_str())),
             ("as the version's current resolution", None),
         ] {
-            let described = describe(&router, &app_arn, &app_version, addressed_by).await;
+            let described =
+                poll_until_terminal(&router, case, &app_arn, &app_version, addressed_by).await;
             assert_eq!(
-                described.ok(selector),
-                &json!({
+                described,
+                json!({
                     "appArn": app_arn,
                     "appVersion": app_version,
                     "resolutionId": resolution_id,
-                    "status": RESOLUTION_STATUS_PENDING,
+                    "status": RESOLUTION_STATUS_SUCCESS,
                 }),
                 "case {case:?} {selector:?}: the reader must report the recorded \
-                 resolution, got {:?}",
-                described.body
-            );
-        }
-
-        // And once its completion instant has passed, the same read reports the
-        // terminal status — the clock moved it, not the read.
-        finish_the_resolution(&engine, &app_arn, &app_version, &resolution_id);
-        for (selector, addressed_by) in [
-            ("by its resolutionId", Some(resolution_id.as_str())),
-            ("as the version's current resolution", None),
-        ] {
-            let described = describe(&router, &app_arn, &app_version, addressed_by).await;
-            assert_eq!(
-                described.ok(selector)["status"],
-                json!(RESOLUTION_STATUS_SUCCESS),
-                "case {case:?} {selector:?}: a resolution past its completion instant \
-                 reports {RESOLUTION_STATUS_SUCCESS:?}, got {:?}",
-                described.body
+                 resolution, settled, got {described:?}"
             );
             // Reading it again answers the same thing: the reader reports, it does
             // not consume.
             let again = describe(&router, &app_arn, &app_version, addressed_by).await;
             assert_eq!(
                 again.ok(selector),
-                described.ok(selector),
+                &described,
                 "case {case:?} {selector:?}: two reads of one resolution must agree"
             );
         }
+    }
+}
+
+/// How long a case here waits for a resolution to report a terminal status before
+/// it calls the wait failed — generous, because what is under test is THAT it
+/// settles, never how fast the host runs.
+const POLL_BUDGET: Duration = Duration::from_secs(30);
+
+/// How long a case waits between two status reads of one resolution.
+const POLL_STEP: Duration = Duration::from_millis(20);
+
+/// Read the resolution's status the way a client does — again until it reports a
+/// terminal `ResourceResolutionStatusType` — and hand back the document that
+/// first reported one.
+async fn poll_until_terminal(
+    router: &MultiServiceRouter,
+    case: &str,
+    app_arn: &str,
+    app_version: &str,
+    resolution_id: Option<&str>,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let answer = describe(router, app_arn, app_version, resolution_id).await;
+        let document = answer.ok(case).clone();
+        let reported = document["status"].as_str().unwrap_or_default().to_string();
+        if [RESOLUTION_STATUS_SUCCESS, "Failed"].contains(&reported.as_str()) {
+            return document;
+        }
+        if seen.last() != Some(&reported) {
+            seen.push(reported);
+        }
+        assert!(
+            started.elapsed() < POLL_BUDGET,
+            "case {case:?}: a client polling the resolution must read a terminal status \
+             inside {POLL_BUDGET:?}, saw {seen:?}"
+        );
+        ::tokio::time::sleep(POLL_STEP).await;
     }
 }
 
@@ -553,6 +557,106 @@ async fn an_unresolvable_path_is_refused_with_the_modeled_404() {
     .refused("a deleted application's resolution", 404, "ResourceNotFoundException");
 }
 
+/// RULE: resolving an app version is idempotent while the version is UNCHANGED —
+/// a resolve of a version whose current resolution captured the mapping it still
+/// holds reports that resolution, handle and settled status alike, and a version
+/// whose mapping has changed since is resolved again.
+///
+/// The rows differ along what the rule generalises over: the edit made to the
+/// draft between two resolves (none, a resource added, a resource removed, a
+/// resource added back under another logical id), so that only the rows that
+/// CHANGE the mapping mint a second resolution.
+#[tokio::test]
+async fn resolving_an_unchanged_app_version_answers_its_current_resolution() {
+    let (router, _engine) = emulator();
+    let app_arn = create_an_app(&router, "resolve-idempotence").await;
+    add_a_resource(&router, &app_arn, "orders-queue").await;
+
+    let first = resolved_handle(&router, "the first resolve", &app_arn, DRAFT_APP_VERSION).await;
+
+    // (case, what the draft gains or loses before the repeat, whether the mapping
+    // changed and so a second resolution is recorded)
+    enum Edit {
+        None,
+        Add(&'static str),
+        Remove(&'static str),
+    }
+    let rows: [(&str, Edit, bool); 5] = [
+        ("nothing edited", Edit::None, false),
+        ("nothing edited, asked a third time", Edit::None, false),
+        ("a resource added", Edit::Add("payments-queue"), true),
+        ("that resource removed again", Edit::Remove("payments-queue"), true),
+        ("a resource added back", Edit::Add("payments-queue"), true),
+    ];
+
+    let mut previous = first.clone();
+    let mut handles = vec![first];
+    for (case, edit, mapping_changed) in rows {
+        match edit {
+            Edit::None => {}
+            Edit::Add(identifier) => add_a_resource(&router, &app_arn, identifier).await,
+            Edit::Remove(identifier) => {
+                post(
+                    &router,
+                    "/delete-app-version-resource",
+                    &json!({"appArn": app_arn, "resourceName": identifier}),
+                )
+                .await
+                .ok(case);
+            }
+        }
+
+        let handle = resolved_handle(&router, case, &app_arn, DRAFT_APP_VERSION).await;
+        if mapping_changed {
+            assert!(
+                !handles.contains(&handle),
+                "case {case:?}: a changed mapping must be resolved again, but {handle:?} is \
+                 one of {handles:?}"
+            );
+        } else {
+            assert_eq!(
+                handle, previous,
+                "case {case:?}: an unchanged version must answer its current resolution \
+                 {previous:?}, got {handle:?}"
+            );
+        }
+        previous = handle.clone();
+        handles.push(handle);
+    }
+
+    // Every handle answered above still addresses its own resolution, settled.
+    for handle in &handles {
+        let described = poll_until_terminal(
+            &router,
+            handle,
+            &app_arn,
+            DRAFT_APP_VERSION,
+            Some(handle.as_str()),
+        )
+        .await;
+        assert_eq!(
+            described["resolutionId"],
+            json!(handle),
+            "case {handle:?}: the status read must answer the handle it was given, got \
+             {described:?}"
+        );
+    }
+}
+
+/// The `resolutionId` a resolve of `app_version` answers.
+async fn resolved_handle(
+    router: &MultiServiceRouter,
+    case: &str,
+    app_arn: &str,
+    app_version: &str,
+) -> String {
+    let resolved = resolve(router, app_arn, app_version).await;
+    resolved.ok(case)["resolutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a resolutionId"))
+        .to_string()
+}
+
 /// The remembered resolution history of one app version is bounded: past the
 /// ceiling the OLDEST resolution is forgotten, the newest are still readable, and
 /// the current one is always the last recorded.
@@ -564,6 +668,10 @@ async fn the_remembered_resolution_history_is_bounded() {
     let mut minted: Vec<String> = Vec::new();
     for call in 0..MAX_RESOLUTIONS_PER_APP_VERSION + 2 {
         let case = format!("resolve number {}", call + 1);
+        // Each resolve is of a CHANGED draft — one more resource than the resolve
+        // before it — so each one resolves a mapping of its own and is recorded as
+        // a resolution of its own.
+        add_a_resource(&router, &app_arn, &format!("ceiling-resource-{call}")).await;
         let resolved = resolve(&router, &app_arn, DRAFT_APP_VERSION).await;
         minted.push(
             resolved.ok(&case)["resolutionId"]

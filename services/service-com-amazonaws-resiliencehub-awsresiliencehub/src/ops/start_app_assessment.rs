@@ -798,13 +798,11 @@ fn version_not_assessable(app_version: &str) -> StartAppAssessmentError {
 }
 
 /// A 409 `ConflictException` naming the assessment that already holds the replayed
-/// `clientToken`.
+/// `clientToken`, worded as this service words a token presented with other
+/// parameters ([`crate::state::two_requests_one_token_message`]).
 fn token_conflict(client_token: &str, assessment_arn: &str) -> StartAppAssessmentError {
     StartAppAssessmentErrorModeled::ConflictException(ConflictException {
-        message: Some(format!(
-            "clientToken {client_token} was already used to start app assessment \
-             {assessment_arn} with different parameters"
-        )),
+        message: Some(crate::state::two_requests_one_token_message(client_token)),
         resource_id: Some(assessment_arn.to_string()),
         resource_type: Some("AppAssessment".to_string()),
     })

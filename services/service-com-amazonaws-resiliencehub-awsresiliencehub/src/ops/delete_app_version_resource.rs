@@ -300,7 +300,9 @@ fn app_not_found(app_arn: &str) -> DeleteAppVersionResourceError {
 /// one an earlier delete already removed.
 ///
 /// `resourceId` is the selector the request addressed the resource by, which is
-/// the only identity the service has for a resource it does not hold.
+/// the only identity the service has for a resource it does not hold; the MESSAGE
+/// is the constant this service states for a resource missing from an application
+/// ([`crate::state::RESOURCE_NOT_FOUND_IN_APPLICATION_MESSAGE`]).
 fn resource_not_found(input: &DeleteAppVersionResourceInput) -> DeleteAppVersionResourceError {
     let resource_id = input
         .resource_name
@@ -313,11 +315,7 @@ fn resource_not_found(input: &DeleteAppVersionResourceInput) -> DeleteAppVersion
         })
         .or_else(|| input.physical_resource_id.clone());
     DeleteAppVersionResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!(
-            "App version {} of appArn {} holds no such resource",
-            crate::state::DRAFT_APP_VERSION,
-            input.app_arn
-        )),
+        message: Some(crate::state::RESOURCE_NOT_FOUND_IN_APPLICATION_MESSAGE.to_string()),
         resource_id,
         resource_type: Some("PhysicalResource".to_string()),
     })

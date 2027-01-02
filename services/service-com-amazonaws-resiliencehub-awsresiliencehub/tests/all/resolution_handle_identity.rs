@@ -187,8 +187,9 @@ struct Minted {
 }
 
 /// Drive the table: two applications composed the same way, the draft of each
-/// resolved (empty, then holding one resource, then holding three), the draft of
-/// the first resolved twice, and a published version of each resolved too.
+/// resolved (empty, then holding one resource, then holding three), the unchanged
+/// draft of each resolved again — which answers the resolution it already has —
+/// and a published version of each resolved too.
 async fn minted(router: &MultiServiceRouter) -> Minted {
     let mut handles = Vec::new();
     let mut resource_ids = Vec::new();
@@ -236,16 +237,25 @@ async fn minted(router: &MultiServiceRouter) -> Minted {
             );
         }
 
-        // Resolving the SAME, unchanged version again is another resolution, so it
-        // gets another handle.
-        handles.push(
-            resolve(
-                router,
-                &format!("{app}: the unchanged draft, resolved again"),
-                &app_arn,
-                DRAFT_APP_VERSION,
-            )
-            .await,
+        // Resolving the SAME, unchanged version again is the SAME resolution: the
+        // version is already resolved into the one the last resolve recorded, so
+        // the repeat answers that handle rather than minting a second one.
+        let repeated = resolve(
+            router,
+            &format!("{app}: the unchanged draft, resolved again"),
+            &app_arn,
+            DRAFT_APP_VERSION,
+        )
+        .await;
+        let last_of_the_draft = handles
+            .last()
+            .map(|handle| handle.text.clone())
+            .expect("a handle of this draft");
+        assert_eq!(
+            repeated.text, last_of_the_draft,
+            "case {:?}: an unchanged version answers its current resolution {last_of_the_draft:?}, \
+             got {:?}",
+            repeated.case, repeated.text
         );
 
         let published = publish(router, &app_arn).await;
@@ -280,8 +290,8 @@ async fn every_resolution_handle_is_opaque_and_within_the_modelled_length() {
 
     assert!(
         handles.len() >= 8,
-        "the table must span both applications, all three version contents, a \
-         repeated resolve and a published version, got {handles:?}"
+        "the table must span both applications, all three version contents and a \
+         published version, got {handles:?}"
     );
 
     for handle in &handles {

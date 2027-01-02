@@ -1688,10 +1688,14 @@ async fn a_replayed_metrics_export_token_answers_the_first_task() {
         .await;
     conflicting.refused("another destination", 409, "ConflictException");
     let message = conflicting.body["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains(&first_id) && message.contains(token),
-        "case \"another destination\": the refusal names the token and the task that holds it, \
-         got {:?}",
+    assert_eq!(
+        message,
+        format!(
+            "Got two different request with the same token: {token}, please use a different \
+             token"
+        ),
+        "case \"another destination\": the refusal states the token presented for a second, \
+         different request, got {:?}",
         conflicting.body
     );
 }
@@ -3499,10 +3503,14 @@ mod metrics_export_into_a_bucket {
             conflicting.code,
             conflicting.body
         );
-        assert!(
-            conflicting.message().contains(&first_id) && conflicting.message().contains(token),
-            "case \"a token replayed for another destination\": the refusal names the token and \
-             the task that holds it, got {:?}",
+        assert_eq!(
+            conflicting.message(),
+            format!(
+                "Got two different request with the same token: {token}, please use a \
+                 different token"
+            ),
+            "case \"a token replayed for another destination\": the refusal states the token \
+             presented for a second, different request, got {:?}",
             conflicting.body
         );
     }

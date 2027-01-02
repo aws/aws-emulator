@@ -233,10 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // another application altogether.
                     _ => {
                         return Err(conflict(
-                            format!(
-                                "clientToken {token} was already used to create \
-                                 {first_resource} with different parameters"
-                            ),
+                            crate::state::two_requests_one_token_message(token),
                             first_resource,
                             "AppComponent",
                         ));

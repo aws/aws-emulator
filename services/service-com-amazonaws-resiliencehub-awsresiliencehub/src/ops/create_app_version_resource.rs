@@ -222,6 +222,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // An ARN names the Region AND the account of the resource it identifies, so
+        // neither is part of the identifier this call stores
+        // (`crate::state::physical_resource_identifier`). A request that states the
+        // ACCOUNT beside an ARN is refused rather than stored under either answer —
+        // the refusal this service words for that class — while a Region stated
+        // beside one addresses the resource the ARN already names in that Region,
+        // which is why `AppVersionContents::resource_by_physical_id` resolves an
+        // `Arn` identifier without it rather than narrowing by a member the stored
+        // identifier does not carry.
+        if crate::state::physical_identifier_type(&input.physical_resource_id)
+            == crate::state::PHYSICAL_IDENTIFIER_TYPE_ARN
+            && input.aws_account_id.is_some()
+        {
+            return Err(invalid_request(
+                crate::state::account_not_supported_for_arn_message(),
+            ));
+        }
+
         // `physicalResourceId` arrives as a `String2048` and is stored as
         // `PhysicalResourceId$identifier`, a `String255`: a longer one has no
         // representation in the resource this call would persist, so it is refused
@@ -325,11 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // another application altogether.
                     _ => {
                         return Err(conflict(
-                            format!(
-                                "clientToken {token} was already used to create another \
-                                 resource of application {}",
-                                input.app_arn
-                            ),
+                            crate::state::two_requests_one_token_message(token),
                             first
                                 .map(|first| first.logical_resource_id.identifier.clone())
                                 .unwrap_or_else(|| {
@@ -478,43 +492,23 @@ const CREATED_APP_COMPONENT_TYPE: &str = "AWS::ResilienceHub::AppCommonAppCompon
 
 /// The stored `physicalResourceId` of the resource `input` describes.
 ///
-/// The identifier is the caller's. Its `type` is derived from the identifier
-/// itself, as the model's own doc for `PhysicalResourceId$type` draws the line
-/// (`Arn`: "The resource identifier is an Amazon Resource Name (ARN)"; `Native`:
-/// "an Resilience Hub-native identifier").
-///
-/// A physical resource identifier is what makes a resource unique ACROSS accounts
-/// and regions, and `DescribeAppVersionResource` narrows a `physicalResourceId`
-/// lookup by `awsAccountId`/`awsRegion`, so both are always resolved rather than
-/// left unanswered: the request's when it names them, else the ones the identifier
-/// itself carries when it is an ARN (an ARN names the region and account its
-/// resource lives in), else the account and region of the caller that added the
-/// resource.
+/// The identifier is the caller's, and the member set it is reported with follows
+/// its type, which is what [`crate::state::physical_resource_identifier`] — the one
+/// builder of a stored physical identifier — decides: an ARN states its own Region
+/// and account, while a Resilience Hub-native identifier states neither and is
+/// reported beside the Region and account the request named, else the caller's own.
 fn physical_identifier(
     input: &CreateAppVersionResourceInput,
     caller_region: &str,
     caller_account: &str,
 ) -> PhysicalResourceId {
-    let identifier = input.physical_resource_id.clone();
-    let (arn_region, arn_account) = crate::state::arn_region_and_account(&identifier);
-    PhysicalResourceId {
-        aws_region: Some(
-            input
-                .aws_region
-                .clone()
-                .or_else(|| arn_region.map(str::to_string))
-                .unwrap_or_else(|| caller_region.to_string()),
-        ),
-        aws_account_id: Some(
-            input
-                .aws_account_id
-                .clone()
-                .or_else(|| arn_account.map(str::to_string))
-                .unwrap_or_else(|| caller_account.to_string()),
-        ),
-        r#type: physical_identifier_type(&identifier).to_string(),
-        identifier,
-    }
+    crate::state::physical_resource_identifier(
+        input.physical_resource_id.clone(),
+        input.aws_region.clone(),
+        input.aws_account_id.clone(),
+        caller_region,
+        caller_account,
+    )
 }
 
 /// The `resourceName` the resource `input` describes is stored under, given the
@@ -550,17 +544,6 @@ fn resolved_resource_name(
             crate::state::logical_resource_key(&holder.logical_resource_id) != resource_key
         });
     (!taken_by_another).then(|| identifier.to_string())
-}
-
-/// Whether `identifier` is an ARN or a Resilience Hub-native id — the two values
-/// of the modelled `PhysicalIdentifierType` enum. An ARN is exactly a value in the
-/// `arn:<partition>:<service>:...` form.
-fn physical_identifier_type(identifier: &str) -> &'static str {
-    if identifier.starts_with("arn:") {
-        "Arn"
-    } else {
-        "Native"
-    }
 }
 
 /// The response for a resource of `app_arn`'s draft version.

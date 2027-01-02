@@ -9,7 +9,8 @@ pub mod resource_groupings;
 
 use crate::ops::types::{
     App, AppAssessment, AppComponent, DisruptionCompliance, FailurePolicy, LogicalResourceId,
-    PhysicalResource, ResiliencyPolicy, DISRUPTION_TYPE_VALUES, ESTIMATED_COST_TIER_VALUES,
+    PhysicalResource, PhysicalResourceId, ResiliencyPolicy, DISRUPTION_TYPE_VALUES,
+    ESTIMATED_COST_TIER_VALUES,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -145,10 +146,19 @@ pub const MINTED_IDENTIFIER_CHARACTERS: usize = 36;
 /// How long a resource resolution started by `ResolveAppVersionResources` takes
 /// to finish.
 ///
-/// CHOSEN, not a documented AWS duration: a real resolution's duration depends on
-/// how many resources it walks. It is never zero, so a caller that reads the
-/// resolution straight after starting it still sees the non-terminal status.
-pub const RESOLUTION_SPAN: ::std::time::Duration = ::std::time::Duration::from_secs(3);
+/// CHOSEN, not a documented AWS duration. What a resolution DOES is map the
+/// resources the addressed app version holds, and that mapping is captured by the
+/// call that starts the resolution ([`ResourceResolution::started_at`]), so the
+/// work is finished as that call returns: the call itself reports the non-terminal
+/// status the resolution started with — it reads the status AT the instant it
+/// started the resolution, so the span being short cannot make it report a
+/// finished one — and every status read after it, which is a further request of
+/// its own, reports the terminal status. That is what the recorded behaviour of
+/// this service shows: the first status read a client makes after a resolve of a
+/// draft whose mappings resolve already reports a terminal status, so a client
+/// that resolves an app version and then publishes it, lists its resources or
+/// assesses it never waits on a resolution of this emulator.
+pub const RESOLUTION_SPAN: ::std::time::Duration = ::std::time::Duration::from_millis(1);
 
 /// How long an application assessment started by `StartAppAssessment` takes to
 /// finish.
@@ -317,6 +327,13 @@ impl AppVersionContents {
     /// narrowed to `aws_region` and `aws_account_id` when the caller named them —
     /// the three members `DescribeAppVersionResource` addresses a resource by its
     /// physical id with.
+    ///
+    /// The narrowing pair addresses the OWNER of a `Native` identifier, which names
+    /// neither itself. An `Arn` identifier states its Region and its account within
+    /// itself and so identifies one resource on its own, which is why it carries
+    /// neither member ([`physical_resource_identifier`]) and why neither narrows a
+    /// lookup of one: a caller that repeats the Region its ARN already states is
+    /// addressing that same resource, not a second one.
     pub fn resource_by_physical_id(
         &self,
         identifier: &str,
@@ -325,8 +342,13 @@ impl AppVersionContents {
     ) -> Option<&PhysicalResource> {
         self.resources.values().find(|resource| {
             let physical = &resource.physical_resource_id;
-            physical.identifier == identifier
-                && aws_region.is_none_or(|region| physical.aws_region.as_deref() == Some(region))
+            if physical.identifier != identifier {
+                return false;
+            }
+            if physical.r#type == PHYSICAL_IDENTIFIER_TYPE_ARN {
+                return true;
+            }
+            aws_region.is_none_or(|region| physical.aws_region.as_deref() == Some(region))
                 && aws_account_id
                     .is_none_or(|account| physical.aws_account_id.as_deref() == Some(account))
         })
@@ -564,6 +586,70 @@ impl ResourceResolution {
         } else {
             RESOLUTION_STATUS_PENDING
         }
+    }
+}
+
+/// Whether two resource mappings are the SAME mapping: the same logical resources
+/// ([`AppVersionContents::resources`] keys them by [`logical_resource_key`]), each
+/// describing the same physical resource.
+///
+/// What [`ComAmazonawsResiliencehubAwsresiliencehubState::start_resolution`] asks
+/// to tell a version nothing has edited since its last resolution from one whose
+/// mapping has changed. The modelled shapes are the stored records and declare no
+/// equality of their own, so each member a mapping carries is compared here.
+fn same_resource_mapping(
+    left: &BTreeMap<String, PhysicalResource>,
+    right: &BTreeMap<String, PhysicalResource>,
+) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right.iter()).all(|(left, right)| {
+            left.0 == right.0 && same_physical_resource(left.1, right.1)
+        })
+}
+
+/// Whether two stored physical resources describe the same resource, member for
+/// member — every member of the modelled `PhysicalResource`, so an edit to any one
+/// of them is a changed mapping.
+fn same_physical_resource(left: &PhysicalResource, right: &PhysicalResource) -> bool {
+    left.resource_name == right.resource_name
+        && logical_resource_key(&left.logical_resource_id)
+            == logical_resource_key(&right.logical_resource_id)
+        && same_physical_identifier(&left.physical_resource_id, &right.physical_resource_id)
+        && left.resource_type == right.resource_type
+        && left.additional_info == right.additional_info
+        && left.excluded == right.excluded
+        && left.source_type == right.source_type
+        && left.parent_resource_name == right.parent_resource_name
+        && same_app_components(
+            left.app_components.as_deref(),
+            right.app_components.as_deref(),
+        )
+}
+
+/// Whether two physical identifiers address the same resource: every member of
+/// the modelled `PhysicalResourceId`, the optional two included.
+fn same_physical_identifier(left: &PhysicalResourceId, right: &PhysicalResourceId) -> bool {
+    left.identifier == right.identifier
+        && left.r#type == right.r#type
+        && left.aws_region == right.aws_region
+        && left.aws_account_id == right.aws_account_id
+}
+
+/// Whether two resources belong to the same Application Components, in the same
+/// order — the order a resource's components are stored and reported in.
+fn same_app_components(left: Option<&[AppComponent]>, right: Option<&[AppComponent]>) -> bool {
+    match (left, right) {
+        (None, None) => true,
+        (Some(left), Some(right)) => {
+            left.len() == right.len()
+                && left.iter().zip(right.iter()).all(|(left, right)| {
+                    left.name == right.name
+                        && left.id == right.id
+                        && left.r#type == right.r#type
+                        && left.additional_info == right.additional_info
+                })
+        }
+        _ => false,
     }
 }
 
@@ -966,12 +1052,23 @@ impl ComAmazonawsResiliencehubAwsresiliencehubState {
     }
 
     /// Record a resolution of `app_version` of `app_arn`, started at `now`, as
-    /// that version's CURRENT resolution, and answer it. The caller has already
-    /// established that `app_arn` names a stored application and that
-    /// `app_version` is one of its versions.
+    /// that version's CURRENT resolution, and answer it — or answer the resolution
+    /// that version has ALREADY been resolved into, when the mapping it captured
+    /// is still the mapping the version holds. The caller has already established
+    /// that `app_arn` names a stored application and that `app_version` is one of
+    /// its versions.
     ///
-    /// The resolution CAPTURES the mapping that version holds at `now`, which is
-    /// what every resolution-scoped read of it reports afterwards.
+    /// Resolving an app version is IDEMPOTENT for an unchanged version: a
+    /// resolution is the mapping of one app version at one point in time, so a
+    /// second resolve of a version nothing has edited since resolves to what the
+    /// current resolution already holds and is that resolution — its handle and
+    /// its status — rather than a second one parked at the non-terminal status.
+    /// Only a version whose mapping has CHANGED since (a resource added, removed
+    /// or edited) is resolved again, which is the resolve-then-read loop the API
+    /// is built around.
+    ///
+    /// A resolution this starts CAPTURES the mapping that version holds at `now`,
+    /// which is what every resolution-scoped read of it reports afterwards.
     ///
     /// Past [`MAX_RESOLUTIONS_PER_APP_VERSION`] the oldest resolution of that
     /// version is forgotten, so a resolve loop cannot grow this map without
@@ -986,6 +1083,11 @@ impl ComAmazonawsResiliencehubAwsresiliencehubState {
             .app_version(app_arn, app_version)
             .map(|contents| contents.resources.clone())
             .unwrap_or_default();
+        if let Some(current) = self.current_resolution(app_arn, app_version) {
+            if same_resource_mapping(&current.resources, &mapped) {
+                return current.clone();
+            }
+        }
         let resolution = ResourceResolution::started_at(now, mapped);
         let version_resolutions = self
             .resolutions
@@ -1520,6 +1622,82 @@ pub fn arn_region_and_account(arn: &str) -> (Option<&str>, Option<&str>) {
     (region, account)
 }
 
+/// The `Arn` value of the modelled `PhysicalIdentifierType` enum, as
+/// `smithy_query query="shape" shape="PhysicalResourceId"` lists its two values.
+pub const PHYSICAL_IDENTIFIER_TYPE_ARN: &str = "Arn";
+
+/// The `Native` value of that same enum; see [`PHYSICAL_IDENTIFIER_TYPE_ARN`].
+pub const PHYSICAL_IDENTIFIER_TYPE_NATIVE: &str = "Native";
+
+/// Whether `identifier` is an ARN or a Resilience Hub-native id, as the model's
+/// own doc for `PhysicalResourceId$type` draws the line (`Arn`: "The resource
+/// identifier is an Amazon Resource Name (ARN)"; `Native`: "an Resilience
+/// Hub-native identifier"). An ARN is exactly a value in the
+/// `arn:<partition>:<service>:…` form.
+pub fn physical_identifier_type(identifier: &str) -> &'static str {
+    if identifier.starts_with("arn:") {
+        PHYSICAL_IDENTIFIER_TYPE_ARN
+    } else {
+        PHYSICAL_IDENTIFIER_TYPE_NATIVE
+    }
+}
+
+/// The `PhysicalResourceId` a resource identified by `identifier` is reported
+/// with, given the Region and account the request stated for it (`None` for each
+/// one it left out) and the caller's own.
+///
+/// `awsRegion` and `awsAccountId` are OPTIONAL members of the shape while
+/// `identifier` and `type` are `@required`, and WHICH of the optional two a
+/// reported identifier carries follows the identifier's type:
+///
+/// * an `Arn` identifier names the Region and the account of its resource WITHIN
+///   itself, so it is reported with the two required members alone — nothing the
+///   ARN already states is restated beside it;
+/// * a `Native` identifier names neither, so the Region and the account the
+///   resource is unique within are reported beside it: the ones the request
+///   stated, else the caller's own.
+///
+/// The ONE builder of a stored physical identifier, so every writer of one
+/// reports the same member set for the same kind of identifier.
+pub fn physical_resource_identifier(
+    identifier: String,
+    aws_region: Option<String>,
+    aws_account_id: Option<String>,
+    caller_region: &str,
+    caller_account: &str,
+) -> PhysicalResourceId {
+    let identifier_type = physical_identifier_type(&identifier);
+    if identifier_type == PHYSICAL_IDENTIFIER_TYPE_ARN {
+        return PhysicalResourceId {
+            identifier,
+            r#type: identifier_type.to_string(),
+            aws_region: None,
+            aws_account_id: None,
+        };
+    }
+    PhysicalResourceId {
+        identifier,
+        r#type: identifier_type.to_string(),
+        aws_region: Some(aws_region.unwrap_or_else(|| caller_region.to_string())),
+        aws_account_id: Some(aws_account_id.unwrap_or_else(|| caller_account.to_string())),
+    }
+}
+
+/// The `ValidationException` message for a request that states the ACCOUNT of a
+/// resource it identifies by an ARN.
+///
+/// An ARN names the account that owns the resource, so an account stated beside
+/// one answers a question the identifier has already answered, and the service
+/// refuses the mapping rather than storing either answer. Fixed text for this
+/// class, naming the property the request may not state and the identifier type
+/// that rules it out.
+pub fn account_not_supported_for_arn_message() -> String {
+    format!(
+        "Property: accountId is not supported for resource identifier type: \
+         {PHYSICAL_IDENTIFIER_TYPE_ARN}"
+    )
+}
+
 /// The idempotency-map key for `operation`'s `client_token`.
 fn idempotency_key(operation: &str, client_token: &str) -> String {
     format!("{operation}/{client_token}")
@@ -2052,6 +2230,34 @@ pub fn invalid_app_version_message(app_version: &str, app_name: &str, app_arn: &
     format!(
         "Invalid app version {app_version} for App {app_name} ({app_arn}). \
          App version has to be {DRAFT_APP_VERSION} or {RELEASE_APP_VERSION}."
+    )
+}
+
+/// The `ResourceNotFoundException` message for a physical resource an app version
+/// does not hold — one it never held, or one a delete already removed.
+///
+/// The WHOLE sentence is fixed text for this class: the service states that the
+/// resource is not in the application without naming the application, the app
+/// version or the selector the request addressed the resource by, so nothing here
+/// is interpolated. Written once because every operation that addresses ONE
+/// resource of an app version (`DescribeAppVersionResource`,
+/// `DeleteAppVersionResource`) refuses for this reason, and a client keys its
+/// retry and idempotency logic on the constant.
+pub const RESOURCE_NOT_FOUND_IN_APPLICATION_MESSAGE: &str = "Resource not found in application";
+
+/// The `ConflictException` message for an `@idempotencyToken` presented with
+/// parameters other than the ones it was first accepted with.
+///
+/// An idempotency token makes a RETRY safe, so one token stands for one request: a
+/// token offered for a second, different one is two requests wearing one token,
+/// and the refusal says so and tells the caller what to do instead. The only
+/// variable part is the token the request supplied; the rest is fixed text for
+/// this class. Written once because every operation of this service that takes a
+/// `clientToken` can refuse for this reason.
+pub fn two_requests_one_token_message(client_token: &str) -> String {
+    format!(
+        "Got two different request with the same token: {}, please use a different token",
+        elided(client_token)
     )
 }
 

@@ -2,11 +2,13 @@
 
 //! @op ResolveAppVersionResources
 //!
-//! Starts a resource resolution of one app version of one application: a fresh,
-//! server-generated `resolutionId` is recorded as that version's CURRENT
-//! resolution and reported with the non-terminal status, and the resolution
-//! finishes one [`crate::state::RESOLUTION_SPAN`] later — which is what
-//! `DescribeAppVersionResourcesResolutionStatus` then reports.
+//! Resolves the resources of one app version of one application: the resolution
+//! of the addressed version — the one it already has while nothing has edited that
+//! version since, else a fresh, server-generated `resolutionId` recorded as its
+//! CURRENT resolution — is reported with the status it holds at this instant, and
+//! a resolution this call starts is finished one [`crate::state::RESOLUTION_SPAN`]
+//! later, which is what `DescribeAppVersionResourcesResolutionStatus` then
+//! reports.
 //!
 //! ## Shape of an operation
 //!
@@ -189,7 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Resolving is work that TAKES TIME, so the call reports the resolution it
         // started, not a finished one: the status comes from the resolution's own
-        // completion instant, which is one span after this call.
+        // completion instant, which is one span after this call. A version nothing
+        // has edited since its last resolution is already resolved into THAT
+        // resolution, which this call reports — handle and status alike — rather
+        // than starting a second one that resolves to the same mapping.
+        //
+        // ONE instant serves both halves: the resolution is started at `now` and
+        // its status is the status AT `now`, so the call that starts a resolution
+        // always reports the non-terminal status it started with, whatever the span
+        // and however long serialising the answer takes.
         let now = ::std::time::SystemTime::now();
         let resolution = store.start_resolution(&input.app_arn, &input.app_version, now);
 

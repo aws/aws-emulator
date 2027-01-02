@@ -342,16 +342,25 @@ async fn lists_each_resource_exactly_as_it_was_persisted() {
             row.expected_identifier_type,
             entry["physicalResourceId"]
         );
+        // The owning pair follows the identifier's TYPE: an `Arn` identifier states
+        // its own Region and account, so it is reported with its two required
+        // members alone, while a `Native` one is reported beside the pair.
+        let (expected_account, expected_region) =
+            if row.expected_identifier_type == "Arn" {
+                (None, None)
+            } else {
+                (Some(ACCOUNT), Some(REGION))
+            };
         assert_eq!(
             entry["physicalResourceId"]["awsAccountId"].as_str(),
-            Some(ACCOUNT),
-            "case {case:?}: expected the emulator's account, got {:?}",
+            expected_account,
+            "case {case:?}: expected awsAccountId {expected_account:?}, got {:?}",
             entry["physicalResourceId"]
         );
         assert_eq!(
             entry["physicalResourceId"]["awsRegion"].as_str(),
-            Some(REGION),
-            "case {case:?}: expected the request's Region, got {:?}",
+            expected_region,
+            "case {case:?}: expected awsRegion {expected_region:?}, got {:?}",
             entry["physicalResourceId"]
         );
         assert_eq!(

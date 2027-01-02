@@ -208,10 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         return Ok(CreateAppOutput { app: first.clone() });
                     }
                     return Err(conflict(
-                        format!(
-                            "clientToken {token} was already used to create application \
-                             {first_arn} with different parameters"
-                        ),
+                        crate::state::two_requests_one_token_message(token),
                         first_arn,
                     ));
                 }

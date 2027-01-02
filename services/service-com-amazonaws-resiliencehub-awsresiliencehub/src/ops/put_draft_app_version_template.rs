@@ -674,11 +674,6 @@ const DOCUMENT_PATH: &str = "appTemplateBody";
 /// (`AppTemplate`, `Discovered`).
 const APP_TEMPLATE_SOURCE_TYPE: &str = "AppTemplate";
 
-/// The `PhysicalResourceId$type` of a resource no mapping has named a physical
-/// resource for: one of the two values the modelled `PhysicalIdentifierType` enum
-/// carries — "an Resilience Hub-native identifier", as against an ARN.
-const NATIVE_IDENTIFIER_TYPE: &str = "Native";
-
 /// The longest a `String255` is, the shape every identifier and source name of a
 /// `logicalResourceId` targets (`smithy_query query="shape"
 /// shape="LogicalResourceId"`: `identifier`, `logicalStackName`,
@@ -724,8 +719,12 @@ fn matches_modeled_app_component_name(value: &str) -> bool {
 /// A template document declares LOGICAL resources and carries no physical
 /// identifier at all, so a resource the draft already holds keeps the physical
 /// resource it was mapped to, and one this document introduces is addressed by the
-/// identifier the template declared it under — a Resilience Hub-native identifier,
-/// as against the ARN a mapping or a resolution supplies.
+/// identifier the template declared it under. The member set that identifier is
+/// reported with follows its type, which is why it is built by
+/// [`crate::state::physical_resource_identifier`] — the one builder of a stored
+/// physical identifier — rather than here: a Resilience Hub-native identifier
+/// states neither Region nor account, so both are reported beside it, while an ARN
+/// states both within itself.
 fn physical_resource_id(
     logical: &LogicalResourceId,
     held: Option<&PhysicalResource>,
@@ -735,12 +734,13 @@ fn physical_resource_id(
     if let Some(held) = held {
         return held.physical_resource_id.clone();
     }
-    PhysicalResourceId {
-        identifier: logical.identifier.clone(),
-        r#type: NATIVE_IDENTIFIER_TYPE.to_string(),
-        aws_region: Some(region.to_string()),
-        aws_account_id: Some(account.to_string()),
-    }
+    crate::state::physical_resource_identifier(
+        logical.identifier.clone(),
+        None,
+        None,
+        region,
+        account,
+    )
 }
 
 /// One `logicalResourceId` object, read from the member of `parent` the document

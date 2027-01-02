@@ -261,13 +261,11 @@ fn internal_failure() -> StartMetricsExportError {
 }
 
 /// A 409 `ConflictException` naming the metrics export task that already holds the
-/// replayed `clientToken`.
+/// replayed `clientToken`, worded as this service words a token presented with
+/// other parameters ([`crate::state::two_requests_one_token_message`]).
 fn token_conflict(client_token: &str, metrics_export_id: &str) -> StartMetricsExportError {
     StartMetricsExportErrorModeled::ConflictException(ConflictException {
-        message: Some(format!(
-            "clientToken {client_token} was already used to start metrics export \
-             {metrics_export_id} with different parameters"
-        )),
+        message: Some(crate::state::two_requests_one_token_message(client_token)),
         resource_id: Some(metrics_export_id.to_string()),
         resource_type: Some(
             crate::state::metrics_export::METRICS_EXPORT_RESOURCE_TYPE.to_string(),

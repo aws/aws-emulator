@@ -289,7 +289,9 @@ fn app_version_not_found(app_arn: &str, app_version: &str) -> DescribeAppVersion
 /// synthesised resource.
 ///
 /// `resourceId` is the selector the request addressed the resource by, which is
-/// the only identity the service has for a resource it does not hold.
+/// the only identity the service has for a resource it does not hold; the MESSAGE
+/// is the constant this service states for a resource missing from an application
+/// ([`crate::state::RESOURCE_NOT_FOUND_IN_APPLICATION_MESSAGE`]).
 fn resource_not_found(input: &DescribeAppVersionResourceInput) -> DescribeAppVersionResourceError {
     let resource_id = input
         .resource_name
@@ -302,10 +304,7 @@ fn resource_not_found(input: &DescribeAppVersionResourceInput) -> DescribeAppVer
         })
         .or_else(|| input.physical_resource_id.clone());
     DescribeAppVersionResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!(
-            "app version {} of application {} holds no such resource",
-            input.app_version, input.app_arn
-        )),
+        message: Some(crate::state::RESOURCE_NOT_FOUND_IN_APPLICATION_MESSAGE.to_string()),
         resource_id,
         resource_type: Some("PhysicalResource".to_string()),
     })

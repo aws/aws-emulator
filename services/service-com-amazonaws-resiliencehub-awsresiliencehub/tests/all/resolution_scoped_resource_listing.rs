@@ -383,14 +383,24 @@ async fn a_listing_reports_only_the_mapping_its_resolution_captured() {
             );
         }
 
-        // A second resolution maps the version as it stands now: the draft as
-        // edited, or the frozen snapshot a published version keeps whatever the
-        // draft does.
+        // A second resolve maps the version as it stands now: the draft, whose edit
+        // buffer changed since, is resolved AGAIN into a resolution of its own,
+        // while a published version froze its snapshot whatever the draft does —
+        // so its mapping is unchanged and the repeat answers the resolution it
+        // already has.
         let second_resolution = resolve(&router, &app_arn, &app_version).await;
-        assert_ne!(
-            second_resolution, first_resolution,
-            "case {case:?}: every resolve starts a resolution of its own"
-        );
+        if row.publish {
+            assert_eq!(
+                second_resolution, first_resolution,
+                "case {case:?}: a version whose mapping has not changed answers the \
+                 resolution it already has"
+            );
+        } else {
+            assert_ne!(
+                second_resolution, first_resolution,
+                "case {case:?}: a version whose mapping changed is resolved again"
+            );
+        }
         let now_mapped: Vec<String> = if row.publish {
             captured.clone()
         } else {
