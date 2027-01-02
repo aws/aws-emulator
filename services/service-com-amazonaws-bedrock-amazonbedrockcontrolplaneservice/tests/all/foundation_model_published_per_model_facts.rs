@@ -231,7 +231,7 @@ async fn an_openai_compatible_endpoint_answers_for_the_models_it_is_published_fo
 }
 
 #[tokio::test]
-async fn every_summary_reports_the_endpoints_published_for_its_own_model_id() {
+async fn every_summary_reports_the_endpoints_published_for_its_line() {
     let emu = emulator();
     let listed = summaries("the whole catalogue", &list(&emu, "").await);
 
@@ -239,21 +239,25 @@ async fn every_summary_reports_the_endpoints_published_for_its_own_model_id() {
         let name = model.model_id;
         let summary = summary_of(name, &listed, name);
         let apis = summary.get("inferenceAPIsSupported").unwrap_or(&Value::Null);
+        // The endpoint is published for a LINE: the table names the entry of the line that
+        // was published with it, and the entries of that line published afterwards are served
+        // on it too (`crate::support::expected_line_publishes`).
         for (member, published) in [
             (
                 "openAiChatCompletions",
-                bedrock::state::OPENAI_CHAT_COMPLETIONS_MODELS.contains(&name),
+                crate::support::expected_open_ai_chat_completions(model),
             ),
             (
                 "openAiResponses",
-                bedrock::state::OPENAI_RESPONSES_MODELS.contains(&name),
+                crate::support::expected_open_ai_responses(model),
             ),
         ] {
             assert_eq!(
                 apis.get(member).and_then(Value::as_bool),
                 Some(published),
                 "case {name:?}: inferenceAPIsSupported.{member} answers out of the published \
-                 table of the endpoint, so expected {published:?}, got {apis:?}"
+                 table of the endpoint and of the line it names, so expected {published:?}, got \
+                 {apis:?}"
             );
         }
     }

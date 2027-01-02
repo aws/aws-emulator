@@ -8,6 +8,12 @@ use super::*;
 mod published_routing;
 pub use published_routing::*;
 
+/// How a per-model capability table is read for a model it does not name: the entry the
+/// model's published LINE states. Here rather than in this file so one file holds one
+/// concern; nothing it declares is part of the state surface, so it is not re-exported.
+mod published_lines;
+use published_lines::{line_publishes, line_published_value};
+
 /// The TERMS a published model's agreement offer is made on. Here rather than in this file
 /// so one file holds one concern; every name it declares is re-exported, so a handler still
 /// reaches it as `crate::state::…`.
@@ -2664,9 +2670,16 @@ pub fn model_inference_apis_supported(model: &FoundationModel) -> InferenceApisS
 /// API, not the provider's own, so which models it serves is a fact Amazon Bedrock publishes
 /// model by model — a provider whose own API the endpoint imitates has models the endpoint
 /// does not serve, and models of every other provider are served on it.
+///
+/// A model the table does not name reads what its published LINE states — the entries of the
+/// same `providerName` and `modelFamily` published no later than it — rather than nothing: the
+/// endpoint is published for a line the catalog carries, so a later entry of that line is
+/// served on it too, and only a model whose line the table names nowhere is served on Amazon
+/// Bedrock's own invocation APIs alone.
 #[must_use]
 pub fn model_open_ai_chat_completions_supported(model: &FoundationModel) -> bool {
     OPENAI_CHAT_COMPLETIONS_MODELS.contains(&model.model_id)
+        || line_publishes(OPENAI_CHAT_COMPLETIONS_MODELS, model)
 }
 
 /// Whether Amazon Bedrock serves `model` on its OpenAI-compatible RESPONSES endpoint.
@@ -2677,14 +2690,15 @@ pub fn model_open_ai_chat_completions_supported(model: &FoundationModel) -> bool
 /// thereby served on the other.
 #[must_use]
 pub fn model_open_ai_responses_supported(model: &FoundationModel) -> bool {
-    OPENAI_RESPONSES_MODELS.contains(&model.model_id)
+    OPENAI_RESPONSES_MODELS.contains(&model.model_id) || line_publishes(OPENAI_RESPONSES_MODELS, model)
 }
 
 /// The models Amazon Bedrock serves on its OpenAI-compatible Chat Completions endpoint, by
 /// `modelId`.
 ///
-/// A published per-model fact, in `modelId` order. A model in no row is served on Amazon
-/// Bedrock's own invocation APIs alone, which is where a freshly offered model starts.
+/// A published per-model fact, in `modelId` order. A model in no row whose LINE is in no row
+/// either is served on Amazon Bedrock's own invocation APIs alone, which is where a model of a
+/// line nothing publishes the endpoint for starts.
 pub const OPENAI_CHAT_COMPLETIONS_MODELS: &[&str] = &[
     "deepseek.v3-v1:0",
     "deepseek.v3.2",
@@ -3204,15 +3218,20 @@ pub fn model_user_document_formats(model: &FoundationModel) -> Vec<String> {
 /// ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]) rather than nothing, because a schema with no
 /// property in it says the entry was written and the model takes no provider-specific field,
 /// which is an answer a client can act on. A model whose entry does not depart from its line
-/// publishes what the LINE publishes for every model it serves
-/// ([`provider_line_additional_request_fields_schema`]), and a model neither states a schema
-/// for has none to report, so the member is left out for it.
+/// publishes what the LINE publishes — the entry of the same `providerName` and `modelFamily`
+/// the table names most recently, and failing that what the provider publishes for every model
+/// it serves ([`provider_line_additional_request_fields_schema`]) — and a model neither states
+/// a schema for has none to report, so the member is left out for it.
 #[must_use]
 pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
     CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
         .map(|(_, schema)| (*schema).to_string())
+        .or_else(|| {
+            line_published_value(CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS, model)
+                .map(ToString::to_string)
+        })
         .or_else(|| provider_line_additional_request_fields_schema(model))
 }
 
@@ -3223,14 +3242,37 @@ pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option
 /// provider-specific fields for the whole line — the sampling cut-off and the reasoning budget
 /// of its own API ([`anthropic_additional_request_fields_schema`]) — bounded by the model's
 /// OWN generation ceiling, so a model of the line whose ceiling differs publishes the same
-/// fields with its own bound rather than a sibling's.
+/// fields with its own bound rather than a sibling's. Every other line that publishes one set
+/// for the whole line publishes a set that does not depend on the model's ceiling, and states
+/// it as written ([`CONVERSE_PROVIDER_REQUEST_FIELD_SCHEMAS`]).
 fn provider_line_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
-    if model.provider_name != ANTHROPIC_MODEL_PROVIDER {
-        return None;
+    if model.provider_name == ANTHROPIC_MODEL_PROVIDER {
+        let ceiling = model_max_output_tokens(model)?;
+        return Some(anthropic_additional_request_fields_schema(ceiling));
     }
-    let ceiling = model_max_output_tokens(model)?;
-    Some(anthropic_additional_request_fields_schema(ceiling))
+    CONVERSE_PROVIDER_REQUEST_FIELD_SCHEMAS
+        .iter()
+        .find(|(provider, _)| *provider == model.provider_name)
+        .map(|(_, schema)| (*schema).to_string())
 }
+
+/// The provider-specific request fields each provider line publishes for every model it
+/// serves, by `providerName`, for the lines whose set does not depend on the model's own
+/// generation ceiling (the Anthropic Claude line's does, and is built per model above).
+///
+/// The Kimi line publishes the reasoning its own API lets a request turn ON, as the recorded
+/// catalog reports it for the line's entries: one boolean property, off until a request asks
+/// for it, and no budget of its own beside it.
+///
+/// A provider in no row publishes its fields per model alone, and a model of its line whose
+/// own entry states no schema reports no such member.
+pub(super) const CONVERSE_PROVIDER_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] =
+    &[(MOONSHOT_MODEL_PROVIDER, REASONING_TOGGLE_REQUEST_FIELDS_SCHEMA)];
+
+/// The schema of the reasoning a line lets a request turn ON without spending a budget of it:
+/// one boolean property inside the reasoning configuration, false until a request asks for it.
+pub(super) const REASONING_TOGGLE_REQUEST_FIELDS_SCHEMA: &str =
+    r#"{"reasoningConfig":{"enabled":{"type":"boolean","default":false}}}"#;
 
 /// The provider-specific request fields the Anthropic Claude line publishes, as the
 /// JSON-encoded schema the Converse record reports: the sampling cut-off `top_k` the line
@@ -3257,16 +3299,16 @@ fn anthropic_additional_request_fields_schema(max_output_tokens: i32) -> String 
 ///
 /// Published per MODEL ([`CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS`]) like the field schema
 /// beside it, and for the same reason: whether the catalog states a halt set for a model is
-/// a fact about that model's entry, not about its provider or its modalities. Every entry
+/// a fact about that model's entry rather than about its modalities. Every entry
 /// this catalog carries that states one states the EMPTY set — a conversation with those
 /// models halts at what the REQUEST carries and at nothing else — and that empty set is the
 /// published answer, so it is reported rather than suppressed; a model whose entry states no
-/// halt set carries no such member at all.
+/// halt set, and whose published LINE states none either, carries no such member at all.
 #[must_use]
 pub fn model_stop_sequences_default(model: &FoundationModel) -> Option<Vec<String>> {
-    CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS
-        .contains(&model.model_id)
-        .then(Vec::new)
+    (CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS.contains(&model.model_id)
+        || line_publishes(CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS, model))
+    .then(Vec::new)
 }
 
 /// The models whose published entry states the set of stop sequences the model halts at
@@ -3538,6 +3580,7 @@ fn published_reasoning(model: &FoundationModel) -> Option<bool> {
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
         .map(|(_, embedded)| *embedded)
+        .or_else(|| line_published_value(REASONING_MODELS, model))
 }
 
 /// The ceiling on generated tokens published for `model` ("Inference parameters for
@@ -3785,10 +3828,11 @@ pub(super) const NEMOTRON_MODEL_PROVIDER: &str = "NVIDIA";
 /// WHERE that reasoning arrives: `true` for a line that writes its reasoning into the answer
 /// TEXT, `false` for one that answers it in a block of its own.
 ///
-/// Published per model and not per provider or per generation: a provider publishes
-/// reasoning for the lines it serves as reasoning models and for no other, so two models of
-/// one provider — two sizes of one line, or two lines of one generation — differ here, and a
-/// model in no row publishes none however conversational it is. The two answers of the
+/// Published per model and per LINE, not per provider: a provider publishes reasoning for the
+/// lines it serves as reasoning lines and for no other, so two models of
+/// one provider — two sizes of one line, or two lines of one generation — differ here, while
+/// a later entry of a line that reasons reasons too, and a model whose line is in no row
+/// publishes none however conversational it is. The two answers of the
 /// second column are two published integrations rather than two implementations of one: a
 /// thinking line streams one text with its reasoning inside it and leaves the client to
 /// split that text, while every other line answers reasoning beside the text.

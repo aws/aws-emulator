@@ -352,9 +352,10 @@ pub fn expected_invoke_example(model_id: &str) -> String {
 /// * `converse` reports what a conversation may carry to the model and ask of it: a format
 ///   set per modality the model takes, the document formats its own published entry or its
 ///   provider line publishes (empty for a model no document reaches), what its own published
-///   entry states about a request — the schema of the provider-specific fields it accepts and
-///   the stop sequences it halts at before a request names any, each reported for a model
-///   whose entry states it and each empty where that entry adds none — the answer size its
+///   entry or the entry of its LINE states about a request — the schema of the
+///   provider-specific fields it accepts and the stop sequences it halts at before a request
+///   names any, each reported for a model whose entry or line states it and each empty where
+///   that entry adds none — the answer size its
 ///   line generates by default and the ceiling it generates at, and — for a model whose line
 ///   publishes extended reasoning, and for no other — whether reasoning may be asked for and
 ///   where it arrives.
@@ -518,7 +519,9 @@ pub fn expected_foundation_model_projection(
     if let Some(schema) = expected_additional_request_fields_schema(model) {
         converse["additionalRequestFieldsSchema"] = json!(schema);
     }
-    if bedrock::state::CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS.contains(&model.model_id) {
+    if bedrock::state::CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS.contains(&model.model_id)
+        || expected_line_publishes(bedrock::state::CONVERSE_STOP_SEQUENCES_DEFAULT_MODELS, model)
+    {
         converse["stopSequencesDefault"] = json!(Vec::<&str>::new());
     }
     // Reasoning names whether it may be asked for and WHERE it arrives, and it is reported
@@ -649,20 +652,31 @@ pub fn expected_additional_request_fields_schema(
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
         .map(|(_, schema)| (*schema).to_string())
+        .or_else(|| {
+            expected_line_value(PUBLISHED_REQUEST_FIELD_SCHEMAS, model).map(ToString::to_string)
+        })
         .or_else(|| expected_line_request_fields_schema(model))
 }
 
 /// The field set the LINE the row is served under publishes for every model of it, bounded by
-/// that model's own generation ceiling, or `None` for a line that publishes its fields per
-/// model alone — stated HERE beside the per-model table above.
+/// that model's own generation ceiling where the line's set is bounded by one, or `None` for a
+/// line that publishes its fields per model alone — stated HERE beside the per-model table
+/// above.
 ///
-/// Of the lines this catalogue carries it is the Anthropic Claude line that publishes one set
-/// for the whole line: the sampling cut-off its API accepts and the reasoning budget a request
-/// may spend, which stops one token under the ceiling because the reasoning and the answer it
-/// leads to are generated under that one ceiling.
+/// Of the lines this catalogue carries it is the Anthropic Claude line and the Kimi line that
+/// publish one set for the whole line: the Claude line states the sampling cut-off its API
+/// accepts and the reasoning budget a request may spend, which stops one token under the
+/// ceiling because the reasoning and the answer it leads to are generated under that one
+/// ceiling; the Kimi line states the reasoning a request may turn ON, with no budget beside it.
 pub fn expected_line_request_fields_schema(
     model: &bedrock::state::FoundationModel,
 ) -> Option<String> {
+    /// The reasoning a line lets a request turn on without spending a budget of it.
+    const REASONING_TOGGLE: &str =
+        r#"{"reasoningConfig":{"enabled":{"type":"boolean","default":false}}}"#;
+    if model.provider_name == "Moonshot AI" {
+        return Some(REASONING_TOGGLE.to_string());
+    }
     if model.provider_name != "Anthropic" {
         return None;
     }
@@ -712,6 +726,51 @@ pub fn expected_user_image_formats(
     }
 }
 
+/// The catalogue's other entries of the LINE the row is published under — the models offered
+/// under the same `providerName` and `modelFamily` that launched no later than it does — most
+/// recently published first.
+///
+/// Stated HERE beside the published tables above because a capability Amazon Bedrock publishes
+/// with a LINE is published for the entries of that line from the entry that gained it onwards:
+/// a per-model table that names an earlier entry of a line states the capability for the
+/// entries published after it as well, and for no entry published before it.
+pub fn expected_line_entries(
+    model: &bedrock::state::FoundationModel,
+) -> Vec<&'static bedrock::state::FoundationModel> {
+    let mut entries: Vec<&'static bedrock::state::FoundationModel> =
+        bedrock::state::FOUNDATION_MODELS
+            .iter()
+            .filter(|entry| {
+                entry.model_id != model.model_id
+                    && entry.provider_name == model.provider_name
+                    && entry.model_family == model.model_family
+                    && entry.start_of_life_time <= model.start_of_life_time
+            })
+            .collect();
+    entries.sort_by(|left, right| right.start_of_life_time.cmp(left.start_of_life_time));
+    entries
+}
+
+/// What `rows` states for the entry of the row's line it names most recently, or `None` for a
+/// line the table names nowhere ([`expected_line_entries`]).
+pub fn expected_line_value<T: Copy>(
+    rows: &[(&str, T)],
+    model: &bedrock::state::FoundationModel,
+) -> Option<T> {
+    expected_line_entries(model).into_iter().find_map(|entry| {
+        rows.iter()
+            .find(|(model_id, _)| *model_id == entry.model_id)
+            .map(|(_, value)| *value)
+    })
+}
+
+/// Whether `ids` names any entry of the row's line ([`expected_line_entries`]).
+pub fn expected_line_publishes(ids: &[&str], model: &bedrock::state::FoundationModel) -> bool {
+    expected_line_entries(model)
+        .into_iter()
+        .any(|entry| ids.contains(&entry.model_id))
+}
+
 /// Whether Amazon Bedrock serves the row on its OpenAI-compatible CHAT COMPLETIONS
 /// endpoint, read off the PUBLISHED table of the models that endpoint serves.
 ///
@@ -722,8 +781,13 @@ pub fn expected_user_image_formats(
 /// `foundation_model_capability_member_shapes.rs`. What must not be read off the service is
 /// the projection itself, and this is not it — an endpoint derived from the model's provider,
 /// as it once was, disagrees with this table.
+///
+/// A row the table does not name reads its LINE ([`expected_line_publishes`]): the endpoint is
+/// published for a line, so it serves the entries of that line published after the one the
+/// table names.
 pub fn expected_open_ai_chat_completions(model: &bedrock::state::FoundationModel) -> bool {
     bedrock::state::OPENAI_CHAT_COMPLETIONS_MODELS.contains(&model.model_id)
+        || expected_line_publishes(bedrock::state::OPENAI_CHAT_COMPLETIONS_MODELS, model)
 }
 
 /// Whether Amazon Bedrock serves the row on its OpenAI-compatible RESPONSES endpoint, read
@@ -732,6 +796,7 @@ pub fn expected_open_ai_chat_completions(model: &bedrock::state::FoundationModel
 /// published for the models it serves.
 pub fn expected_open_ai_responses(model: &bedrock::state::FoundationModel) -> bool {
     bedrock::state::OPENAI_RESPONSES_MODELS.contains(&model.model_id)
+        || expected_line_publishes(bedrock::state::OPENAI_RESPONSES_MODELS, model)
 }
 
 /// Where the reasoning of the row arrives when its line publishes extended reasoning —
@@ -799,6 +864,16 @@ pub fn expected_reasoning_embedded(model: &bedrock::state::FoundationModel) -> O
         .iter()
         .find(|(model_id, _)| *model_id == model.model_id)
         .map(|(_, embedded)| *embedded)
+        .or_else(|| {
+            // A Converse capability is published for the entries of the line the Converse API
+            // REACHES: a model that answers by SPEAKING takes part in no written conversation,
+            // so no Converse record and no member of one is published for it, whatever its
+            // line states.
+            if model.output_modalities.contains(&"SPEECH") {
+                return None;
+            }
+            expected_line_value(PUBLISHED_REASONING_MODELS, model)
+        })
 }
 
 /// Whether the catalogue publishes extended reasoning for the row at all
