@@ -580,3 +580,149 @@ async fn a_request_outside_the_rule_is_refused_and_stores_nothing() {
         assert_every_table("after every refusal", summary, STATUS_DISABLED);
     }
 }
+
+/// The sentence the system tables surface states for a platform it does not serve: wholly
+/// fixed, with no part of the request in it.
+const UNSUPPORTED_PLATFORM_SENTENCE: &str = "Platform is not supported.";
+
+/// THE RULE for a platform outside the enumerated set: the surface states that the platform
+/// is not supported and nothing else — not the rejected value, not the member path, not the
+/// admissible set — whatever the value and wherever the request carries it.
+///
+/// The table spans the class the rule generalises over: the read's single-valued member and
+/// the platform each configuration of the put names (nested inside a list, at the first and a
+/// later position), over values that differ in form — a plausible platform name, a
+/// lower-cased declared value, one with a declared value as a prefix, an empty one. A value
+/// outside ANOTHER enum of the same surface is the control: it keeps the counted envelope
+/// that names its member, so the sentence belongs to the platform enum rather than to these
+/// operations.
+#[tokio::test]
+async fn a_platform_outside_the_enumerated_set_is_refused_as_not_supported() {
+    let emr = Emr::new();
+
+    // Values outside `SystemTablesPlatform`'s value set (`PLATFORMS`), which is the only
+    // thing they have in common.
+    let outside_the_set = [
+        "EMR_LAMBDA",
+        "EMR_ON_PREM",
+        "emr_ec2",
+        "EMR_EC2_",
+        "EC2",
+        "",
+        "ALL",
+    ];
+
+    for platform in outside_the_set {
+        for (surface, body) in [
+            (
+                "the read's own member",
+                json!({ "Platform": platform }),
+            ),
+            (
+                "the first configuration of a put",
+                json!({ "Platforms": [platform_entry(platform, MODE_ALL, None)] }),
+            ),
+            (
+                "a later configuration of a put",
+                json!({
+                    "Platforms": [
+                        platform_entry("EMR_EC2", MODE_NONE, None),
+                        platform_entry(platform, MODE_ALL, None),
+                    ]
+                }),
+            ),
+        ] {
+            let operation = if surface == "the read's own member" {
+                "GetSystemTablesConfiguration"
+            } else {
+                "PutSystemTablesConfiguration"
+            };
+            let case = format!("{platform:?} on {surface}");
+            let (status, code, message) = refusal(&emr, operation, body).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a platform outside the enumerated set must answer 400, got \
+                 {status} with {code:?} / {message:?}"
+            );
+            assert!(
+                code.contains("ValidationException"),
+                "case {case:?}: expected error code ValidationException, got {code:?} / \
+                 {message:?}"
+            );
+            assert_eq!(
+                message, UNSUPPORTED_PLATFORM_SENTENCE,
+                "case {case:?}: expected {UNSUPPORTED_PLATFORM_SENTENCE:?}, got {message:?}"
+            );
+            // Nothing of the request, of the member path or of the admissible set is in it.
+            assert!(
+                !message.contains("at '") && !message.contains("enum value set"),
+                "case {case:?}: the sentence must name no member path and no value set, got \
+                 {message:?}"
+            );
+            for declared in PLATFORMS {
+                assert!(
+                    !message.contains(declared),
+                    "case {case:?}: the sentence must not list {declared}, got {message:?}"
+                );
+            }
+            if !platform.is_empty() {
+                assert!(
+                    !message.contains(platform),
+                    "case {case:?}: the sentence must not echo the rejected value, got \
+                     {message:?}"
+                );
+            }
+        }
+    }
+
+    // The control: a value outside the MODE enum of the same surface is refused in the
+    // counted envelope that names its member, which is not this sentence.
+    let case = "a mode outside its own value set";
+    let (status, code, message) = refusal(
+        &emr,
+        "PutSystemTablesConfiguration",
+        json!({ "Platforms": [platform_entry("EMR_EC2", "SOME", None)] }),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: the request must be refused with 400, got {status} with {code:?} / \
+         {message:?}"
+    );
+    assert!(
+        code.contains("ValidationException"),
+        "case {case:?}: expected error code ValidationException, got {code:?} / {message:?}"
+    );
+    assert_ne!(
+        message, UNSUPPORTED_PLATFORM_SENTENCE,
+        "case {case:?}: a mode outside its value set is no platform refusal, got {message:?}"
+    );
+    assert!(
+        message.contains("mode"),
+        "case {case:?}: the refusal must name the member it is about, got {message:?}"
+    );
+
+    // A platform INSIDE the set is still served, and every refusal above left the account
+    // where it was: the modes a read reports are the ones the served put stored.
+    let served = put_ok(
+        &emr,
+        "a platform inside the enumerated set",
+        vec![platform_entry("EMR_EKS", MODE_ALL, None)],
+    )
+    .await;
+    assert_mode(
+        "a platform inside the enumerated set",
+        summary_of("a platform inside the enumerated set", &served, "EMR_EKS"),
+        MODE_ALL,
+    );
+    let read = get_all(&emr, "after every refusal").await;
+    for platform in PLATFORMS {
+        let summary = summary_of("after every refusal", &read, platform);
+        let expected = if platform == "EMR_EKS" {
+            MODE_ALL
+        } else {
+            MODE_NONE
+        };
+        assert_mode("after every refusal", summary, expected);
+    }
+}

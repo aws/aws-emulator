@@ -69,6 +69,8 @@
 //! absent member is stated by the sentence an unusable value of it gets
 //! (`absent_member_refusal`), an undeclared value of a CloudWatch metric alarm's
 //! enum member is stated in EMR's prose for that member (`cloud_watch_alarm_message`),
+//! a value outside the platform enum of the system tables surface is stated by that
+//! surface's own fixed sentence ([`system_tables_platform`]),
 //! and an undeclared value on the Studio/notebook plane is stated by the backend that
 //! plane is fronted by, inside the service detail every refusal it raises carries
 //! ([`editors_plane`]).
@@ -139,6 +141,7 @@ pub mod request_authorization;
 pub mod request_layer;
 pub mod reserved_pagination;
 pub mod stated_request_id;
+pub mod system_tables_platform;
 pub mod unenforced_constraints;
 pub mod unenforced_lengths;
 
@@ -1162,6 +1165,25 @@ fn cloud_watch_alarm_message(violations: &[Violation]) -> Option<String> {
         })
 }
 
+/// The sentence a refusal this service does not answer its own modelled client error for is
+/// stated by: the one a SURFACE of this service words itself, and the framework's own
+/// envelope for everything it has nothing of its own to say about.
+///
+/// Two surfaces word such a refusal themselves, each about a value the service checks rather
+/// than the request validator: a platform the system tables surface does not serve
+/// ([`system_tables_platform`]) and an undeclared value of a CloudWatch metric alarm's enum
+/// member ([`cloud_watch_alarm_message`]). They cannot collide — each is about the value set
+/// of its own enumerated type. Everything else keeps the counted envelope, with each enum's
+/// admissible set listed in the order this service lists that set ([`enum_value_sets`]).
+///
+/// `None` when there is nothing to state at all, which is the framework's own answer for an
+/// empty refusal.
+fn stated_message(violations: &[Violation]) -> Option<String> {
+    system_tables_platform::refusal_message(violations)
+        .or_else(|| cloud_watch_alarm_message(violations))
+        .or_else(|| enum_value_sets::validation_envelope(violations))
+}
+
 /// The prefix of the discriminator Amazon EMR answers rejected values of one input
 /// member with: the code names that member, so a client branching on it learns WHICH
 /// filter it has to fix. Recorded for the cluster-states filter.
@@ -1406,6 +1428,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // - an undeclared value of a CloudWatch metric alarm's enum member is stated
         //   in EMR's own prose for that member, under the generic code, because EMR
         //   validates that alarm itself;
+        // - a value outside the platform enum of the system tables surface is stated by
+        //   that surface's own fixed sentence, under the generic code — the identity that
+        //   surface models for its client input — because the surface checks the platform
+        //   it is handed itself, wherever the request carries it
+        //   (`system_tables_platform`);
         // - otherwise the message stays the framework's, which names the offending
         //   value, the member path the model spells and the constraint it failed — with
         //   the one part of a constraint clause that is this service's rather than the
@@ -1422,8 +1449,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // No operation is being served, so no operation's facts apply.
             return Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: cloud_watch_alarm_message(violations)
-                    .or_else(|| enum_value_sets::validation_envelope(violations))?,
+                message: stated_message(violations)?,
             });
         };
         // The sentence for an input member the request did not carry is that member's
@@ -1487,11 +1513,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             code: VALIDATION_EXCEPTION.to_string(),
             message: match absent {
                 Some(absent) => absent.message.unwrap_or_default(),
-                // Nothing of EMR's own to say about this refusal: the framework's own
-                // envelope and clauses answer it, with each enum value set listed in the
-                // order this service lists that set ([`enum_value_sets`]).
-                None => cloud_watch_alarm_message(violations)
-                    .or_else(|| enum_value_sets::validation_envelope(violations))?,
+                // Otherwise the sentence is the one the SURFACE that reached the value words
+                // it with, and the framework's own envelope and clauses where no surface
+                // words one ([`stated_message`]).
+                None => stated_message(violations)?,
             },
         })
     }

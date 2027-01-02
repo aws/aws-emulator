@@ -258,6 +258,16 @@ pub fn duplicate_system_tables_platform_message(platform: &str) -> String {
     )
 }
 
+/// `ValidationException$Message` for a request naming a platform outside the value set
+/// `SystemTablesPlatform` declares (`SYSTEM_TABLES_PLATFORM_VALUES`).
+///
+/// RECORDED behavior: the sentence is wholly fixed. It neither echoes the rejected value nor
+/// names the member path or the admissible set — the system tables surface states only that
+/// the platform it was handed is one it does not serve — so every member of that surface
+/// targeting the platform enum is refused by exactly this text, whatever the value and
+/// whatever its position in the request.
+pub const UNSUPPORTED_SYSTEM_TABLES_PLATFORM_MESSAGE: &str = "Platform is not supported.";
+
 /// `ConflictException$Message` for a `PutSystemTablesConfiguration` naming a platform whose
 /// system tables storage is still transitioning after a deletion.
 ///
