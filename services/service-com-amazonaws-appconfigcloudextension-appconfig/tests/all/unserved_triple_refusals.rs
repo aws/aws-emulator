@@ -298,8 +298,8 @@ async fn a_triple_appconfig_holds_nothing_for_names_the_resource_it_lacks() {
             match row.missing {
                 Some(missing) => assert_refused(row.case, operation, &reply, missing),
                 // The served triple holds a freeform configuration: `GetConfiguration`
-                // serves its bytes, and the flag read of it is refused as the flag not being
-                // found in that configuration — never as a missing resource.
+                // serves its bytes, and the flag read of it is refused as a flag that cannot
+                // be read from that configuration — never as a missing resource.
                 None if operation == "GetConfiguration" => {
                     assert_eq!(
                         reply.status, 200,
@@ -325,7 +325,7 @@ async fn a_triple_appconfig_holds_nothing_for_names_the_resource_it_lacks() {
                     let problem = &reply.body["errors"][0]["semanticError"]["problem"];
                     assert_eq!(
                         *problem,
-                        json!("FLAG_NOT_FOUND"),
+                        json!("FLAG_UNREADABLE"),
                         "case {}: a flag read of a served freeform configuration is not a \
                          missing resource, got {}",
                         row.case,

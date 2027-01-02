@@ -9,11 +9,12 @@
 //! `attributes` — and the answer for an empty context is exactly the flag's entry in the
 //! document `GetConfiguration` serves, because both come from one evaluation.
 //!
-//! A triple the Extension holds no configuration for and a flag the cached profile does not
-//! configure are each the modelled `ValidationException`, and each says which of the two it
-//! was; none is answered with an invented `enabled`. A configuration whose content is not a
-//! flag document holds no flag under ANY key, so a flag read of it is the very same
-//! not-found refusal as a flag key a flag document does not configure.
+//! A triple the Extension holds no configuration for, a configuration no flag can be read
+//! from and a flag the cached flag profile does not configure are each the modelled
+//! `ValidationException`, and each says which of the three it was; none is answered with an
+//! invented `enabled`. A configuration that is not a feature flag profile cannot be read as
+//! flags under ANY key, whatever its content happens to be, so a flag read of it is refused
+//! as UNREADABLE rather than as a flag key the profile does not configure.
 //!
 //! Nothing is written: this operation is `@readonly`.
 //!
@@ -197,9 +198,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // match, which is what makes this answer the flag's own default and what the
         // rendered document is built from.
         let context = input.context.unwrap_or_default();
-        // A configuration whose content is not a flag document configures no flag under any
-        // key either ([`crate::state::CachedConfiguration::resolved_flag`]), so it reaches the
-        // same refusal: what the request asked for is a flag the configuration does not hold.
+        // WHICH failure a flag read that cannot be answered is, is settled by the cached
+        // profile's own TYPE before its keys are looked at: a configuration that is not a
+        // feature flag profile holds no flags to resolve under any key
+        // ([`crate::state::CachedConfiguration::holds_flags`]), so the flag could not be READ
+        // from it at all — a misconfigured profile type, whose repair is to deploy the key to
+        // a profile that supports flags. A flag profile that simply does not configure the key
+        // is the other failure, and says so.
+        if !configuration.holds_flags() {
+            tracing::debug!(
+                operation = "GetFlag",
+                outcome = "ValidationException",
+                configuration = key.configuration.as_str(),
+                flag = input.flag.as_str(),
+                "refused a flag read of a configuration that is not a feature flag profile"
+            );
+            return Err(GetFlagErrorModeled::ValidationException(
+                super::types::flag_unreadable(&key.configuration, &input.flag),
+            )
+            .into());
+        }
         let Some(resolved) = configuration.resolved_flag(&input.flag, &context) else {
             tracing::debug!(
                 operation = "GetFlag",

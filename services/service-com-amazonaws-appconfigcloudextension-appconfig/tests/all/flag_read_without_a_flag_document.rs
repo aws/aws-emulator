@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A flag read the cached configuration cannot answer — including one of a configuration that
-//! holds no FLAG DOCUMENT at all.
+//! A flag read the cached configuration cannot answer, and WHICH of the two failures it is.
 //!
-//! RULE: a configuration whose content is not a flag document configures no flag under ANY
-//! key, so a flag read of it is the very same not-found refusal as a flag key a flag document
-//! does not configure: the modelled `ValidationException` (HTTP 400, `__type`
-//! `ValidationException`) with `reason` `FIELD_VALIDATION_FAILED`, one `errors` entry whose
-//! `semanticError` carries the problem `FLAG_NOT_FOUND`, the `flag` item and the flag key the
-//! request sent, and the message `flag '<flag>' not found in configuration '<configuration>'`
-//! — fixed text whose two variable parts are the request's own `flag` and `configuration`
-//! members. The content the configuration happens to hold never changes which refusal it is,
-//! and no refusal carries an `enabled`.
+//! RULE: a flag read is refused for the reason it failed for, and the cached configuration's
+//! own TYPE decides which: a configuration that is not a feature flag profile cannot be read
+//! as flags under ANY key, whatever content it happens to hold, so such a read is the
+//! `FLAG_UNREADABLE` refusal naming the repair (`unable to read flag '<flag>' from
+//! configuration '<configuration>'; use a configuration type that supports flags (e.g.
+//! AWS.AppConfig.FeatureFlags)`), while a flag profile that simply configures no flag under
+//! the key asked for is the `FLAG_NOT_FOUND` refusal (`flag '<flag>' not found in
+//! configuration '<configuration>'`). Both are the modelled `ValidationException` (HTTP 400,
+//! `__type` `ValidationException`) with `reason` `FIELD_VALIDATION_FAILED` and ONE `errors`
+//! entry whose `semanticError` carries the `flag` item and the flag key the request sent; both
+//! messages are fixed text whose two variable parts are the request's own `flag` and
+//! `configuration` members; and neither carries an `enabled`.
 //!
-//! What grounds it: `ValidationException$errors` is documented "The failures, when reason is
-//! FIELD_VALIDATION_FAILED. A configuration or flag that doesn't exist is a semanticError with
-//! problem RESOURCE_NOT_FOUND or FLAG_NOT_FOUND"
-//! (`smithy_query(query="doc",shape="ValidationException",member="errors")`), and `GetFlag`
-//! "Returns one flag of a feature flag configuration profile from the Extension's local
-//! cache" (`smithy_query(query="doc",shape="GetFlag")`) — a configuration that is not such a
-//! profile holds the flag asked for no more than a flag profile without that key does.
+//! What grounds it: `GetFlag` "Returns one flag of a feature flag configuration profile from
+//! the Extension's local cache" (`smithy_query(query="doc",shape="GetFlag")`) — a
+//! configuration that is not such a profile is one no flag can be read from, which is a
+//! different failure from a flag profile without the key — and `SemanticError$problem` is "An
+//! UPPER_SNAKE code for what was wrong" (`smithy_query(query="shape",shape="SemanticError")`),
+//! an open code rather than an enum, which is the member the shape tells a client to act on
+//! ("read reason and errors to act on them").
 //!
-//! The rows walk what the rule generalises over: what the content IS (a JSON object of
-//! flag-shaped data, a JSON object carrying the flag's own key, a JSON string, plain text, no
-//! content at all, a flag document), whether a flag document configures the key asked for,
-//! which flag key is asked for, and whether a request context was sent.
+//! The rows walk what the rule generalises over: what the cached configuration IS (a freeform
+//! profile or a flag profile), what content a freeform profile holds (a flag-shaped JSON
+//! object, an object carrying the flag's own key, a JSON string, plain text, no content at
+//! all), whether a flag profile configures the key asked for, which flag key is asked for, and
+//! whether a request context was sent.
 //!
 //! Every case drives the real awsJson1_1 request path through the harness the cache suite
 //! uses ([`super::extension_cache::Emulator`]).
@@ -53,7 +56,9 @@ const OTHER_FLAG: &str = "banner_ab-1";
 enum Answer {
     /// The flag is served.
     Served,
-    /// The configuration holds no flag under the key asked for.
+    /// The configuration is not one flags can be read from at all.
+    Unreadable,
+    /// The flag profile configures no flag under the key asked for.
     NotFound,
 }
 
@@ -79,7 +84,7 @@ fn rows() -> Vec<Row> {
             case: "freeform-holding-a-flags-document",
             configuration: CachedConfiguration::freeform("application/json", flags_json()),
             flag: FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "freeform-holding-an-object-with-the-flags-key",
@@ -88,7 +93,7 @@ fn rows() -> Vec<Row> {
                 json!({ FLAG: "yes" }).to_string().into_bytes(),
             ),
             flag: FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "freeform-holding-a-json-string",
@@ -97,25 +102,25 @@ fn rows() -> Vec<Row> {
                 br#""rollout""#.to_vec(),
             ),
             flag: FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "freeform-holding-plain-text",
             configuration: CachedConfiguration::freeform("text/plain", b"rollout=on".to_vec()),
             flag: FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "freeform-holding-no-content",
             configuration: CachedConfiguration::freeform("text/plain", Vec::new()),
             flag: FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "freeform-asked-for-another-flag-key",
             configuration: CachedConfiguration::freeform("application/json", flags_json()),
             flag: OTHER_FLAG,
-            answer: Answer::NotFound,
+            answer: Answer::Unreadable,
         },
         Row {
             case: "flag-document-configuring-the-flag",
@@ -142,17 +147,26 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The one message a flag read that cannot be answered carries: fixed text with the flag key
-/// and the configuration profile taken from the request.
+/// The message a flag read of a flag profile that does not configure the key carries: fixed
+/// text with the flag key and the configuration profile taken from the request.
 fn not_found_message(flag: &str, configuration: &str) -> String {
     format!("flag '{flag}' not found in configuration '{configuration}'")
 }
 
-/// RULE: every flag read the cached configuration cannot answer — a flag document without the
-/// key, a flag document without any key, and a configuration holding no flag document at all,
-/// whatever its content — is the SAME `FLAG_NOT_FOUND` refusal, worded the same way.
+/// The message a flag read of a configuration that is not a flag profile carries: fixed text
+/// naming the same two request members and the repair.
+fn unreadable_message(flag: &str, configuration: &str) -> String {
+    format!(
+        "unable to read flag '{flag}' from configuration '{configuration}'; use a \
+         configuration type that supports flags (e.g. AWS.AppConfig.FeatureFlags)"
+    )
+}
+
+/// RULE: a flag read that cannot be answered is refused for the reason it failed for — a
+/// configuration no flag can be read from is `FLAG_UNREADABLE`, a flag profile without the key
+/// is `FLAG_NOT_FOUND` — and each is worded the one way.
 #[tokio::test]
-async fn a_flag_the_configuration_does_not_hold_is_not_found_whatever_the_content_is() {
+async fn a_flag_read_is_refused_for_the_reason_it_failed_for() {
     for row in rows() {
         // Each row gets its own triple, so the profile identifier the message carries is the
         // one that row's request sent.
@@ -182,6 +196,16 @@ async fn a_flag_the_configuration_does_not_hold_is_not_found_whatever_the_conten
                 );
                 continue;
             }
+            let (problem, expected) = match row.answer {
+                Answer::Unreadable => (
+                    "FLAG_UNREADABLE",
+                    unreadable_message(row.flag, key.configuration.as_str()),
+                ),
+                _ => (
+                    "FLAG_NOT_FOUND",
+                    not_found_message(row.flag, key.configuration.as_str()),
+                ),
+            };
             assert_eq!(
                 reply.status, 400,
                 "case {case}: expected 400, got {} body {}",
@@ -217,8 +241,8 @@ async fn a_flag_the_configuration_does_not_hold_is_not_found_whatever_the_conten
             let semantic = &errors[0]["semanticError"];
             assert_eq!(
                 semantic["problem"],
-                json!("FLAG_NOT_FOUND"),
-                "case {case}: expected the FLAG_NOT_FOUND semantic error, got {}",
+                json!(problem),
+                "case {case}: expected the {problem} semantic error, got {}",
                 reply.body
             );
             assert_eq!(
@@ -233,7 +257,6 @@ async fn a_flag_the_configuration_does_not_hold_is_not_found_whatever_the_conten
                 "case {case}: expected the flag key sent, got {}",
                 reply.body
             );
-            let expected = not_found_message(row.flag, key.configuration.as_str());
             assert_eq!(
                 reply.text("message"),
                 expected,

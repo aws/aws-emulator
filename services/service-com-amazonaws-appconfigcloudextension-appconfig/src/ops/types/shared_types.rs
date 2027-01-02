@@ -109,11 +109,18 @@ pub const REASON_FIELD_VALIDATION_FAILED: &str = VALIDATION_EXCEPTION_REASON_VAL
 /// RESOURCE_NOT_FOUND or FLAG_NOT_FOUND").
 pub const PROBLEM_RESOURCE_NOT_FOUND: &str = "RESOURCE_NOT_FOUND";
 
-/// The `SemanticError::problem` of a request naming a flag the cached configuration
-/// profile does not configure — which includes every flag key of a configuration whose
-/// content is not a flag document, since such a configuration configures no flag under any
-/// key; see [`PROBLEM_RESOURCE_NOT_FOUND`].
+/// The `SemanticError::problem` of a request naming a flag a FLAG configuration profile
+/// does not configure — the flag key itself being absent from a profile flags can be read
+/// from; see [`PROBLEM_RESOURCE_NOT_FOUND`].
 pub const PROBLEM_FLAG_NOT_FOUND: &str = "FLAG_NOT_FOUND";
+
+/// The `SemanticError::problem` of a flag read the cached configuration cannot be read as
+/// flags AT ALL: the profile named is not a feature flag profile, so no flag key of it can
+/// be resolved, which is a different failure from [`PROBLEM_FLAG_NOT_FOUND`] and asks the
+/// caller for a different repair. `problem` is "An UPPER_SNAKE code for what was wrong"
+/// (`smithy_query(query="shape",shape="SemanticError")`), an open code rather than an enum,
+/// and this is the code the Extension answers that class with.
+pub const PROBLEM_FLAG_UNREADABLE: &str = "FLAG_UNREADABLE";
 
 /// The input member a flag refusal is about.
 const FLAG_MEMBER: &str = "flag";
@@ -141,12 +148,10 @@ pub fn unserved_configuration(resource: &str, message: &str) -> ValidationExcept
     }
 }
 
-/// The modelled `ValidationException` (HTTP 400) for a flag the cached configuration does
-/// not configure — the ONE refusal a flag read that cannot be answered gets, whether the
-/// configuration holds a flag document that configures no flag under the key asked for or
-/// holds no flag document at all: such a configuration holds no flag under ANY key, which is
-/// exactly the flag not being found, so neither case can be worded differently from the
-/// other.
+/// The modelled `ValidationException` (HTTP 400) for a flag a FLAG configuration profile
+/// does not configure: the profile is one flags can be read from
+/// ([`crate::state::CachedConfiguration::holds_flags`]) and simply configures no flag under
+/// the key asked for.
 ///
 /// A SEMANTIC failure rather than one of the request's form: the key is a flag key the
 /// model admits and the configuration simply configures no flag under it, so the message
@@ -155,6 +160,9 @@ pub fn unserved_configuration(resource: &str, message: &str) -> ValidationExcept
 /// request — and the failure travels in `errors` as the `semanticError` the shape
 /// documents for it ("A configuration or flag that doesn't exist is a semanticError with
 /// problem RESOURCE_NOT_FOUND or FLAG_NOT_FOUND").
+///
+/// A configuration that is not a flag profile at all is a DIFFERENT class and is refused as
+/// [`flag_unreadable`].
 pub fn no_such_flag(configuration: &str, flag: &str) -> ValidationException {
     ValidationException {
         message: format!("flag '{flag}' not found in configuration '{configuration}'"),
@@ -166,6 +174,38 @@ pub fn no_such_flag(configuration: &str, flag: &str) -> ValidationException {
         })]),
     }
 }
+
+/// The modelled `ValidationException` (HTTP 400) for a flag read of a configuration that is
+/// not a feature flag profile: such a configuration cannot be read as flags under ANY key
+/// — "Returns one flag of a feature flag configuration profile"
+/// (`smithy_query(query="doc",shape="GetFlag")`) — whatever its content happens to be, so
+/// the refusal states that the flag could not be READ rather than that the profile does not
+/// configure it, and names the repair: deploy the key to a profile type that supports flags.
+///
+/// The failure is a `semanticError` like the not-found one beside it, carrying
+/// [`PROBLEM_FLAG_UNREADABLE`], the `flag` item it is about and the flag key the request
+/// sent; `message` is fixed text whose two variable parts are the request's own `flag` and
+/// `configuration` members.
+pub fn flag_unreadable(configuration: &str, flag: &str) -> ValidationException {
+    ValidationException {
+        message: format!(
+            "unable to read flag '{flag}' from configuration '{configuration}'; use a \
+             configuration type that supports flags (e.g. {FLAG_PROFILE_TYPE})"
+        ),
+        reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
+        errors: Some(vec![ValidationError::semanticError(SemanticError {
+            problem: PROBLEM_FLAG_UNREADABLE.to_string(),
+            item: Some(FLAG_MEMBER.to_string()),
+            value: Some(flag.to_string()),
+        })]),
+    }
+}
+
+/// The configuration profile TYPE the refusal above names as one that supports flags: the
+/// `Type` AWS AppConfig's own `CreateConfigurationProfile` takes for a feature flag profile,
+/// read from that service rather than spelled again here, so the two cannot drift apart.
+pub const FLAG_PROFILE_TYPE: &str =
+    ::service_com_amazonaws_appconfig_amazonappconfig::state::FEATURE_FLAGS_PROFILE_TYPE;
 
 /// What the Extension says when its own cache cannot be reached at all: the modelled
 /// `InternalServerException` (HTTP 500), whose shape documents it as "An unexpected

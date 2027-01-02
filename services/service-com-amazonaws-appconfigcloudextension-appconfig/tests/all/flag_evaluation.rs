@@ -603,9 +603,10 @@ async fn rule_nesting_past_the_bound_selects_no_variant() {
 }
 
 /// A flag the cached profile does not configure is refused, and so is any flag of a profile
-/// that configures no flags at all and any flag of a profile that holds no flag document —
-/// each as `FLAG_NOT_FOUND`, since a profile holding no flag document can hold no flag under
-/// any key ([`super::flag_read_without_a_flag_document`]).
+/// that configures no flags at all and any flag of a profile that is not a flag profile at
+/// all — the first two as `FLAG_NOT_FOUND` and the last as `FLAG_UNREADABLE`, because a
+/// configuration no flag can be read from fails for a different reason from a flag profile
+/// without the key ([`super::flag_read_without_a_flag_document`]).
 #[tokio::test]
 async fn a_flag_the_profile_does_not_configure_is_refused() {
     let emulator = Emulator::new();
@@ -636,10 +637,10 @@ async fn a_flag_the_profile_does_not_configure_is_refused() {
             "FLAG_NOT_FOUND",
         ),
         (
-            "a freeform profile holds no flag document",
+            "a freeform profile is no profile flags can be read from",
             &freeform,
             "enable_checkout",
-            "FLAG_NOT_FOUND",
+            "FLAG_UNREADABLE",
         ),
         (
             "a flag profile that configures none",

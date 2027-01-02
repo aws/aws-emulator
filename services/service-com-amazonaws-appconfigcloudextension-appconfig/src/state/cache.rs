@@ -154,6 +154,16 @@ impl CachedConfiguration {
         ::base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(leading)
     }
 
+    /// Whether this profile is one flags can be READ from at all: a feature flag profile
+    /// holds flags, and a freeform profile holds bytes — "Returns one flag of a feature flag
+    /// configuration profile" (`smithy_query(query="doc",shape="GetFlag")`), so a flag read
+    /// of a profile that is not one cannot be answered under ANY key, however flag-shaped the
+    /// content it happens to hold is. That is a different failure from a flag key a flag
+    /// profile does not configure, and the two are told apart by this.
+    pub fn holds_flags(&self) -> bool {
+        matches!(self.profile, CachedProfile::FeatureFlags(_))
+    }
+
     /// The flag `key` of this profile, or `None` when the profile configures no such
     /// flag — which a freeform profile never does, since it configures no flags at all,
     /// however flag-shaped the content it holds happens to be.
