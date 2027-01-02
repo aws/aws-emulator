@@ -32,6 +32,18 @@ mod pattern_constraint_wording;
 #[path = "refusal_wording/absent_required_member_wording.rs"]
 mod absent_required_member_wording;
 
+/// The third class that layer refuses: a value outside the SET an enumerated member's shape
+/// admits. A child module of this suite for the same reason the two above are.
+#[path = "refusal_wording/enum_value_set_wording.rs"]
+mod enum_value_set_wording;
+
+/// One layer LATER, for contrast: a value the wire boundary admits and the SERVICE then
+/// resolves to none of the dataset types it documents, which is worded as the service's own
+/// lookup failure rather than as a constraint clause. A child module of this suite for the
+/// same reason the three above are.
+#[path = "refusal_wording/off_list_dataset_type_wording.rs"]
+mod off_list_dataset_type_wording;
+
 /// What Amazon Personalize answers when a schema is still referenced by a dataset. The
 /// whole sentence is the service's fixed text for the class: it names neither the schema
 /// nor the datasets referencing it, however many there are.

@@ -159,8 +159,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::{
             active_at, canonical_dataset_type, creation_status, dataset_arn, is_dataset_type,
-            mint_tracking_id, DatasetRecord, DATASET_TYPE_VALUES, DATASET_TYPE_WITH_TRACKING_ID,
-            MAX_DATASETS, STATUS_ACTIVE,
+            mint_tracking_id, DatasetRecord, DATASET_TYPE_WITH_TRACKING_ID, MAX_DATASETS,
+            STATUS_ACTIVE,
         };
         use std::time::SystemTime;
 
@@ -178,12 +178,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the value IDENTIFIES — the dataset's ARN segment, the type a group holds at
         // most one of, and the one type that carries a tracking id — so the casing the
         // request happened to write is not part of the dataset (see the state write).
+        //
+        // A value that resolves to no type at all failed THIS lookup and not a schema
+        // constraint, so it is stated in the service's own sentence for that class
+        // (`crate::state::invalid_dataset_type_message`) rather than as a clause about a
+        // member the model enumerates — which `DatasetType` is not.
         let Some(dataset_type) = canonical_dataset_type(&input.dataset_type) else {
-            return Err(invalid_input(format!(
-                "Value '{}' at 'datasetType' failed to satisfy constraint: Member must be one of \
-                 [{}]",
-                input.dataset_type,
-                DATASET_TYPE_VALUES.join(", ")
+            return Err(invalid_input(crate::state::invalid_dataset_type_message(
+                &input.dataset_type,
             )));
         };
 

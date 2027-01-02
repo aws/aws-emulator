@@ -875,6 +875,23 @@ pub fn canonical_dataset_type(value: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// What a request naming a dataset type this service does not have is answered with: the
+/// service looks the value up in the set its documentation lists
+/// ([`DATASET_TYPE_VALUES`]) and a value that resolves to none of them names no dataset
+/// type at all.
+///
+/// The lookup is the SERVICE's and not the wire boundary's — `DatasetType` is a plain
+/// string shape whose only modelled constraints are its length and its expression
+/// (`smithy_query(query="shape", shape="DatasetType")`), so a value that satisfies those
+/// and still names no type has broken no schema constraint — which is why the sentence is
+/// this service's own rather than the boundary's constraint clause, and why it states
+/// neither a member path nor the set of types. The value the request wrote is its one
+/// variable part, in the characters it was written in, since that is the value that
+/// resolved to nothing.
+pub fn invalid_dataset_type_message(value: &str) -> String {
+    format!("{value} is not a valid dataset type")
+}
+
 /// Whether a stored dataset is of the dataset type `value` names, compared the way
 /// `CreateDataset` accepts the member: case-insensitively, so two spellings of one type
 /// are one type however each was written.

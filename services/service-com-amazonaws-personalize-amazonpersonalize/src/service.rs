@@ -48,10 +48,12 @@
 //! against the input position and the expression ALONE, and the expression is quoted the
 //! way the service publishes it rather than as the model writes it; a value outside a
 //! member's `@range` is stated against the member path and the bound alone, reflecting the
-//! number back no more than the first arm reflects the string; and a member the request did
-//! not carry at all is stated against the member path and the requirement alone, with no
+//! number back no more than the first arm reflects the string; a value outside the SET an
+//! enumerated member admits is stated against the member path and that set alone, so the
+//! choices are named and the value that was not one of them is not; and a member the request
+//! did not carry at all is stated against the member path and the requirement alone, with no
 //! token standing in for a value that was never sent. [`withholds_value`] holds that half of
-//! all three and the shared renderer holds the rest, so the words cannot drift per crate.
+//! all four and the shared renderer holds the rest, so the words cannot drift per crate.
 
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service, Violation,
@@ -78,6 +80,13 @@ pub mod management_events;
 /// <min>`. The decision is the CONSTRAINT CLASS's and not the member's, because the same
 /// member states its value for one requirement and withholds it for another.
 ///
+/// True as well for a value outside the SET an enumerated member's shape admits, whatever
+/// member of whatever operation carries it and however deep in the request it sits: that
+/// clause names the member path and the modelled value set alone — `Value at '<member
+/// path>' failed to satisfy constraint: Member must satisfy enum value set: [<the shape's
+/// values>]` — so the set the request had to choose from is stated and the value it chose
+/// instead is not.
+///
 /// True, finally, for a member the request did not carry at all: there IS no submitted
 /// value to state, so the clause names the member path and the requirement alone —
 /// `Value at '<member path>' failed to satisfy constraint: Member must not be null` —
@@ -93,6 +102,7 @@ fn withholds_value(violation: &Violation) -> bool {
         ViolationKind::Pattern(_)
             | ViolationKind::MinValue(_)
             | ViolationKind::MaxValue(_)
+            | ViolationKind::EnumValue(_)
             | ViolationKind::MissingRequiredMember
     )
 }
@@ -185,7 +195,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // Three classes of this service's constraint sentence drop the value half the
+        // Four classes of this service's constraint sentence drop the value half the
         // framework writes in front of the member path. A `@pattern` violation is
         // stated against the input position and the expression alone, with no
         // `'<submitted>'` clause after `Value`, and the expression is quoted as the
@@ -194,14 +204,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // than part of the expression itself. A NUMERIC bound violation — a member
         // outside its modelled `@range` — is stated the same way, against the member
         // path and the bound alone: `Value at '<member path>' failed to satisfy
-        // constraint: Member must have value greater than or equal to <min>`. And a member
+        // constraint: Member must have value greater than or equal to <min>`. A value outside
+        // the value SET an enumerated member's shape declares is stated the same way too,
+        // against the member path and that set: `Value at '<member path>' failed to satisfy
+        // constraint: Member must satisfy enum value set: [<the shape's values>]`, which names
+        // what the request had to choose from without repeating what it chose. And a member
         // the request carried no value for at all is stated the same way, because there is
         // no submitted value to state: `Value at '<member path>' failed to satisfy
         // constraint: Member must not be null`, with nothing standing in for the value that
         // never arrived. The CHECK still runs the model's required members, pattern and
-        // bounds as written; only the quoting changes.
+        // bounds as written, and the value set of every enumerated member; only the quoting
+        // changes.
         //
-        // Both renderings, the envelope, the member paths and every other
+        // Every rendering, the envelope, the member paths and every other
         // requirement are the shared renderer's
         // (`service_common::validation_message`), so no service of this family can
         // word one of them its own way, and the code it carries is the boundary's
