@@ -2,7 +2,8 @@
 
 //! @op DescribeCrossAccountAttachment
 //! Reads ONE cross-account attachment back out of [`crate::state`], by the
-//! `AttachmentArn` its create minted. An ARN the store does not hold is refused with the
+//! `AttachmentArn` its create minted. An ARN that does not validate as an attachment's is
+//! refused as a malformed argument; a valid ARN the store does not hold is refused with the
 //! modelled `AttachmentNotFoundException`.
 //!
 //! ## Shape of an operation
@@ -148,6 +149,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The ARN is VALIDATED first: one that does not validate as an attachment's names no
+        // attachment this service could have minted, which is a malformed argument rather
+        // than a missing attachment.
+        if !crate::state::names_attachment(&input.attachment_arn) {
+            return Err(
+                DescribeCrossAccountAttachmentErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::invalid_attachment_arn_message(
+                            &input.attachment_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
 
         let store = state.lock();
         let Some(record) = store.cross_account_attachments.get(&input.attachment_arn) else {

@@ -377,6 +377,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .threshold_count
                 .unwrap_or(crate::state::DEFAULT_THRESHOLD_COUNT),
             port_overrides,
+            // An endpoint group create offers no `Tags` member: the set starts empty and
+            // grows through `TagResource`.
+            tags: Vec::new(),
         };
         let endpoint_group = record.to_wire();
 

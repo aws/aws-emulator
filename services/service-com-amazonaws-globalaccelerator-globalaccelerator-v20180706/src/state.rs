@@ -23,6 +23,11 @@ mod cross_account_attachments;
 /// another service, resolved and granted on where that service owns it.
 mod flow_logs_destination;
 
+/// Reading a caller-supplied ARN as one of this service's resources — which kind it names, and
+/// whether it names one at all, which is what tells a malformed argument from a missing
+/// resource. A file of its own for the reason [`resource_tags`]'s gives.
+mod resource_arn;
+
 /// The TAGS this service holds on one resource, read by the ARN that names it — a reading that
 /// spans every map of this store, carried in a file of its own for that reason.
 mod resource_tags;
@@ -30,6 +35,7 @@ mod resource_tags;
 pub use announced_dns::announced_dns_host;
 pub use cross_account_attachments::*;
 pub use flow_logs_destination::*;
+pub use resource_arn::*;
 pub use resource_tags::*;
 
 use std::collections::hash_map::DefaultHasher;
@@ -424,6 +430,10 @@ pub struct StoredListener {
     pub client_affinity: String,
     /// The ARNs of this listener's endpoint groups, in creation order.
     pub endpoint_group_arns: Vec<String>,
+    /// The tags held on this listener, as key/value pairs in the order they were added. No
+    /// create offers a `Tags` member for a listener, so the set starts EMPTY and grows only
+    /// through `TagResource` — see [`resource_tags`].
+    pub tags: Vec<(String, String)>,
 }
 
 impl StoredListener {
@@ -472,6 +482,8 @@ pub struct StoredCustomRoutingListener {
     pub port_ranges: Vec<(i32, i32)>,
     /// The ARNs of this listener's custom routing endpoint groups, in creation order.
     pub endpoint_group_arns: Vec<String>,
+    /// The tags held on this listener; see [`StoredListener::tags`].
+    pub tags: Vec<(String, String)>,
 }
 
 impl StoredCustomRoutingListener {
@@ -544,6 +556,8 @@ pub struct StoredCustomRoutingEndpointGroup {
     /// the order it was added. A create adds none: endpoints join through
     /// `AddCustomRoutingEndpoints`.
     pub endpoint_ids: Vec<String>,
+    /// The tags held on this endpoint group; see [`StoredListener::tags`].
+    pub tags: Vec<(String, String)>,
 }
 
 impl StoredCustomRoutingEndpointGroup {
@@ -629,6 +643,8 @@ pub struct StoredEndpointGroup {
     pub threshold_count: i32,
     /// `PortOverrides`, as `(ListenerPort, EndpointPort)` pairs.
     pub port_overrides: Vec<(i32, i32)>,
+    /// The tags held on this endpoint group; see [`StoredListener::tags`].
+    pub tags: Vec<(String, String)>,
 }
 
 impl StoredEndpointGroup {

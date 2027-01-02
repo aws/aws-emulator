@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateCrossAccountAttachment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateCrossAccountAttachment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Applies one update to a cross-account attachment in [`crate::state`]: the name it states, the
+//! principals and resources it removes, and the ones it adds, against the record its
+//! `AttachmentArn` names.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateCrossAccountAttachment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An ARN that does not validate as an attachment's is refused as a malformed argument; a valid
+//! ARN the store does not hold is refused with the modelled `AttachmentNotFoundException`; and a
+//! principal from the attachment owner's own account is refused, the same rule the create holds.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +171,95 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateCrossAccountAttachment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateCrossAccountAttachmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateCrossAccountAttachment"))
+        // `ctx` carries request metadata only; an attachment announces no address, so this
+        // operation needs none of it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateCrossAccountAttachmentErrorModeled::InternalServiceErrorException(
+                    InternalServiceErrorException {
+                        message: Some("the Global Accelerator store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let invalid = |message: String| -> UpdateCrossAccountAttachmentError {
+            UpdateCrossAccountAttachmentErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        };
+
+        // The ARN is VALIDATED first, for the reason the read of one attachment gives: an ARN
+        // that does not validate as an attachment's names no attachment this service could have
+        // minted.
+        if !crate::state::names_attachment(&input.attachment_arn) {
+            return Err(invalid(crate::state::invalid_attachment_arn_message(
+                &input.attachment_arn,
+            )));
+        }
+
+        let added_principals = input.add_principals.unwrap_or_default();
+        // An attachment grants OTHER accounts access to the owner's resources, whether the
+        // principal is listed at create time or added later, so the same refusal holds here.
+        if let Some(offending) = crate::state::own_account_principal(&added_principals) {
+            return Err(invalid(crate::state::own_account_principal_message(
+                offending,
+            )));
+        }
+
+        let update = crate::state::AttachmentUpdate {
+            name: input.name,
+            add_principals: added_principals,
+            remove_principals: input.remove_principals.unwrap_or_default(),
+            add_resources: input
+                .add_resources
+                .unwrap_or_default()
+                .iter()
+                .map(crate::state::StoredAttachmentResource::from_wire)
+                .collect(),
+            remove_resources: input
+                .remove_resources
+                .unwrap_or_default()
+                .iter()
+                .map(crate::state::StoredAttachmentResource::from_wire)
+                .collect(),
+        };
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(record) = store
+            .cross_account_attachments
+            .get_mut(&input.attachment_arn)
+        else {
+            return Err(
+                UpdateCrossAccountAttachmentErrorModeled::AttachmentNotFoundException(
+                    AttachmentNotFoundException {
+                        message: Some(crate::state::attachment_not_found_message(
+                            &input.attachment_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The resident bound on one record's lists: an update past it is refused and leaves the
+        // record as it was.
+        record.apply_update(update, now).map_err(|message| {
+            UpdateCrossAccountAttachmentErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(message),
+                },
+            )
+        })?;
+
+        Ok(UpdateCrossAccountAttachmentOutput {
+            cross_account_attachment: Some(record.to_wire()),
+        })
     }
 }

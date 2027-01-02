@@ -2,8 +2,9 @@
 
 //! @op ListTagsForResource
 //! Reports the TAGS [`crate::state`] holds on one resource, by the `ResourceArn` that names
-//! it. An ARN this store holds no resource for is refused with the not-found error of the kind
-//! that ARN names.
+//! it. An ARN whose syntax names no resource of this service is refused as a malformed
+//! argument; a well-formed ARN this store holds no resource for is refused with the not-found
+//! error of the kind that ARN names.
 //!
 //! ## Shape of an operation
 //!
@@ -154,12 +155,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The ARN is READ first: one whose syntax names no resource of this service is a
+        // malformed argument, which is a different failure from a well-formed ARN whose
+        // resource the store does not hold, and is refused as one.
+        let arn = &input.resource_arn;
+        let Some(parsed) = crate::state::parse_service_arn(arn) else {
+            return Err(ListTagsForResourceErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::state::unable_to_identify_resource_message(arn)),
+                },
+            )
+            .into());
+        };
+
         let store = state.lock();
-        let Some(tags) = store.tags_of_resource(&input.resource_arn) else {
+        let Some(tags) = store.tags_of_resource(&parsed) else {
             // The ARN names a resource this store does not hold, so the refusal is the
             // not-found error of the kind that ARN names, in that kind's own wording.
-            let arn = &input.resource_arn;
-            return Err(match crate::state::tagged_kind(arn) {
+            return Err(match parsed.kind {
                 crate::state::TaggedKind::EndpointGroup => {
                     ListTagsForResourceErrorModeled::EndpointGroupNotFoundException(
                         EndpointGroupNotFoundException {

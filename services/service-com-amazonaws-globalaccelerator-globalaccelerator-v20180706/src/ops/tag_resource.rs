@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Adds TAGS to the resource its `ResourceArn` names: the supplied set is upserted BY KEY into
+//! the tag set [`crate::state`] holds on that resource, so `ListTagsForResource` then reports
+//! the union of what the create was given and what every tag write since has added.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An ARN whose syntax names no resource of this service is refused as a malformed argument; a
+//! well-formed ARN this store holds no resource for is refused as a missing resource; and a write
+//! that would take the resource's tag set past the documented per-resource limit is refused
+//! without writing any of it.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +140,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // `ctx` carries request metadata only; this operation needs none of it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServiceErrorException(
+                InternalServiceErrorException {
+                    message: Some("the Global Accelerator store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // The ARN is READ first: one whose syntax names no resource of this service is a
+        // malformed argument, which is a different failure from a well-formed ARN whose
+        // resource the store does not hold.
+        let arn = &input.resource_arn;
+        let Some(parsed) = crate::state::parse_service_arn(arn) else {
+            return Err(TagResourceErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::state::unable_to_identify_resource_message(arn)),
+                },
+            )
+            .into());
+        };
+
+        let added = crate::state::tags_to_pairs(Some(input.tags));
+        let mut store = state.lock();
+        let Some(held) = store.tags_of_resource_mut(&parsed) else {
+            // The ARN names a resource this store does not hold. This operation models ONE
+            // not-found error — the accelerator's — and words it with the ARN alone, whichever
+            // kind that ARN names.
+            return Err(TagResourceErrorModeled::AcceleratorNotFoundException(
+                AcceleratorNotFoundException {
+                    message: Some(crate::state::tagged_resource_not_found_message(arn)),
+                },
+            )
+            .into());
+        };
+
+        crate::state::upsert_tags(held, added).map_err(|message| -> TagResourceError {
+            TagResourceErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(message),
+            })
+            .into()
+        })?;
+        Ok(TagResourceOutput {})
     }
 }

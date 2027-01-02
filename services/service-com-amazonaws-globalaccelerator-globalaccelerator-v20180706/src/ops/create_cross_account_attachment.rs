@@ -4,7 +4,8 @@
 //! Mints and PERSISTS a cross-account attachment in [`crate::state`]: a new
 //! `AttachmentArn`, the principals and resources the request listed, and the instant the
 //! record was created. Repeating the call with the same `IdempotencyToken` returns the
-//! attachment that token already minted.
+//! attachment that token already minted. A declaration that lists a principal from the
+//! attachment owner's own account is refused as a malformed argument.
 //!
 //! ## Shape of an operation
 //!
@@ -184,6 +185,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The name, the principals and the resources are held to the model's own
         // constraints before this handler runs, so what reaches here is inside every one
         // of them.
+        let principals = input.principals.unwrap_or_default();
+        // An attachment grants OTHER accounts access to the owner's resources, so a principal
+        // from the owner's own account grants nothing and the declaration is refused before
+        // anything is persisted.
+        if let Some(offending) = crate::state::own_account_principal(&principals) {
+            return Err(
+                CreateCrossAccountAttachmentErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::own_account_principal_message(offending)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let resources: Vec<crate::state::StoredAttachmentResource> = input
+            .resources
+            .unwrap_or_default()
+            .iter()
+            .map(crate::state::StoredAttachmentResource::from_wire)
+            .collect();
+        // The resident bound on one record's lists, applied before anything is written: both are
+        // caller-supplied and of any length.
+        let over_limit = if principals.len() > crate::state::MAX_PRINCIPALS_PER_ATTACHMENT {
+            Some(crate::state::attachment_principal_quota_exceeded_message())
+        } else if resources.len() > crate::state::MAX_RESOURCES_PER_ATTACHMENT {
+            Some(crate::state::attachment_resource_quota_exceeded_message())
+        } else {
+            None
+        };
+        if let Some(message) = over_limit {
+            return Err(
+                CreateCrossAccountAttachmentErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
@@ -221,13 +263,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let record = crate::state::StoredAttachment {
             arn: arn.clone(),
             name: input.name,
-            principals: input.principals.unwrap_or_default(),
-            resources: input
-                .resources
-                .unwrap_or_default()
-                .iter()
-                .map(crate::state::StoredAttachmentResource::from_wire)
-                .collect(),
+            principals,
+            resources,
             created_time: now,
             last_modified_time: now,
             tags: crate::state::tags_to_pairs(input.tags),

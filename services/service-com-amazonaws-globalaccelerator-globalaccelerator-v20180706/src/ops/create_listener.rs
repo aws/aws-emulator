@@ -247,6 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .client_affinity
                 .unwrap_or_else(|| crate::state::CLIENT_AFFINITY_NONE.to_string()),
             endpoint_group_arns: Vec::new(),
+            // A listener create offers no `Tags` member: the set starts empty and grows
+            // through `TagResource`.
+            tags: Vec::new(),
         };
         let listener = record.to_wire();
 

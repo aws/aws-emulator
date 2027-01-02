@@ -30,6 +30,29 @@ pub const MAX_CROSS_ACCOUNT_ATTACHMENTS_PER_ACCOUNT: usize = 20;
 /// (`arn:aws:globalaccelerator::<account>:attachment/<id>`).
 const ATTACHMENT_ARN_PATH: &str = "attachment";
 
+/// Principals one attachment may list at once.
+///
+/// Like [`MAX_CROSS_ACCOUNT_ATTACHMENTS_PER_ACCOUNT`], this is the store's own resident bound and
+/// not a quota this service documents: a principal is caller-supplied and a create or an update
+/// can list any number of them, so without a cap one record could grow without limit.
+pub const MAX_PRINCIPALS_PER_ATTACHMENT: usize = 50;
+
+/// Resources one attachment may list at once — the same resident bound as
+/// [`MAX_PRINCIPALS_PER_ATTACHMENT`], for the other list a create or an update grows.
+pub const MAX_RESOURCES_PER_ATTACHMENT: usize = 50;
+
+/// The sentence a create or an update states when the attachment would list more principals than
+/// [`MAX_PRINCIPALS_PER_ATTACHMENT`], with the limit interpolated from the constant.
+pub fn attachment_principal_quota_exceeded_message() -> String {
+    format!("an attachment may list at most {MAX_PRINCIPALS_PER_ATTACHMENT} principals")
+}
+
+/// The sentence a create or an update states when the attachment would list more resources than
+/// [`MAX_RESOURCES_PER_ATTACHMENT`], with the limit interpolated from the constant.
+pub fn attachment_resource_quota_exceeded_message() -> String {
+    format!("an attachment may list at most {MAX_RESOURCES_PER_ATTACHMENT} resources")
+}
+
 /// Mint a cross-account attachment ARN over the record's own freshly minted id (see
 /// [`super::GlobalAcceleratorState::mint_uuid`]), so it is unique and stable for the life
 /// of the record.
@@ -71,6 +94,52 @@ pub fn attachment_quota_exceeded_message() -> String {
     format!(
         "the account already holds the maximum of \
          {MAX_CROSS_ACCOUNT_ATTACHMENTS_PER_ACCOUNT} cross-account attachments"
+    )
+}
+
+/// The account an attachment created here is OWNED by: the account this emulator serves,
+/// which is the caller of every request it answers.
+fn attachment_owner_account() -> &'static str {
+    ::engine::emulator_account_id()
+}
+
+/// The FIRST principal of `principals` that belongs to the attachment owner's own account, if
+/// any.
+///
+/// A cross-account attachment is what grants OTHER accounts access to the owner's resources,
+/// so a principal from the owner's own account grants nothing and is refused. A principal is
+/// "an Amazon Web Services account number or the Amazon Resource Name (ARN) for an
+/// accelerator" (`CreateCrossAccountAttachment$Principals`), so both forms are read: the
+/// account id itself, and the account field of an ARN.
+pub fn own_account_principal(principals: &[String]) -> Option<&str> {
+    let owner = attachment_owner_account();
+    principals
+        .iter()
+        .find(|principal| {
+            principal.as_str() == owner || principal_account_field(principal) == Some(owner)
+        })
+        .map(String::as_str)
+}
+
+/// The account field of an ARN-shaped principal, or `None` for a principal that is not an ARN.
+///
+/// Read through [`::service_common::arn::parse`], the tree's one reading of an ARN's fields, so
+/// a principal that is not a well-formed ARN belongs to no account at all.
+fn principal_account_field(principal: &str) -> Option<&str> {
+    ::service_common::arn::parse(principal).map(|arn| arn.account)
+}
+
+/// The sentence a create or an update states for a principal from the attachment owner's own
+/// account.
+///
+/// Recorded wire behaviour: one fixed sentence that states the rule, then names the offending
+/// principal taken from the request as its one variable part — so a caller listing several
+/// principals learns WHICH one the refusal is about.
+pub fn own_account_principal_message(principal: &str) -> String {
+    format!(
+        "Principal list must include only principals from other accounts, not the attachment \
+         owner's account. The following principal is from the attachment owner's account: \
+         {principal}"
     )
 }
 
@@ -147,4 +216,62 @@ impl StoredAttachment {
             last_modified_time: Some(super::to_date_time(self.last_modified_time)),
         }
     }
+
+    /// Apply one update to this record: the name it states, then the principals and resources it
+    /// REMOVES, then the ones it ADDS — "add or remove principals or resources"
+    /// (`UpdateCrossAccountAttachment`).
+    ///
+    /// Removals are applied before additions, so a declaration naming one entry in both ends with
+    /// it listed. An addition already listed changes nothing (the lists are sets of grants), a
+    /// removal of something not listed removes nothing, and an update that would take either list
+    /// past its resident bound is refused with that bound's sentence, leaving the record
+    /// untouched.
+    pub fn apply_update(&mut self, update: AttachmentUpdate, now: SystemTime) -> Result<(), String> {
+        let mut principals = self.principals.clone();
+        principals.retain(|held| !update.remove_principals.contains(held));
+        for principal in update.add_principals {
+            if !principals.contains(&principal) {
+                principals.push(principal);
+            }
+        }
+        if principals.len() > MAX_PRINCIPALS_PER_ATTACHMENT {
+            return Err(attachment_principal_quota_exceeded_message());
+        }
+
+        let mut resources = self.resources.clone();
+        resources.retain(|held| !update.remove_resources.contains(held));
+        for resource in update.add_resources {
+            if !resources.contains(&resource) {
+                resources.push(resource);
+            }
+        }
+        if resources.len() > MAX_RESOURCES_PER_ATTACHMENT {
+            return Err(attachment_resource_quota_exceeded_message());
+        }
+
+        if let Some(name) = update.name {
+            self.name = name;
+        }
+        self.principals = principals;
+        self.resources = resources;
+        self.last_modified_time = now;
+        Ok(())
+    }
+}
+
+/// What one `UpdateCrossAccountAttachment` request states, as [`StoredAttachment::apply_update`]
+/// takes it: the members the caller stated, each already defaulted to the empty list where the
+/// request omitted it.
+#[derive(Debug, Default)]
+pub struct AttachmentUpdate {
+    /// `Name`, where the request renames the attachment.
+    pub name: Option<String>,
+    /// `AddPrincipals`.
+    pub add_principals: Vec<String>,
+    /// `RemovePrincipals`.
+    pub remove_principals: Vec<String>,
+    /// `AddResources`.
+    pub add_resources: Vec<StoredAttachmentResource>,
+    /// `RemoveResources`.
+    pub remove_resources: Vec<StoredAttachmentResource>,
 }

@@ -348,3 +348,133 @@ async fn a_tag_read_answers_the_resource_its_arn_names() {
         );
     }
 }
+
+/// RULE: an update applies the REMOVALS it states and then the ADDITIONS, to the stored record
+/// its ARN names — so every later read answers the lists the updates left, an entry added twice is
+/// listed once, and an entry removed that was never listed removes nothing.
+#[tokio::test]
+async fn an_update_applies_its_removals_and_additions_to_the_stored_attachment() {
+    let router = emulator();
+    let created = create_attachment(
+        &router,
+        json!({
+            "Name": "suite-updates",
+            "Principals": ["123456789012"],
+            "Resources": [{"Cidr": "169.254.59.0/24"}],
+        }),
+        "updates",
+    )
+    .await;
+    let arn = member(&created, "AttachmentArn")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+
+    // (case, the update stated, the name / principals / resources the record then holds)
+    let rows: [(&str, Value, Value, Value, Value); 6] = [
+        (
+            "a rename alone",
+            json!({ "Name": "suite-renamed" }),
+            json!("suite-renamed"),
+            json!(["123456789012"]),
+            json!([{"Cidr": "169.254.59.0/24"}]),
+        ),
+        (
+            "a principal added",
+            json!({ "AddPrincipals": ["210987654321"] }),
+            json!("suite-renamed"),
+            json!(["123456789012", "210987654321"]),
+            json!([{"Cidr": "169.254.59.0/24"}]),
+        ),
+        (
+            "a principal already listed, added again",
+            json!({ "AddPrincipals": ["210987654321"] }),
+            json!("suite-renamed"),
+            json!(["123456789012", "210987654321"]),
+            json!([{"Cidr": "169.254.59.0/24"}]),
+        ),
+        (
+            "a principal removed beside a resource added",
+            json!({
+                "RemovePrincipals": ["123456789012"],
+                "AddResources": [{"EndpointId": "i-0123456789abcdef0", "Region": "us-west-2"}],
+            }),
+            json!("suite-renamed"),
+            json!(["210987654321"]),
+            json!([
+                {"Cidr": "169.254.59.0/24"},
+                {"EndpointId": "i-0123456789abcdef0", "Region": "us-west-2"},
+            ]),
+        ),
+        (
+            "a resource removed",
+            json!({ "RemoveResources": [{"Cidr": "169.254.59.0/24"}] }),
+            json!("suite-renamed"),
+            json!(["210987654321"]),
+            json!([{"EndpointId": "i-0123456789abcdef0", "Region": "us-west-2"}]),
+        ),
+        (
+            "a removal of what the attachment never listed",
+            json!({ "RemovePrincipals": ["999999999999"] }),
+            json!("suite-renamed"),
+            json!(["210987654321"]),
+            json!([{"EndpointId": "i-0123456789abcdef0", "Region": "us-west-2"}]),
+        ),
+    ];
+
+    for (case, update, name, principals, resources) in rows {
+        let mut request = update;
+        if let Some(members) = request.as_object_mut() {
+            members.insert("AttachmentArn".to_string(), Value::String(arn.clone()));
+        }
+        let answered = ok(&router, "UpdateCrossAccountAttachment", request).await;
+        let updated = member(&answered, "CrossAccountAttachment");
+
+        // What the update answered and what the read answers are the same record.
+        let read = describe_attachment(&router, &arn).await;
+        assert_eq!(
+            updated, read,
+            "case {case:?}: expected the update's answer to be the stored record, got {updated}"
+        );
+        for (member_name, expected) in [
+            ("Name", name),
+            ("Principals", principals),
+            ("Resources", resources),
+        ] {
+            assert_eq!(
+                member(&read, member_name),
+                expected,
+                "case {case:?}: expected {member_name} {expected}, got {read}"
+            );
+        }
+    }
+
+    // ...and a principal from the attachment owner's own account is refused here too, leaving the
+    // record as the accepted updates left it.
+    let before = describe_attachment(&router, &arn).await;
+    let (status, parsed) = call(
+        &router,
+        "UpdateCrossAccountAttachment",
+        json!({ "AttachmentArn": arn.clone(), "AddPrincipals": ["000000000000"] }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&parsed).as_str()),
+        (400, "InvalidArgumentException"),
+        "case \"the owner's own account added\": expected HTTP 400 InvalidArgumentException, \
+         got {status} with {parsed}"
+    );
+    assert_eq!(
+        error_message(&parsed),
+        "Principal list must include only principals from other accounts, not the attachment \
+         owner's account. The following principal is from the attachment owner's account: \
+         000000000000",
+        "case \"the owner's own account added\": expected the refusal to name the principal, \
+         got {parsed}"
+    );
+    assert_eq!(
+        describe_attachment(&router, &arn).await,
+        before,
+        "case \"the owner's own account added\": expected the refusal to change nothing"
+    );
+}

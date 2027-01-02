@@ -325,6 +325,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // subnets", added through `AddCustomRoutingEndpoints`: this create configures
             // the destinations, not the membership.
             endpoint_ids: Vec::new(),
+            // An endpoint group create offers no `Tags` member: the set starts empty and
+            // grows through `TagResource`.
+            tags: Vec::new(),
         };
         let endpoint_group = record.to_wire();
 

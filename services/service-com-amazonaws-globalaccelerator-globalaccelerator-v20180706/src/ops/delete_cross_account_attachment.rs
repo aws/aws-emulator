@@ -2,8 +2,9 @@
 
 //! @op DeleteCrossAccountAttachment
 //! Removes ONE cross-account attachment from [`crate::state`], by the `AttachmentArn` its
-//! create minted, and releases the idempotency record that token left behind. An ARN the
-//! store does not hold is refused with the modelled `AttachmentNotFoundException`.
+//! create minted, and releases the idempotency record that token left behind. An ARN that does
+//! not validate as an attachment's is refused as a malformed argument; a valid ARN the store
+//! does not hold is refused with the modelled `AttachmentNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -170,6 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // The ARN is VALIDATED first: one that does not validate as an attachment's names no
+        // attachment this service could have minted, which is a malformed argument rather
+        // than a missing attachment.
+        if !crate::state::names_attachment(&input.attachment_arn) {
+            return Err(
+                DeleteCrossAccountAttachmentErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::invalid_attachment_arn_message(
+                            &input.attachment_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
 
         let mut store = state.lock();
         if store

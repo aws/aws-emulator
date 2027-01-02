@@ -452,18 +452,17 @@ async fn a_handler_error_and_the_scaffold_report_their_text_in_the_modelled_mess
             // Still scaffolded: the emulator saying nobody has written the operation yet,
             // which is also an error body a client reads the text of.
             "an operation nobody has written yet",
-            "UntagResource",
-            json!({ "ResourceArn": missing_accelerator, "TagKeys": ["owner"] }),
+            "ListByoipCidrs",
+            json!({}),
             501,
             "NotImplemented",
         ),
         (
+            // Still scaffolded, like the row above: a second reading of the 501 channel, over
+            // another operation nobody has written yet.
             "a second scaffolded operation, over a valid input",
-            "TagResource",
-            json!({
-                "ResourceArn": missing_accelerator,
-                "Tags": [{ "Key": "owner", "Value": "team" }],
-            }),
+            "ListCustomRoutingAccelerators",
+            json!({ "MaxResults": 10 }),
             501,
             "NotImplemented",
         ),
