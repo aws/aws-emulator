@@ -387,17 +387,24 @@ pub use historical_metrics::{
 /// own file, re-exported so a handler reaches it through `crate::state` like everything else here.
 mod metric_data_v2;
 pub use metric_data_v2::{
-    addressed_instance_refusal, filter_scope_refusal, grouping_keys_refusal, invalid_metric_name,
+    addressed_instance_refusal, end_time_not_after_start_time, filter_scope_refusal,
+    grouping_keys_refusal, invalid_metric_name,
     metric_window as metric_window_v2,
-    metrics_refusal as metrics_v2_refusal, request_digest as metric_v2_request_digest,
-    snapshot_metrics_refusal,
+    metrics_refusal as metrics_v2_refusal, no_access_to_resource,
+    request_digest as metric_v2_request_digest,
+    snapshot_metrics_refusal, time_range_exceeds_limit, time_range_not_valid,
+    time_range_too_long_for_interval,
+    AddressedResourceRefusal,
     AUTHORIZING_FILTER_KEYS, CHANNEL_KEY, DEFAULT_INTERVAL_PERIOD,
+    END_TIME_AFTER_START_TIME_MESSAGE,
     FILTER_KEYS, FILTER_VALUES_MAXIMUM, FILTER_VALUES_PARAMETER, GROUPINGS_PARAMETER,
     GROUPING_KEYS, HISTORICAL_REACH, INSTANCE_RESOURCE_TYPE, INTERVAL_PARAMETER,
     INTERVAL_RESULT_TYPE, INTERVAL_WINDOW_MAXIMUM, METRICS_PARAMETER,
-    METRIC_IDS_MAXIMUM, METRIC_NAMES, METRICS_PER_REQUEST_MAXIMUM, NOT_EXISTS_COMPARISON, QUEUE_KEY,
+    METRIC_IDS_MAXIMUM, METRIC_NAMES, METRICS_PER_REQUEST_MAXIMUM, NOT_EXISTS_COMPARISON,
+    NO_ACCESS_TO_RESOURCE_MESSAGE, QUEUE_KEY,
     SHORT_INTERVAL_WINDOW_MAXIMUM, SNAPSHOT_METRIC_NAMES, SNAPSHOT_REACH, SNAPSHOT_RESULT_TYPE,
-    SNAPSHOT_TIMES_PARAMETER, START_TIME_PARAMETER, SUBTYPE_KEY,
+    SNAPSHOT_TIMES_PARAMETER, START_TIME_PARAMETER, SUBTYPE_KEY, TIME_RANGE_EXCEEDS_LIMIT_MESSAGE,
+    TIME_RANGE_NOT_VALID_MESSAGE,
 };
 pub use metric_data_v2::{
     MetricReportPage as MetricReportV2Page, MetricReportRequest as MetricReportV2Request,

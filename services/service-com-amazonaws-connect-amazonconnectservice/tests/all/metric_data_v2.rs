@@ -11,7 +11,8 @@
 //!   crate is generated from rather than against a list a case names.
 //! * THE WINDOW. The end follows the start and is no later than the call, the range is no longer
 //!   than the interval period asked for admits, and the start reaches back no further than the
-//!   history this endpoint keeps.
+//!   history this endpoint keeps — each refused in the sentence Amazon Connect states for THAT
+//!   rule.
 //! * THE INSTANTS. A request names either that window or the instants to report the value AT —
 //!   never both, never an interval beside them, and only the metrics that support being reported
 //!   at one — and each instant it names is answered with the value at that one timestamp.
@@ -38,10 +39,12 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connect_amazonconnectservice::ops::types::SegmentAttributeValue;
 use service_com_amazonaws_connect_amazonconnectservice::state::{
     self as connect_state, ChatContactRecord, AUTHORIZING_FILTER_KEYS, CHANNEL_KEY,
-    CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE, FILTER_KEYS, GROUPING_KEYS, HISTORICAL_REACH,
+    CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE, DEFAULT_INTERVAL_PERIOD, END_TIME_AFTER_START_TIME_MESSAGE,
+    FILTER_KEYS, GROUPING_KEYS, HISTORICAL_REACH,
     INTERVAL_WINDOW_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, INVALID_NEXT_TOKEN_MESSAGE, METRIC_NAMES,
     METRICS_PER_REQUEST_MAXIMUM, NOT_EXISTS_COMPARISON, QUEUE_KEY, SHORT_INTERVAL_WINDOW_MAXIMUM,
-    SUBTYPE_KEY, TOO_MANY_GROUPINGS_V2_MESSAGE,
+    SUBTYPE_KEY, TIME_RANGE_EXCEEDS_LIMIT_MESSAGE, TIME_RANGE_NOT_VALID_MESSAGE,
+    TOO_MANY_GROUPINGS_V2_MESSAGE,
 };
 
 use super::harness::{connect_managed, Answer, Connect};
@@ -77,13 +80,14 @@ type IntervalCase = (
 );
 
 /// One row of the window table: the bounds a request asks about, the period it asks for, and the
-/// member the refusal names when the window is one this endpoint cannot report over.
+/// error shape and the sentence the refusal states when the window is one this endpoint cannot
+/// report over.
 type WindowCase = (
     &'static str,
     u64,
     u64,
     Option<&'static str>,
-    Option<&'static str>,
+    Option<(&'static str, String)>,
 );
 
 /// Whole seconds since the epoch.
@@ -700,7 +704,9 @@ async fn a_metric_is_worth_what_the_records_account_for() {
 
 /// RULE: the window's bounds are held to the rules their own members publish — the end after the
 /// start and no later than the call, the range no longer than the interval period asked for
-/// admits, and the start no earlier than the history this endpoint keeps.
+/// admits, and the start no earlier than the history this endpoint keeps — and each of the four is
+/// refused in the sentence Amazon Connect states for THAT rule, never in a sentence naming a
+/// member whose value the service could read perfectly well.
 #[tokio::test]
 async fn the_window_is_held_to_the_rules_its_own_members_publish() {
     let connect = Connect::new();
@@ -726,24 +732,51 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
         }
         request
     };
+    // The one sentence of the four that states anything the request chose: the period it selected
+    // and that period's own ceiling, in whole days. The fixed text is written once, here, and the
+    // ceiling comes off the published constant rather than off a second copy of the figure.
+    let too_long = |period: &str, maximum: Duration| {
+        (
+            INVALID_REQUEST_SHAPE,
+            format!(
+                "The time range specified is too long for the interval selected. The maximum time \
+                 range for the {period} interval is {} days.",
+                maximum.as_secs() / day
+            ),
+        )
+    };
+    let refused = |sentence: &str| Some((INVALID_PARAMETER_SHAPE, sentence.to_string()));
 
-    // (case, start, end, the period asked for, the member named when the window is refused)
+    // (case, start, end, the period asked for, the shape and sentence the refusal states)
     let rows: Vec<WindowCase> = vec![
         ("the hour before the call", anchor - 3600, anchor, None, None),
-        ("an end at the start", anchor, anchor, None, Some("StartTime")),
+        (
+            "an end at the start",
+            anchor,
+            anchor,
+            None,
+            refused(END_TIME_AFTER_START_TIME_MESSAGE),
+        ),
         (
             "an end before the start",
             anchor,
             anchor - 3600,
             None,
-            Some("StartTime"),
+            refused(END_TIME_AFTER_START_TIME_MESSAGE),
         ),
         (
             "an end an hour after the call",
             anchor - 3600,
             anchor + 3600,
             None,
-            Some("EndTime"),
+            refused(TIME_RANGE_NOT_VALID_MESSAGE),
+        ),
+        (
+            "a window wholly after the call",
+            anchor + 3600,
+            anchor + 7200,
+            None,
+            refused(TIME_RANGE_NOT_VALID_MESSAGE),
         ),
         (
             "the longest range the default period admits",
@@ -757,7 +790,23 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
             anchor - INTERVAL_WINDOW_MAXIMUM.as_secs() - day,
             anchor,
             None,
-            Some("StartTime"),
+            Some(too_long(DEFAULT_INTERVAL_PERIOD, INTERVAL_WINDOW_MAXIMUM)),
+        ),
+        (
+            // The period is named as the REQUEST selected it, so a request naming the period this
+            // endpoint applies by default is refused in the same sentence as one naming none.
+            "a day past the range the default period names explicitly",
+            anchor - INTERVAL_WINDOW_MAXIMUM.as_secs() - day,
+            anchor,
+            Some(DEFAULT_INTERVAL_PERIOD),
+            Some(too_long(DEFAULT_INTERVAL_PERIOD, INTERVAL_WINDOW_MAXIMUM)),
+        ),
+        (
+            "a day past the range a daily period admits",
+            anchor - INTERVAL_WINDOW_MAXIMUM.as_secs() - day,
+            anchor,
+            Some("DAY"),
+            Some(too_long("DAY", INTERVAL_WINDOW_MAXIMUM)),
         ),
         (
             "the longest range an hourly period admits",
@@ -771,7 +820,14 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
             anchor - SHORT_INTERVAL_WINDOW_MAXIMUM.as_secs() - day,
             anchor,
             Some("HOUR"),
-            Some("StartTime"),
+            Some(too_long("HOUR", SHORT_INTERVAL_WINDOW_MAXIMUM)),
+        ),
+        (
+            "a day past a quarter-hourly period's range",
+            anchor - SHORT_INTERVAL_WINDOW_MAXIMUM.as_secs() - day,
+            anchor,
+            Some("FIFTEEN_MIN"),
+            Some(too_long("FIFTEEN_MIN", SHORT_INTERVAL_WINDOW_MAXIMUM)),
         ),
         (
             "a start an hour inside the history kept",
@@ -785,22 +841,22 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
             anchor - HISTORICAL_REACH.as_secs() - day,
             anchor - HISTORICAL_REACH.as_secs(),
             None,
-            Some("StartTime"),
+            refused(TIME_RANGE_EXCEEDS_LIMIT_MESSAGE),
         ),
     ];
 
-    for (case, start, end, period, refused) in rows {
+    for (case, start, end, period, refusal) in rows {
         let answer = connect.metric_data_v2(request(start, end, period)).await;
-        match refused {
+        match refusal {
             None => assert_eq!(
                 answer.status, 200,
                 "case {case:?}: expected the window served, got {} {}",
                 answer.status, answer.body
             ),
-            Some(member) => {
+            Some((shape, sentence)) => {
                 assert_eq!(
                     (answer.status, answer.error_code.as_str()),
-                    (400, INVALID_PARAMETER_SHAPE),
+                    (400, shape),
                     "case {case:?}: got {} {} {}",
                     answer.status,
                     answer.error_code,
@@ -808,8 +864,8 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
                 );
                 assert_eq!(
                     message(&answer),
-                    format!("Invalid parameter: {member}"),
-                    "case {case:?}: expected the member named, got {}",
+                    sentence,
+                    "case {case:?}: expected {sentence:?}, got {}",
                     answer.body
                 );
             }
@@ -818,7 +874,11 @@ async fn the_window_is_held_to_the_rules_its_own_members_publish() {
 }
 
 /// RULE: a request outside the vocabulary or the scope this operation publishes is refused by
-/// naming what it got wrong, and an ARN this account holds no instance for is a 404.
+/// naming what it got wrong, and the resource it is ADDRESSED to decides the class of the refusal:
+/// an ARN naming an instance identifier this account does not hold is the 404 of a resource that
+/// did not resolve, while an ARN naming no instance of this service names nothing this caller
+/// could be authorized to report on and is the 400 of an invalid request that discloses nothing
+/// about it.
 #[tokio::test]
 async fn a_request_is_refused_by_naming_what_it_got_wrong() {
     let connect = Connect::new();
@@ -943,25 +1003,53 @@ async fn a_request_is_refused_by_naming_what_it_got_wrong() {
         );
     }
 
-    // The resource the report is addressed to: an instance this account never held is refused by
-    // naming the account and the identifier the ARN carried, and an ARN that names no instance at
-    // all takes this service's fixed sentence for a resource it does not hold.
+    // The resource the report is ADDRESSED to: an ARN naming an instance identifier this account
+    // does not hold is the resource that did not resolve, named by its owner, while an ARN naming
+    // no instance of this service at all names nothing this caller could be authorized to report
+    // on and is refused as the invalid request it is — in a sentence that discloses nothing about
+    // what the ARN named.
     let unowned = connect_state::instance_arn("us-west-2", "4fbc0c3a-0000-4000-8000-000000000000");
-    for (case, resource_arn, expected) in [
+    let no_access = (
+        400,
+        INVALID_REQUEST_SHAPE,
+        connect_state::NO_ACCESS_TO_RESOURCE_MESSAGE.to_string(),
+    );
+    // (case, the ARN the report is addressed to, the status, shape and sentence of the refusal)
+    let addresses: Vec<(&str, String, (u16, &str, String))> = vec![
         (
             "an instance ARN this account never held",
             unowned.clone(),
-            format!(
-                "AWS account: {} doesn't own instance 4fbc0c3a-0000-4000-8000-000000000000",
-                ::engine::emulator_account_id()
+            (
+                404,
+                NOT_FOUND_SHAPE,
+                format!(
+                    "AWS account: {} doesn't own instance 4fbc0c3a-0000-4000-8000-000000000000",
+                    ::engine::emulator_account_id()
+                ),
             ),
         ),
         (
             "an ARN that names another resource of the instance",
             queue_arn.clone(),
-            "Resource not found".to_string(),
+            no_access.clone(),
         ),
-    ] {
+        (
+            "an ARN of another vendor",
+            "arn:aws:s3:::a-bucket".to_string(),
+            no_access.clone(),
+        ),
+        (
+            "an instance ARN carrying no identifier at all",
+            connect_state::instance_arn("us-west-2", ""),
+            no_access.clone(),
+        ),
+        (
+            "a value that is no ARN at all",
+            "4fbc0c3a-0000-4000-8000-000000000000".to_string(),
+            no_access.clone(),
+        ),
+    ];
+    for (case, resource_arn, (status, shape, expected)) in addresses {
         let answer = connect
             .metric_data_v2(addressed(
                 body(
@@ -976,7 +1064,7 @@ async fn a_request_is_refused_by_naming_what_it_got_wrong() {
             .await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
-            (404, NOT_FOUND_SHAPE),
+            (status, shape),
             "case {case:?}: got {} {} {}",
             answer.status,
             answer.error_code,

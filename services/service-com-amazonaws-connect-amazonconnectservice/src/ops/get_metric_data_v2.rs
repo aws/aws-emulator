@@ -21,7 +21,15 @@
 //!   start and no later than the call, the range no longer than the interval period asked for
 //!   admits, and the start no earlier than the history this endpoint keeps
 //!   (`crate::state::metric_window_v2`), and they are required of every request that names no
-//!   instants to report at instead (`crate::state::ReportTimes`);
+//!   instants to report at instead (`crate::state::ReportTimes`). The three rules that say the
+//!   window's bounds do not lie within the time this endpoint reports at the moment of the call
+//!   are refused in the one sentence Connect states for that, while the window's LENGTH against
+//!   the period selected states that period and its ceiling;
+//! * the resource it is ADDRESSED to is an instance of this account: an ARN naming an instance
+//!   identifier this account does not hold is the resource that did not resolve, while an ARN
+//!   naming no instance of this service names nothing this caller could be authorized to report
+//!   on and is refused as an invalid request that discloses nothing about it
+//!   (`crate::state::addressed_instance_refusal`);
 //! * a request that names instants names no window, no interval and only the metrics that support
 //!   being reported at one, and each of its instants is held to the rules that member publishes —
 //!   none ahead of the call, none further back than the reach it keeps, and each counted once
@@ -338,13 +346,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         // The metrics belong to an instance, so there is nothing to report until this account
-        // holds the instance the request addressed by ARN.
+        // holds the instance the request addressed by ARN. Which refusal an ARN this report
+        // cannot be addressed to earns follows what it names: an ARN naming an instance
+        // identifier this account does not hold names a resource that did not resolve, while an
+        // ARN naming no instance of this service at all names nothing this caller could be
+        // authorized to report on, which is the invalid request it is answered as — without
+        // disclosing whether anything exists under it
+        // (`crate::state::addressed_instance_refusal`).
         let instance = store
             .metric_instance_of(&input.resource_arn)
             .ok_or_else(|| {
-                GetMetricDataV2ErrorModeled::ResourceNotFoundException(
-                    crate::state::addressed_instance_refusal(&input.resource_arn),
-                )
+                match crate::state::addressed_instance_refusal(&input.resource_arn) {
+                    crate::state::AddressedResourceRefusal::Unresolved(refusal) => {
+                        GetMetricDataV2ErrorModeled::ResourceNotFoundException(refusal)
+                    }
+                    crate::state::AddressedResourceRefusal::NotAuthorized(refusal) => {
+                        GetMetricDataV2ErrorModeled::InvalidRequestException(refusal)
+                    }
+                }
             })?;
 
         // Reporting only: every result and every value is derived from what is already stored and

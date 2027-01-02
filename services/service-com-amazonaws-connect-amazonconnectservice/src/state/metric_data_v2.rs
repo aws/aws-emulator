@@ -500,21 +500,63 @@ pub const SNAPSHOT_REACH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// Connect Customer instance." (`GetMetricDataV2Request$ResourceArn`).
 pub const INSTANCE_RESOURCE_TYPE: &str = "instance";
 
-/// Connect's refusal for a `ResourceArn` this account holds no instance for.
+/// The sentence Amazon Connect states for a request addressed to a resource the caller may not
+/// report on: it says that the REQUEST is invalid and that the caller has no access, and says
+/// nothing at all about whether the resource exists.
 ///
-/// The metric report endpoints address an instance and report OWNERSHIP of the identifier they
-/// were given (`super::instance_not_owned`), so an ARN that names one instance identifier is
-/// refused in that sentence, with the identifier read off the ARN the request carried. An ARN that
-/// names no instance identifier — one of another vendor or resource, and one that reaches PAST the
-/// instance to a resource inside it — names no identifier to report, so it takes this service's
-/// fixed sentence for a resource it does not hold (`super::resource_not_found`).
+/// Entirely fixed text, with no variable part: neither the ARN the request carried nor the kind of
+/// resource it named appears in it, which is the point of the sentence — the refusal discloses
+/// nothing about the resource it was addressed to.
+pub const NO_ACCESS_TO_RESOURCE_MESSAGE: &str =
+    "Invalid request. You do not have access to this resource.";
+
+/// Connect's refusal for a report addressed to a resource this caller may not report on: the
+/// modelled `InvalidRequestException` (HTTP 400) carrying [`NO_ACCESS_TO_RESOURCE_MESSAGE`].
 #[must_use]
-pub fn addressed_instance_refusal(resource_arn: &str) -> ResourceNotFoundException {
+pub fn no_access_to_resource() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(NO_ACCESS_TO_RESOURCE_MESSAGE.to_string()),
+        reason: None,
+    }
+}
+
+/// Which refusal a `ResourceArn` this report cannot be served for earns, since the two are
+/// different conditions under different modelled errors ([`addressed_instance_refusal`]).
+#[derive(Debug)]
+pub enum AddressedResourceRefusal {
+    /// The ARN names an instance IDENTIFIER of this service and this account holds no instance
+    /// under it: the resource the report was addressed to does not resolve, reported as the
+    /// modelled `ResourceNotFoundException` (HTTP 404) naming the identifier's owner.
+    Unresolved(ResourceNotFoundException),
+    /// The ARN names no instance of this service to report on at all, so there is no resource
+    /// this caller is authorized on: the modelled `InvalidRequestException` (HTTP 400), which
+    /// discloses nothing about what the ARN named.
+    NotAuthorized(InvalidRequestException),
+}
+
+/// Connect's refusal for a `ResourceArn` this report cannot be addressed to.
+///
+/// The report is addressed to an INSTANCE, so which refusal a request earns follows what its ARN
+/// names:
+///
+/// * an ARN naming one instance identifier of this service names a resource that can be resolved,
+///   and this account holding no instance under it is reported by naming its owner
+///   (`super::instance_not_owned`), with the identifier read off the ARN the request carried;
+/// * an ARN naming no instance of this service — one of another vendor or resource, one that
+///   reaches PAST the instance to a resource inside it, and a value that is no ARN at all — names
+///   no instance this caller could be authorized to report on, so it is refused as the invalid
+///   REQUEST it is ([`no_access_to_resource`]) rather than by confirming whether anything exists
+///   under it.
+#[must_use]
+pub fn addressed_instance_refusal(resource_arn: &str) -> AddressedResourceRefusal {
     match ::service_common::arn::resource_id_of_type(resource_arn, INSTANCE_RESOURCE_TYPE) {
         Some(instance_id) if !instance_id.is_empty() && !instance_id.contains('/') => {
-            super::instance_not_owned(::engine::emulator_account_id(), instance_id)
+            AddressedResourceRefusal::Unresolved(super::instance_not_owned(
+                ::engine::emulator_account_id(),
+                instance_id,
+            ))
         }
-        _ => super::resource_not_found(),
+        _ => AddressedResourceRefusal::NotAuthorized(no_access_to_resource()),
     }
 }
 
@@ -724,6 +766,102 @@ pub const INTERVAL_WINDOW_MAXIMUM: Duration = Duration::from_secs(35 * 24 * 60 *
 /// real service reports over is refused here for its reach.
 pub const HISTORICAL_REACH: Duration = Duration::from_secs(92 * 24 * 60 * 60);
 
+/// A day, in seconds: the unit the sentence below states an interval's longest window in.
+const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+
+/// The sentence Amazon Connect states for a reporting window whose end does not follow its start
+/// ("The time must be before the end time timestamp", `GetMetricDataV2Request$StartTime`).
+///
+/// Entirely fixed text: it states the rule the two bounds broke TOGETHER, naming them in the order
+/// the rule holds them, and quotes neither instant the request sent. It is the v2 endpoint's own
+/// spelling of the sentence the historical report states for the same rule
+/// (`super::METRIC_TIME_RANGE_MESSAGE`), which carries that report's five-minute clause beside it
+/// — a rule this endpoint's own members state nothing of, so its sentence stops at the order of
+/// the bounds.
+pub const END_TIME_AFTER_START_TIME_MESSAGE: &str =
+    "Time range not valid. The EndTime must be after the StartTime.";
+
+/// Connect's refusal for a window whose end does not follow its start: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`END_TIME_AFTER_START_TIME_MESSAGE`].
+#[must_use]
+pub fn end_time_not_after_start_time() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(END_TIME_AFTER_START_TIME_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence Amazon Connect states for a reporting window whose bounds do not lie within the
+/// time this endpoint reports at the moment of the call — a bound later than the call itself ("It
+/// cannot be later than the current timestamp", `GetMetricDataV2Request$EndTime`).
+///
+/// Entirely fixed text, with no variable part: it names neither bound's member, quotes neither
+/// instant the request sent and states neither the instant the call was made at nor the span the
+/// history reaches — the window as a WHOLE is what it refuses. Each of the window's other three
+/// rules states its own sentence: the order of its bounds ([`END_TIME_AFTER_START_TIME_MESSAGE`]),
+/// its LENGTH against the interval period selected ([`time_range_too_long_for_interval`], the one
+/// sentence of the four that states anything the request chose) and its REACH back
+/// ([`TIME_RANGE_EXCEEDS_LIMIT_MESSAGE`]).
+pub const TIME_RANGE_NOT_VALID_MESSAGE: &str =
+    "Time range not valid. Start and End Time must be within the current time";
+
+/// Connect's refusal for a window whose bounds do not lie within the time this endpoint reports
+/// at the moment of the call: the modelled `InvalidParameterException` (HTTP 400) carrying
+/// [`TIME_RANGE_NOT_VALID_MESSAGE`].
+#[must_use]
+pub fn time_range_not_valid() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(TIME_RANGE_NOT_VALID_MESSAGE.to_string()),
+    }
+}
+
+/// The sentence Amazon Connect states for a window reaching further back than the history this
+/// endpoint keeps ("Historical metrics are available for 3 months",
+/// `GetMetricDataV2Request$StartTime`, [`HISTORICAL_REACH`]).
+///
+/// Entirely fixed text: it states that a limit was exceeded without naming that limit's span, the
+/// member whose rule it is, or the instant the request sent — which is what tells it from the
+/// sentence this endpoint states for a window too long for the period selected, where the limit
+/// DOES vary with the request and is stated ([`time_range_too_long_for_interval`]).
+pub const TIME_RANGE_EXCEEDS_LIMIT_MESSAGE: &str =
+    "The time range specified exceeds the specified limit.";
+
+/// Connect's refusal for a window reaching further back than this endpoint's history: the modelled
+/// `InvalidParameterException` (HTTP 400) carrying [`TIME_RANGE_EXCEEDS_LIMIT_MESSAGE`].
+#[must_use]
+pub fn time_range_exceeds_limit() -> InvalidParameterException {
+    InvalidParameterException {
+        message: Some(TIME_RANGE_EXCEEDS_LIMIT_MESSAGE.to_string()),
+    }
+}
+
+/// Connect's refusal for a window LONGER than the interval period the request selected admits:
+/// the modelled `InvalidRequestException` (HTTP 400) carrying `The time range specified is too
+/// long for the interval selected. The maximum time range for the <period> interval is <days>
+/// days.`
+///
+/// Fixed text with two variable parts, both of them about the INTERVAL rather than about the
+/// window the request asked for: the period it selected, as that member spells it
+/// ([`ReportInterval::period`], which is [`DEFAULT_INTERVAL_PERIOD`] for a request selecting
+/// none), and the longest window that period admits ([`ReportInterval::window_maximum`]), in whole
+/// days — the two facts a caller needs to cut its query into windows this endpoint reports over.
+/// Neither bound the request sent, nor the length it asked for, is quoted back.
+///
+/// Both timestamps of such a window are well formed and lie within the time this endpoint reports
+/// ([`TIME_RANGE_NOT_VALID_MESSAGE`]); it is their SPAN that no single report of that period
+/// covers, so this is the invalid REQUEST its two members make together rather than a parameter
+/// either of them got wrong.
+#[must_use]
+pub fn time_range_too_long_for_interval(period: &str, maximum: Duration) -> InvalidRequestException {
+    let days = maximum.as_secs() / SECONDS_PER_DAY;
+    InvalidRequestException {
+        message: Some(format!(
+            "The time range specified is too long for the interval selected. The maximum time \
+             range for the {period} interval is {days} days."
+        )),
+        reason: None,
+    }
+}
+
 /// The interval period one report is cut into: the period as the request named it, and the step
 /// between two of its intervals, which the period that aggregates the whole window has none of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -825,42 +963,51 @@ impl ReportInterval {
 /// report over.
 ///
 /// The rules are the ones the request's own members publish, applied in the order they state them,
-/// and each refused by naming the member whose rule the request broke
-/// (`super::invalid_parameter`, this service's sentence for a parameter whose value it cannot act
-/// on):
+/// each under the modelled 400 its own class is ([`MetricRequestRefusal`]) and each in the
+/// sentence Connect states for THAT rule:
 ///
-/// * the end follows the start ("The time must be before the end time timestamp");
-/// * the end is no later than the call ("It cannot be later than the current timestamp");
+/// * the end follows the start ("The time must be before the end time timestamp",
+///   [`end_time_not_after_start_time`]);
+/// * the end is no later than the call ("It cannot be later than the current timestamp",
+///   [`time_range_not_valid`]);
 /// * the range is no longer than the interval period asked for admits
-///   ([`ReportInterval::window_maximum`]); and
-/// * the start reaches back no further than the history this endpoint keeps
-///   ([`HISTORICAL_REACH`]).
+///   ([`time_range_too_long_for_interval`], the one sentence of the four that states anything the
+///   request chose); and
+/// * the start reaches back no further than the history this endpoint keeps ([`HISTORICAL_REACH`],
+///   [`time_range_exceeds_limit`]).
 ///
 /// Both bounds come off the request, so every arithmetic here is checked: an instant the clock
-/// cannot represent is refused by the member's own rule rather than reasoned about.
+/// cannot represent is one no window of this endpoint covers, and is refused by the rule it cannot
+/// satisfy — the reach for a start, the call's own instant for an end — rather than reasoned
+/// about.
 pub fn metric_window(
     start: &::aws_smithy_types::DateTime,
     end: &::aws_smithy_types::DateTime,
     interval: ReportInterval,
     now: SystemTime,
-) -> Result<MetricWindow, InvalidParameterException> {
-    let start_at =
-        instant_of(start).ok_or_else(|| super::invalid_parameter(START_TIME_PARAMETER))?;
-    let end_at = instant_of(end).ok_or_else(|| super::invalid_parameter(END_TIME_PARAMETER))?;
+) -> Result<MetricWindow, MetricRequestRefusal> {
+    let not_valid = || MetricRequestRefusal::Parameter(time_range_not_valid());
+    let out_of_reach = || MetricRequestRefusal::Parameter(time_range_exceeds_limit());
+    let start_at = instant_of(start).ok_or_else(out_of_reach)?;
+    let end_at = instant_of(end).ok_or_else(not_valid)?;
     if end_at <= start_at {
-        return Err(super::invalid_parameter(START_TIME_PARAMETER));
+        return Err(MetricRequestRefusal::Parameter(
+            end_time_not_after_start_time(),
+        ));
     }
     if end_at > now {
-        return Err(super::invalid_parameter(END_TIME_PARAMETER));
+        return Err(not_valid());
     }
     if end_at.duration_since(start_at).unwrap_or_default() > interval.window_maximum() {
-        return Err(super::invalid_parameter(START_TIME_PARAMETER));
+        return Err(MetricRequestRefusal::Request(
+            time_range_too_long_for_interval(interval.period(), interval.window_maximum()),
+        ));
     }
     if start_at
         .checked_add(HISTORICAL_REACH)
         .is_none_or(|horizon| horizon < now)
     {
-        return Err(super::invalid_parameter(START_TIME_PARAMETER));
+        return Err(out_of_reach());
     }
     Ok(MetricWindow {
         start: start_at,
@@ -954,7 +1101,6 @@ impl ReportTimes {
         };
         metric_window(start, end, interval, now)
             .map(|window| Self::Intervals { window, interval })
-            .map_err(MetricRequestRefusal::Parameter)
     }
 
     /// The result type every result of this report carries
