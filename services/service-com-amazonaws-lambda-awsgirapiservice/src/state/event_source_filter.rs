@@ -7,10 +7,11 @@
 //! carrying a `Filter$Pattern`, "a filter pattern" — so the criteria are a decision taken
 //! about ONE record at a time, and a record matching ANY of the patterns is one the function
 //! is invoked with. A mapping that carries criteria is therefore one whose records that
-//! decision is taken about, a list holding no filter included: nothing matches no pattern. A
-//! mapping carrying no criteria at all takes no decision and is invoked with every record,
-//! which is what "To delete the filter criteria, specify an empty FilterCriteria object"
-//! leaves behind. This module is that decision, held in one place because BOTH pollers take
+//! decision is taken about, a list of filters that state no pattern included: nothing matches
+//! no pattern. A mapping carrying no criteria at all takes no decision and is invoked with
+//! every record, which is what "To delete the filter criteria, specify an empty FilterCriteria
+//! object" leaves behind — criteria carrying no filter being criteria the mapping does not
+//! carry ([`criteria_state_no_filters`]). This module is that decision, held in one place because BOTH pollers take
 //! it: [`super::sqs_poller`] for a mapping on a queue and [`super::event_source_poller`] for
 //! one on a shard source, which would otherwise read the same member two ways.
 //!
@@ -122,11 +123,10 @@ pub fn patterns_of(criteria: Option<&crate::ops::types::FilterCriteria>) -> Vec<
 ///
 /// The two readings a pass has to tell apart. `FilterCriteria$Filters` is "a list of filters",
 /// and a record is processed when it matches one of them, so criteria that state that list
-/// DECIDE every record by it — a list holding no filter admits none, since a decision over no
-/// pattern at all is never satisfied. Criteria that state no list are the value that DELETES a
-/// mapping's criteria instead ("To delete the filter criteria, specify an empty FilterCriteria
-/// object", `UpdateEventSourceMapping$FilterCriteria`), which leaves the mapping deciding
-/// nothing and handing every record over.
+/// DECIDE every record by it — filters that carry no pattern admit none, since a decision over
+/// no pattern at all is never satisfied. Criteria carrying no filter are no criteria at all
+/// ([`criteria_state_no_filters`]), so a mapping never holds them, and one holding none decides
+/// nothing and hands every record over.
 #[must_use]
 pub fn stated_filters(criteria: Option<&crate::ops::types::FilterCriteria>) -> Option<Vec<String>> {
     let filters = criteria?.filters.as_ref()?;
@@ -138,17 +138,22 @@ pub fn stated_filters(criteria: Option<&crate::ops::types::FilterCriteria>) -> O
     )
 }
 
-/// Whether `criteria` state no list of filters at all — the value that DELETES a mapping's
+/// Whether `criteria` carry no filter at all — the value that leaves a mapping with NO filter
 /// criteria: "To delete the filter criteria, specify an empty FilterCriteria object"
 /// (`UpdateEventSourceMapping$FilterCriteria`).
 ///
-/// That is the EMPTY criteria object, the one carrying no `Filters` member: criteria stating a
-/// list, however many filters it holds, are criteria the mapping then decides its records with
-/// ([`stated_filters`]), so the two calls that state criteria store them as stated and every
-/// reader of the mapping reports them back.
+/// What `FilterCriteria` reports is the filters it carries — `FilterCriteria$Filters` is "a
+/// list of filters" and the object has no other member — so criteria carrying none of them
+/// carry nothing to decide a record with, whether the `Filters` member is absent or holds an
+/// empty list. The calls that STATE such criteria leave the mapping with no criteria rather
+/// than with a structure holding no filter, and every reader of it reports the member not at
+/// all; criteria carrying a filter are stored as stated and reported back ([`stated_filters`]).
 #[must_use]
 pub fn criteria_state_no_filters(criteria: &crate::ops::types::FilterCriteria) -> bool {
-    criteria.filters.is_none()
+    criteria
+        .filters
+        .as_ref()
+        .is_none_or(|filters| filters.is_empty())
 }
 
 /// All of `filters` parsed, or `None` when any of them is not a pattern this emulator can
@@ -171,8 +176,8 @@ mod tests {
 
     /// RULE: a record ONE of the mapping's patterns matches is admitted, and one none of them
     /// matches is not; a mapping carrying NO criteria, and one whose patterns this emulator
-    /// cannot read, admit every record, while criteria stating a list of filters that holds
-    /// none admit no record at all.
+    /// cannot read, admit every record, while criteria whose filters state no pattern at all
+    /// admit no record.
     ///
     /// The rows differ along what the rule generalises over: how many patterns the criteria
     /// carry, whether the one that matches is the first or a later one, whether the clause
@@ -188,7 +193,7 @@ mod tests {
         // the record above is admitted)
         let rows: Vec<(&str, Option<Vec<&str>>, bool)> = vec![
             ("no-criteria-at-all", None, true),
-            ("criteria-stating-no-filter", Some(Vec::new()), false),
+            ("criteria-whose-filters-state-no-pattern", Some(Vec::new()), false),
             (
                 "one-pattern-that-matches",
                 Some(vec![r#"{"eventName": ["INSERT"]}"#]),
@@ -246,11 +251,11 @@ mod tests {
 
     /// RULE: criteria that decide nothing admit every record without being matched against
     /// one — a mapping carrying no criteria at all, and one whose patterns cannot be read —
-    /// while criteria stating a list of filters DECIDE every record by it, an empty list
+    /// while criteria carrying filters DECIDE every record by them, filters stating no pattern
     /// included.
     ///
-    /// The rows differ along what the rule generalises over: no criteria, a stated list
-    /// holding no filter, an unreadable pattern, an unreadable one beside a readable one, and
+    /// The rows differ along what the rule generalises over: no criteria, filters stating no
+    /// pattern, an unreadable pattern, an unreadable one beside a readable one, and
     /// patterns that are all readable.
     #[test]
     fn criteria_that_decide_nothing_admit_every_record() {
@@ -258,7 +263,7 @@ mod tests {
         // every record is admitted without being matched)
         let rows: Vec<(&str, Option<Vec<&str>>, bool)> = vec![
             ("no-criteria-at-all", None, true),
-            ("criteria-stating-no-filter", Some(Vec::new()), false),
+            ("criteria-whose-filters-state-no-pattern", Some(Vec::new()), false),
             (
                 "a-pattern-that-is-not-a-pattern",
                 Some(vec!["not an event pattern at all"]),
@@ -346,7 +351,7 @@ mod tests {
         }
     }
 
-    /// One row of [`only_criteria_stating_no_filter_list_delete_the_criteria`]: the criteria a
+    /// One row of [`criteria_carrying_no_filter_delete_the_criteria`]: the criteria a
     /// request states, whether they DELETE the mapping's criteria, and the patterns a pass then
     /// decides its records with.
     struct StatedRow {
@@ -356,15 +361,16 @@ mod tests {
         decides_with: Option<Vec<&'static str>>,
     }
 
-    /// RULE: criteria STATING a list of filters are criteria a pass decides its records by,
-    /// however many filters that list holds; only criteria stating no list at all — the EMPTY
-    /// criteria object — are the value that deletes a mapping's criteria.
+    /// RULE: criteria carrying at least one FILTER are criteria a pass decides its records by,
+    /// whether or not those filters state a pattern; criteria carrying no filter at all — the
+    /// object stating no `Filters` and the one stating an empty list alike — are the value that
+    /// leaves a mapping with no criteria.
     ///
     /// The rows differ along what the rule generalises over: no criteria at all, criteria
     /// stating no list, a list holding no filter, a list holding one filter that carries no
     /// pattern, and lists of one and of two patterns.
     #[test]
-    fn only_criteria_stating_no_filter_list_delete_the_criteria() {
+    fn criteria_carrying_no_filter_delete_the_criteria() {
         let pattern = |text: &str| Filter {
             pattern: Some(text.to_string()),
         };
@@ -388,7 +394,7 @@ mod tests {
                 stated: Some(FilterCriteria {
                     filters: Some(Vec::new()),
                 }),
-                deletes: false,
+                deletes: true,
                 decides_with: Some(Vec::new()),
             },
             StatedRow {

@@ -11,9 +11,9 @@
 //! a record no pattern matches reaches no invocation, and the position the mapping commits into
 //! its consumer group moves PAST it exactly as it moves past a record an invocation processed, so
 //! the records behind a rejected one are delivered. Criteria the mapping CARRIES decide its
-//! records whatever their list of filters holds — a list holding none admits no record, since
-//! nothing matches no pattern — while "to delete the filter criteria, specify an empty
-//! FilterCriteria object" (`UpdateEventSourceMapping$FilterCriteria`) leaves the mapping with no
+//! records, so criteria carrying a pattern nothing matches admit no record — while "to delete the
+//! filter criteria, specify an empty FilterCriteria object"
+//! (`UpdateEventSourceMapping$FilterCriteria`) leaves the mapping with no
 //! criteria at all, after which every record produced is handed over whatever it carries.
 //!
 //! Every verdict is computed from what the HANDLER was handed — it forwards each record's own
@@ -27,7 +27,8 @@
 //! the pattern matches, one spelling a document it does not, one whose matching member sits
 //! nested under another, one that is plain text and no document at all, and a record carrying a
 //! key beside one that carries none — and, beside the table, the three criteria the mapping is
-//! held to in turn: a list holding one pattern, a list holding none, and no criteria at all.
+//! held to in turn: a pattern the records match, a pattern nothing matches, and no criteria at
+//! all.
 //!
 //! Every row is produced to EVERY PARTITION of the topic, which is the other thing the rule
 //! generalises over: "Topics is the name of the Kafka topic" and a topic's records are divided
@@ -69,6 +70,10 @@ const PARTITIONS: i32 = 3;
 /// The pattern the mapping's one filter carries: a clause on the member a Kafka record's own
 /// `value` spells, which is the document Lambda's filtering reads that record by.
 const PATTERN: &str = r#"{"value": {"department": ["finance"]}}"#;
+
+/// A pattern no record this suite produces satisfies, so criteria carrying it are criteria the
+/// mapping carries and nothing matches.
+const MATCHES_NOTHING: &str = r#"{"value": {"department": ["no-such-department"]}}"#;
 
 /// One record of the table: what the producer writes, and whether [`PATTERN`] admits it.
 struct Row {
@@ -262,20 +267,20 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
         await_committed_offset(&mut client, case, &topic, partition, past_them).await;
     }
 
-    // The criteria are replaced by a list holding NO filter, which is criteria the mapping
-    // carries and no record satisfies: what is produced under them reaches no invocation, and
-    // the position still moves past it.
+    // The criteria are replaced by a filter NO record satisfies, which is criteria the mapping
+    // carries and nothing matches: what is produced under them reaches no invocation, and the
+    // position still moves past it.
     let emptied = call(
         &router,
         "PUT",
         &format!("{MAPPINGS_URI}/{uuid}"),
-        &json!({ "FilterCriteria": { "Filters": [] } }),
+        &json!({ "FilterCriteria": { "Filters": [{ "Pattern": MATCHES_NOTHING }] } }),
     )
     .await;
     assert_eq!(
         emptied.status,
         202,
-        "case {case:?}: UpdateEventSourceMapping stating no filter answered {} {}",
+        "case {case:?}: UpdateEventSourceMapping stating a filter nothing matches answered {} {}",
         emptied.status,
         emptied.text()
     );
@@ -345,7 +350,7 @@ async fn the_criteria_decide_each_record_and_deleting_them_releases_the_rest() {
             .filter(|row| !row.admitted)
             .map(move |row| (row.case, on_partition(row.value, partition)))
             .chain(std::iter::once((
-                "a record produced while the criteria held no filter",
+                "a record produced while the criteria matched nothing",
                 on_partition(DISCARDED, partition),
             )))
     });

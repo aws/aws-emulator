@@ -20,11 +20,12 @@
 //! 2. **a filter pattern has to be one** — `Filter$Pattern` is "a filter pattern", so text
 //!    that is not one is refused by both calls that state `FilterCriteria`, and a mapping
 //!    whose criteria were refused is left exactly as it was: the next, valid update of the
-//!    same mapping is accepted. The EMPTY criteria object — the one stating no `Filters` at
-//!    all — is what DELETES a mapping's criteria ("to delete the filter criteria, specify an
-//!    empty FilterCriteria object"), so a mapping stated with it, or updated to it, carries
-//!    none and reports the member not at all; criteria stating a list of filters are stored
-//!    and reported as stated, whatever that list holds.
+//!    same mapping is accepted. Criteria carrying NO filter — the object stating no `Filters`
+//!    at all and the one stating an empty list alike — leave a mapping with no criteria ("to
+//!    delete the filter criteria, specify an empty FilterCriteria object"), so a mapping stated
+//!    with them, or updated to them, carries none and reports the member not at all; criteria
+//!    carrying a filter are stored and reported as stated, whether or not that filter states a
+//!    pattern.
 //! 3. **a listing's filters are filters** — `ListEventSourceMappings` output
 //!    `EventSourceMappings` is "a list of event source mappings", and a `FunctionName` or
 //!    `EventSourceArn` that matches none of the stored mappings selects none of them: the
@@ -619,25 +620,22 @@ async fn a_refused_filter_update_leaves_the_mapping_open_to_a_valid_one() {
     );
 }
 
-/// RULE: the EMPTY `FilterCriteria` object — the one stating no `Filters` at all — is what
-/// DELETES a mapping's criteria: "to delete the filter criteria, specify an empty
-/// FilterCriteria object", so a create stating it stores none and an update stating it deletes
-/// the criteria the mapping carried, and every reader then reports the member not at all.
-/// Criteria stating a LIST of filters are criteria the mapping carries, whatever that list
-/// holds, so they are stored and reported as stated.
+/// RULE: `FilterCriteria` carrying NO filter — the object stating no `Filters` at all and the
+/// one stating an empty list alike — leave a mapping with no filter criteria: "to delete the
+/// filter criteria, specify an empty FilterCriteria object", and what the member reports is the
+/// filters it carries, so a create stating such criteria stores none, an update stating them
+/// deletes the criteria the mapping carried, and every reader then reports the member not at
+/// all. Criteria carrying a filter are criteria the mapping carries, whether or not that filter
+/// states a pattern, so they are stored and reported as stated.
 #[tokio::test]
-async fn only_the_empty_criteria_object_deletes_the_criteria() {
+async fn criteria_carrying_no_filter_delete_the_criteria() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
     // (case, the criteria stated, what the mapping then reports for the member)
     let rows: Vec<(&str, Value, Option<Value>)> = vec![
         ("an empty criteria object", json!({}), None),
-        (
-            "an empty list of filters",
-            json!({ "Filters": [] }),
-            Some(json!({ "Filters": [] })),
-        ),
+        ("an empty list of filters", json!({ "Filters": [] }), None),
         (
             "one filter carrying no pattern",
             json!({ "Filters": [{}] }),

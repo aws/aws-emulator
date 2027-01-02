@@ -1238,12 +1238,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .or_else(|| shard_source.then_some(crate::state::DEFAULT_PARALLELIZATION_FACTOR)),
             starting_position: input.starting_position.clone(),
             starting_position_timestamp: input.starting_position_timestamp,
-            // `FilterCriteria` stating no `Filters` at all are no criteria: they are the
-            // EMPTY criteria object a later update DELETES a mapping's criteria with (see
+            // `FilterCriteria` carrying no filter are no criteria at all: they carry nothing
+            // to decide a record with, which is the EMPTY criteria object a later update
+            // DELETES a mapping's criteria with (see
             // [`crate::state::criteria_state_no_filters`]), so a mapping asked for with them
-            // is stored with none and reports the member not at all. Criteria that STATE a
-            // list are stored as stated, however many filters it holds: a record is admitted
-            // by matching one of them, so a list holding none admits no record.
+            // is stored with none and reports the member not at all. Criteria carrying a
+            // filter are stored as stated: a record is admitted by matching one of them, so
+            // filters that carry no pattern admit no record.
             filter_criteria: input
                 .filter_criteria
                 .clone()

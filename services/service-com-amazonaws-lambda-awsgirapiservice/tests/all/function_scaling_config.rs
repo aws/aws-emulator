@@ -10,9 +10,9 @@
 //! effect from the moment the function exists, until a `PutFunctionScalingConfig` call sets
 //! one on THAT qualifier, from then on exactly the bounds of the most recent such call on
 //! it (replacing rather than merging), reported as the REQUESTED configuration from the
-//! moment that call lands and as the APPLIED one ("the actual scaling settings in
-//! effect") — as both at once — once the clock
-//! has made the request due. A qualifier that names no
+//! moment that call lands until the clock has made the request due, and as the APPLIED one
+//! ("the actual scaling settings in effect") from then on — a request that is in force is no
+//! longer outstanding, so only the applied member reports it. A qualifier that names no
 //! published version, and a name that names no function, are refused
 //! `ResourceNotFoundException` (HTTP 404); a configuration whose minimum exceeds its
 //! maximum is refused `InvalidParameterValueException` (HTTP 400); a bound outside the
@@ -478,7 +478,7 @@ fn cases() -> Vec<Case> {
 
 /// Every row: the bounds the last call stated are what the qualifier reports back, as the
 /// requested configuration while the clock has not applied them yet and as the applied one
-/// afterwards.
+/// afterwards, with nothing outstanding left to report.
 #[tokio::test]
 async fn stored_bounds_round_trip_through_get() {
     for case in cases() {
@@ -512,9 +512,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             before.at("/RequestedFunctionScalingConfig"),
-            json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }),
-            "case {:?}: an unconfigured qualifier reports the service-managed configuration as \
-             the requested one too, got {}",
+            Value::Null,
+            "case {:?}: an unconfigured qualifier has nothing outstanding, so it reports no \
+             requested configuration, got {}",
             case.name,
             before.text()
         );
@@ -586,9 +586,9 @@ async fn stored_bounds_round_trip_through_get() {
         );
         assert_eq!(
             applied.at("/RequestedFunctionScalingConfig"),
-            reported(last),
-            "case {:?}: bounds the clock has applied were still asked for, so they stay the \
-             reported requested configuration, got {}",
+            Value::Null,
+            "case {:?}: bounds the clock has applied are no longer outstanding, so no requested \
+             configuration is reported, got {}",
             case.name,
             applied.text()
         );

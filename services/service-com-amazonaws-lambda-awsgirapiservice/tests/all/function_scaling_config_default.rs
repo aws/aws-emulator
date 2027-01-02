@@ -7,9 +7,10 @@
 //! from the moment the function exists, so every qualifier of a function whose
 //! configuration names a capacity provider reports a scaling configuration straight away —
 //! the service-managed floor of execution environments, with no maximum, because nothing
-//! caps the function until a caller asks for a cap — and reports it as BOTH the
-//! configuration IN EFFECT and the one REQUESTED, because that is the configuration
-//! standing for the qualifier until a call replaces it. A `PutFunctionScalingConfig` call
+//! caps the function until a caller asks for a cap — as the configuration IN EFFECT, and
+//! reports NO requested configuration, because "the scaling configuration that was requested
+//! for the function" reports a change that is outstanding and a qualifier nobody has
+//! configured has none. A `PutFunctionScalingConfig` call
 //! on a qualifier REPLACES what the service manages for that qualifier alone, and reading
 //! changes nothing a later caller sees. (A function that runs on no capacity provider is
 //! outside the surface these operations serve at all; its refusal is covered by
@@ -382,7 +383,7 @@ fn expected_default() -> Value {
 }
 
 /// Every row: a qualifier nobody has configured reports what the service scales it by as
-/// the configuration in effect and as the configuration requested, and reading it twice
+/// the configuration in effect and reports no requested configuration, and reading it twice
 /// answers the same thing.
 #[tokio::test]
 async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
@@ -416,11 +417,10 @@ async fn unconfigured_qualifier_reports_the_service_managed_configuration() {
         );
         assert_eq!(
             answer.at("/RequestedFunctionScalingConfig"),
-            expected_default(),
-            "case {:?}: expected the service-managed configuration {} reported as the requested \
-             one before any call asks for another, got {}",
+            Value::Null,
+            "case {:?}: a qualifier nobody has configured has nothing outstanding, so no \
+             requested configuration may be reported, got {}",
             case.name,
-            expected_default(),
             answer.text()
         );
         assert_eq!(

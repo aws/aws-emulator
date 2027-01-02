@@ -27,7 +27,9 @@
 //! Applying the bounds is not instant: the model distinguishes the configuration that was
 //! requested from the one "currently applied", so this call stores what it asked for as
 //! the requested configuration and the move to applied is owed by the clock (see
-//! [`crate::state::FUNCTION_SCALING_APPLY_DELAY`]); nothing here sleeps for it.
+//! [`crate::state::FUNCTION_SCALING_APPLY_DELAY`]); nothing here sleeps for it. That move
+//! CONSUMES the request, so a reader sees the requested configuration only until the bounds
+//! are in force (see [`crate::state::FunctionScalingConfigRecord::materialize`]).
 //!
 //! The answer is a REPORT on the qualifier the configuration was applied to:
 //! `FunctionState` is "the current state of the function after applying the scaling

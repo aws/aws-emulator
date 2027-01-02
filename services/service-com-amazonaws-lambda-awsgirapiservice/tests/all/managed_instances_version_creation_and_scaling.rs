@@ -20,8 +20,8 @@
 //!    settings in effect", and `RequestedFunctionScalingConfig`, "the scaling configuration
 //!    that was requested". Scaling a Managed Instances function is the SERVICE's job from
 //!    the moment the function exists, so a qualifier no `PutFunctionScalingConfig` call has
-//!    touched already has the service-managed bounds IN EFFECT, and reports those same
-//!    bounds as the requested configuration.
+//!    touched already has the service-managed bounds IN EFFECT, and reports no requested
+//!    configuration, which is what a call then makes outstanding.
 //! 3. `PutFunctionScalingConfig`'s `FunctionState` is "the current state of the function
 //!    after applying the scaling configuration": the configuration is applied to the
 //!    qualifier its `@required` `Qualifier` names, so the state reported is that
@@ -389,10 +389,10 @@ async fn an_unconfigured_qualifier_reports_the_service_managed_bounds_as_applied
             ),
             (
                 Some(json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM })),
-                Some(json!({ "MinExecutionEnvironments": SERVICE_MANAGED_MINIMUM }))
+                None
             ),
             "qualifier {qualifier:?}: expected the service-managed floor reported as the \
-             configuration in effect and as the one requested, got {}",
+             configuration in effect, with nothing outstanding to report as requested, got {}",
             String::from_utf8_lossy(&read.body)
         );
 

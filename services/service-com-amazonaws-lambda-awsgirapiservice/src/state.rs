@@ -108,13 +108,13 @@
 //! qualifier, and `GetFunctionScalingConfig` reports exactly that record. The bounds the
 //! call asked for are the REQUESTED configuration at once, and become the APPLIED one —
 //! "the actual scaling settings in effect" — when the CLOCK makes that due (see
-//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports
-//! BOTH configurations at every instant — the bounds most recently asked for and the bounds
-//! in effect — so the two agree once a request has landed and differ while one is
-//! outstanding (see [`FunctionScalingConfigRecord::reported`]). A
+//! [`FunctionScalingConfigRecord::materialize`]); nothing sleeps for it. A read reports the
+//! bounds in effect at every instant and the requested ones only while a request is
+//! OUTSTANDING, so the member a client polls for is gone once the change has landed (see
+//! [`FunctionScalingConfigRecord::reported`]). A
 //! qualifier nobody has configured already has the bounds the SERVICE scales it by in
 //! effect, because a Managed Instances function is scaled from the moment it exists, and
-//! reports those same bounds as the requested configuration (see
+//! has nothing outstanding to report as requested (see
 //! [`FunctionRecord::reported_function_scaling_config`]), and a qualifier that runs on no
 //! capacity provider is outside the surface both operations serve, so the call is refused
 //! rather than answered for (see
@@ -2153,125 +2153,6 @@ impl ProvisionedConcurrencyRecord {
 /// qualifier beside [`VERSION_LATEST`]. Every function has it, because every function has
 /// the unpublished version it is the published view of.
 pub const VERSION_LATEST_PUBLISHED: &str = "$LATEST.PUBLISHED";
-
-/// How long after a `PutFunctionScalingConfig` the bounds it asked for become the ones in
-/// effect.
-///
-/// An EMULATOR-CHOSEN span, like [`ACTIVATION_DELAY`]: AWS publishes no duration for it,
-/// only the distinction the model's own two members draw between the configuration that
-/// was requested and the one "that is currently applied to the function", which
-/// "represents the actual scaling settings in effect". It is never zero, so a caller that
-/// reads the configuration straight after setting it still sees bounds that are requested
-/// and not yet applied.
-pub const FUNCTION_SCALING_APPLY_DELAY: Duration = Duration::from_millis(500);
-
-/// The minimum number of execution environments the service itself keeps a Lambda
-/// Managed Instances function's qualifier at while nothing else has been asked for.
-///
-/// Scaling such a function is the SERVICE's job from the moment the function exists —
-/// `PutFunctionScalingConfig` only "defines the minimum and maximum number of execution
-/// environments that CAN be provisioned" on top of that — so a qualifier nobody has
-/// configured already has a configuration in effect, and this floor is it. It sits inside
-/// the model's `FunctionScalingConfigExecutionEnvironments` range (`0..15000`), and no
-/// maximum goes with it, because nothing caps the function until a caller asks for a cap.
-pub const DEFAULT_MIN_EXECUTION_ENVIRONMENTS: i32 = 3;
-
-/// The refusal every function-scaling operation answers for a qualifier whose
-/// configuration names no capacity provider.
-///
-/// Both operations are documented for a Lambda Managed Instances function — one that runs
-/// on a capacity provider — so a function that runs on none is outside the surface they
-/// serve: the call is refused rather than answered for, which is what lets a client tell
-/// "this is not a Managed Instances function" from "this function has no scaling bounds".
-/// The sentence names nothing of the request: the caller already names the function it
-/// asked about.
-pub const NO_CAPACITY_PROVIDER_MESSAGE: &str =
-    "The function provided by the arn does not contain a capacity provider configuration";
-
-/// The scaling configuration a Managed Instances function's qualifier carries until a
-/// `PutFunctionScalingConfig` call stores one of its own: the service-managed floor of
-/// [`DEFAULT_MIN_EXECUTION_ENVIRONMENTS`] environments, with no maximum.
-#[must_use]
-pub fn service_managed_function_scaling_config() -> FunctionScalingConfig {
-    FunctionScalingConfig {
-        min_execution_environments: Some(DEFAULT_MIN_EXECUTION_ENVIRONMENTS),
-        max_execution_environments: None,
-    }
-}
-
-/// The scaling configuration of one qualifier of a function: the execution-environment
-/// bounds a `PutFunctionScalingConfig` call asked for, and the bounds in effect.
-///
-/// Held per qualifier on [`FunctionRecord::function_scaling_configs`], because the
-/// operation takes a `Qualifier` to say which version or published view of the function
-/// it sets the configuration for, so each of them holds its own.
-///
-/// Applying the bounds is owed by the CLOCK rather than by anybody calling: the record
-/// stores the instant the requested bounds become the applied ones and
-/// [`Self::materialize`] brings it up to whatever the clock has already made due.
-#[derive(Debug, Clone, Default)]
-pub struct FunctionScalingConfigRecord {
-    /// "The scaling configuration to apply to the function", exactly as the most recent
-    /// call stated it; a later call REPLACES it, because the operation sets the
-    /// configuration rather than adding to one.
-    pub requested: FunctionScalingConfig,
-    /// The configuration in effect, absent while the service-managed one still is
-    /// ([`service_managed_function_scaling_config`]): a qualifier is scaled by the service
-    /// from the moment it exists, so what a request replaces is that configuration and not
-    /// nothing at all, and nothing here reports bounds a caller asked for as in effect before
-    /// the clock owes them.
-    pub applied: Option<FunctionScalingConfig>,
-    /// When [`Self::requested`] becomes the applied configuration, while it is still
-    /// being applied; see [`FUNCTION_SCALING_APPLY_DELAY`].
-    pub applied_due: Option<SystemTime>,
-}
-
-impl FunctionScalingConfigRecord {
-    /// Record that `requested` was asked for at `now`: it replaces whatever the previous
-    /// call asked for, the bounds in effect are unchanged until the clock makes the new
-    /// ones due, and that instant is stored rather than waited for.
-    pub fn request(&mut self, requested: FunctionScalingConfig, now: SystemTime) {
-        self.requested = requested;
-        self.applied_due = Some(now + FUNCTION_SCALING_APPLY_DELAY);
-    }
-
-    /// Bring this record up to whatever the clock has already made due: bounds whose
-    /// application instant has passed are the ones in effect, and would have been in
-    /// effect at that same instant even if nobody had called.
-    pub fn materialize(&mut self, now: SystemTime) {
-        if self.applied_due.is_some_and(|due| now >= due) {
-            self.applied = Some(self.requested.clone());
-            self.applied_due = None;
-        }
-    }
-
-    /// What a reader of one configuration reports, built entirely out of what is stored;
-    /// `function_arn` is the ARN of the qualifier the configuration was set on.
-    ///
-    /// BOTH configurations are reported at every instant. "The scaling configuration that was
-    /// requested for the function" is the bounds the most recent call asked for, and it stays
-    /// reported once they are in force — a request does not stop having been made by taking
-    /// effect — so a client reconciling the two sees them AGREE once its request has landed
-    /// and differ only while one is outstanding. "The scaling configuration that is currently
-    /// applied to the function", which "represents the actual scaling settings in effect", is
-    /// the service-managed bounds until the clock has applied a request, the requested ones
-    /// from then on.
-    ///
-    /// Read it only after [`Self::materialize`], so bounds the clock has already applied
-    /// are reported as in effect and not only as asked for.
-    #[must_use]
-    pub fn reported(&self, function_arn: String) -> GetFunctionScalingConfigOutput {
-        GetFunctionScalingConfigOutput {
-            function_arn: Some(function_arn),
-            applied_function_scaling_config: Some(
-                self.applied
-                    .clone()
-                    .unwrap_or_else(service_managed_function_scaling_config),
-            ),
-            requested_function_scaling_config: Some(self.requested.clone()),
-        }
-    }
-}
 
 /// The runtime management configuration of one function version: "the runtime update
 /// mode" and, in [`UPDATE_RUNTIME_ON_MANUAL`] mode only, the runtime version the
@@ -4913,6 +4794,13 @@ pub mod durable_jobs;
 /// [`account_concurrency`]; see the module's own header. Its items are inherent members of
 /// this store's own type, so a handler reaches them through it as before.
 mod account_concurrency;
+
+/// The SCALING CONFIGURATION of one qualifier of a Lambda Managed Instances function — the
+/// bounds in force for it and the request the clock has not brought into force yet — lives in
+/// [`function_scaling_config`]; see the module's own header. Every item is re-exported here,
+/// so a handler names them as `crate::state::…`.
+mod function_scaling_config;
+pub use function_scaling_config::*;
 
 /// What STARTING a durable execution takes and what became of the start lives in
 /// [`durable_execution_start`]; see the module's own header. Every item is re-exported here,

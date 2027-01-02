@@ -1211,13 +1211,13 @@ impl FunctionRecord {
     ///
     /// A qualifier a `PutFunctionScalingConfig` call has set bounds on reports that record
     /// ([`FunctionScalingConfigRecord::reported`]). A qualifier nobody has configured
-    /// reports the configuration the SERVICE manages for it as BOTH: a Managed Instances
-    /// function is scaled by the service from the moment it exists, so the bounds in effect
-    /// for it are [`service_managed_function_scaling_config`] — "the actual scaling settings
-    /// in effect" — and those same bounds are also "the scaling configuration that was
-    /// requested for the function", because the service-managed configuration is the one
-    /// standing for that qualifier until a call replaces it. Neither member is left out of a
-    /// served read, so a client comparing the two always finds both.
+    /// reports the configuration the SERVICE manages for it as the one in effect: a Managed
+    /// Instances function is scaled by the service from the moment it exists, so the bounds
+    /// in effect for it are [`service_managed_function_scaling_config`] — "the actual scaling
+    /// settings in effect". It reports NO requested configuration, because nothing has been
+    /// asked for that the qualifier has not reached: "the scaling configuration that was
+    /// requested for the function" reports an outstanding change, so a qualifier with none
+    /// outstanding reports the member not at all.
     ///
     /// Read it only after [`Self::materialize`], so bounds the clock has already applied
     /// are reported as in effect, and only through a qualifier
@@ -1232,11 +1232,10 @@ impl FunctionRecord {
         if let Some(stored) = self.function_scaling_configs.get(published_qualifier) {
             return stored.reported(function_arn);
         }
-        let service_managed = service_managed_function_scaling_config();
         GetFunctionScalingConfigOutput {
             function_arn: Some(function_arn),
-            applied_function_scaling_config: Some(service_managed.clone()),
-            requested_function_scaling_config: Some(service_managed),
+            applied_function_scaling_config: Some(service_managed_function_scaling_config()),
+            requested_function_scaling_config: None,
         }
     }
 

@@ -1011,7 +1011,9 @@ pub struct EventSourceMappingRecord {
     /// from which to start reading."
     pub starting_position_timestamp: Option<::aws_smithy_types::DateTime>,
     /// `FilterCriteria`: "An object that defines the filter criteria that determine
-    /// whether Lambda should process an event."
+    /// whether Lambda should process an event." Present only for criteria carrying at least
+    /// one filter, because criteria carrying none are criteria the mapping does not carry
+    /// ([`crate::state::criteria_state_no_filters`]).
     pub filter_criteria: Option<FilterCriteria>,
     /// `KMSKeyArn`: the customer managed key "that Lambda uses to encrypt your
     /// function's filter criteria".
@@ -1358,7 +1360,16 @@ impl EventSourceMappingRecord {
             parallelization_factor: self.parallelization_factor,
             starting_position: self.starting_position.clone(),
             starting_position_timestamp: self.starting_position_timestamp,
-            filter_criteria: self.filter_criteria.clone(),
+            // "An object that defines the filter criteria that determine whether Lambda should
+            // process an event": the criteria a mapping CARRIES, which are criteria carrying at
+            // least one filter — criteria carrying none carry nothing to decide a record with,
+            // so the member is reported not at all rather than as a structure holding no filter
+            // ([`crate::state::criteria_state_no_filters`], the same reading the calls that
+            // state criteria store them by).
+            filter_criteria: self
+                .filter_criteria
+                .clone()
+                .filter(|held| !crate::state::criteria_state_no_filters(held)),
             // "An object that contains details about an error related to filter criteria
             // encryption": this store decrypts nothing and no such error has occurred.
             filter_criteria_error: None,
