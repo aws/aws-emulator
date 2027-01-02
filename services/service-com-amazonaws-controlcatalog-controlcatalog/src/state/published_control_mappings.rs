@@ -259,6 +259,18 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((PCI_DSS_V3_2_1, "6.5.10")),
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.AA-03.01")),
             PublishedMapping::Framework((SSAE_18_SOC_2_OCT_2023, "CC6.1")),
+            // [28] to [32]: the last five rows of the publication — "access enforcement"
+            // in the revision-5 baseline, which publishes the control catalogue's
+            // access-enforcement control at [15] under its own identifier for it; the
+            // best practice over strong sign-in mechanisms; the CRI Profile's statement on
+            // identity and credential management; and the requirement over the users a
+            // system admits in the controlled-unclassified-information publication, which
+            // the Level 2 practice beside it states under its own designation.
+            PublishedMapping::Framework((FEDRAMP_R5, "AC-3")),
+            PublishedMapping::Framework((AWS_WAF_V10, "SEC02-BP01")),
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.AA-01.01")),
+            PublishedMapping::Framework((NIST_SP_800_171_R2, "3.1.1")),
+            PublishedMapping::Framework((CMMC_LEVEL_2, "AC.L2-3.1.1")),
         ],
     },
     // The Security Hub-implemented control over public access to a Redshift Serverless
@@ -326,6 +338,13 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((FEDRAMP_R4, "SC-7 (5)")),
             PublishedMapping::Framework((FEDRAMP_R4, "SC-7 (3)")),
             PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "SC-7(5)")),
+            // Further rows of the publication this crate now holds: the CRI Profile's
+            // statement on access permissions, the requirement over inbound traffic from
+            // untrusted networks as the 4.0.1 edition numbers it, and the common control
+            // over data access the catalog publishes the control against.
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.AA-05.01")),
+            PublishedMapping::Framework((PCI_DSS_V4_0_1, "1.4.2")),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug("data-access-control")),
         ],
     },
     // The control over detailed monitoring of an EC2 instance: the catalog publishes it
@@ -469,6 +488,16 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
                 "9vdb29o7zzu3aiwpqh5m35gvq",
             )),
+            // Further rows of the publication this crate now holds: a further ISM control
+            // of the dated profile, the benchmark recommendation the 1.2 edition numbers
+            // 4.1 — the recommendation before the one at [2] — and a second common control
+            // the catalog publishes the control against, named by the identifier the
+            // catalog publishes that common control under.
+            PublishedMapping::Framework((ACSC_ISM_02_MAR_2023, "ISM-1627")),
+            PublishedMapping::Framework((CIS_AWS_BENCHMARK_V1_2, "4.1")),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Identifier(
+                "9b2ix5ogwa1b85c81k028juod",
+            )),
         ],
     },
     // ---------------------------------------------------------------------
@@ -476,7 +505,7 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
     // not hold, each named by the identifier the catalog publishes its ARN under (see the
     // module header). Every row below is one the catalog's own answer for that ARN carries;
     // the rows of those answers this crate does not hold stay absent rather than minted, so
-    // a set here is shorter than the published one.
+    // a set here is no longer than the published one.
     // ---------------------------------------------------------------------
     //
     // The control the catalog publishes against the availability of a service's
@@ -553,6 +582,15 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 control: PublishedControlRef::Identifier("d5banuw10hyj2nkvb7o95l1br"),
                 relation_type: COMPLEMENTARY,
             },
+            // [14], [15] The last two rows of the publication: a second control that
+            // reinforces this one, and "adequate capacity to ensure availability is
+            // maintained", the framework-core outcome the availability criterion at [1]
+            // states as well.
+            PublishedMapping::RelatedControl {
+                control: PublishedControlRef::Identifier("dw4ny8jtkvna1j52wkfahm0c5"),
+                relation_type: COMPLEMENTARY,
+            },
+            PublishedMapping::Framework((NIST_CSF_V1_1, "PR.DS-4")),
         ],
     },
     // The control the catalog publishes against data backup: the backup requirements of the
@@ -597,6 +635,12 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 control: PublishedControlRef::Identifier("kzgddlkjzudxwosju830z1r3"),
                 relation_type: ALTERNATIVE,
             },
+            // [16], [17] The last two rows of the publication: the CRI Profile's statement
+            // on infrastructure resilience, and the system-recovery enhancement at [1] as
+            // the dated CCCS profile writes an enhancement number, without a space before
+            // the parenthesis.
+            PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.IR-03.01")),
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "CP-10(2)")),
         ],
     },
     // The control the catalog publishes against failover capability: the CRI Profile's
@@ -683,6 +727,13 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
                 control: PublishedControlRef::Identifier("c8bwwjy1hoaj184ewfs89142i"),
                 relation_type: ALTERNATIVE,
             },
+            // Further rows of the publication this crate now holds: the cost best practice
+            // over decommissioning resources, "system component inventory" in the control
+            // catalogue the two baselines above are composed of, and the 2013 Annex A
+            // control over an inventory of assets.
+            PublishedMapping::Framework((AWS_WAF_V10, "COST04-BP01")),
+            PublishedMapping::Framework((NIST_SP_800_53_R5, "CM-8")),
+            PublishedMapping::Framework((ISO_IEC_27001_2013_ANNEX_A, "A.8.1.1")),
         ],
     },
     // The control the catalog publishes against the recovery of a system from its backups:
@@ -716,6 +767,11 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::Framework((FEDRAMP_R5, "CP-9")),
             // [7] "Backups of data are created, protected, maintained and tested".
             PublishedMapping::Framework((CRI_PROFILE_V2_2, "PR.DS-11.01")),
+            // A further row of the publication this crate now holds: the same
+            // system-recovery enhancement as [0] and [5], in the control catalogue those
+            // two publications are composed of, which writes an enhancement number without
+            // a space before the parenthesis.
+            PublishedMapping::Framework((NIST_SP_800_53_R5, "CP-10(2)")),
         ],
     },
     // The control the catalog publishes against cryptographic key establishment and
@@ -744,6 +800,13 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // the revision-4 baseline writes an enhancement number.
             PublishedMapping::Framework((FEDRAMP_R4, "SC-8 (1)")),
             PublishedMapping::Framework((FEDRAMP_R5, "SC-12")),
+            // Further rows of the publication this crate now holds: "transmission
+            // confidentiality and integrity", the control the enhancement at [6] belongs
+            // to, in the revision-4 baseline; and the requirement over the authenticity of
+            // communications sessions in the controlled-unclassified-information
+            // publication.
+            PublishedMapping::Framework((FEDRAMP_R4, "SC-8")),
+            PublishedMapping::Framework((NIST_SP_800_171_R2, "3.13.15")),
         ],
     },
     // The control the catalog publishes against the backups an organization takes and
@@ -777,6 +840,16 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
                 "backup-and-recovery-procedures-and-testing",
             )),
+            // Further rows of the publication this crate now holds: the Essential Eight
+            // requirement the maturity level at [2] also states at 8.3, the
+            // transfer-to-alternate-storage enhancement in the control catalogue the
+            // baseline at [4] is composed of, and the common control over data backup
+            // procedures the control also implements.
+            PublishedMapping::Framework((ACSC_ESSENTIAL_EIGHT_NOV_2022, "ACSC-EE-ML3-8.3")),
+            PublishedMapping::Framework((NIST_SP_800_53_R5, "CP-9(5)")),
+            PublishedMapping::CommonControl(PublishedCommonControlRef::Slug(
+                "data-backup-procedures",
+            )),
         ],
     },
     // The control the catalog publishes against encryption of data at rest: the
@@ -803,6 +876,11 @@ pub(super) const PUBLISHED_CONTROL_MAPPINGS: &[PublishedMappingSet] = &[
             // The same enhancement in the revision-5 baseline, which writes an enhancement
             // number with a space before the parenthesis.
             PublishedMapping::Framework((FEDRAMP_R5, "SC-28 (1)")),
+            // Further rows of the publication this crate now holds: "protection of
+            // information at rest", the control the two enhancements above belong to, in
+            // the dated CCCS profile and in the revision-5 baseline.
+            PublishedMapping::Framework((CCCS_MEDIUM_CLOUD_CONTROL_MAY_2019, "SC-28")),
+            PublishedMapping::Framework((FEDRAMP_R5, "SC-28")),
         ],
     },
     // A second control the catalog publishes against encryption of data at rest, over

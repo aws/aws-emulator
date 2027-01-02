@@ -20,7 +20,7 @@
 //! set is never the answer to an unpublished ARN.
 //!
 //! The table below is one row per such control, spanning what the rule generalises over:
-//! set sizes from six rows to sixteen, every kind of row a set carries (FRAMEWORK,
+//! set sizes from six rows to eighteen, every kind of row a set carries (FRAMEWORK,
 //! COMMON_CONTROL, RELATED_CONTROL) including a set carrying two of one kind and a set
 //! carrying both relation types, a set whose rows are all FRAMEWORK, a COMMON_CONTROL row
 //! naming a common control this emulator holds no entry of the published ontology for, and
@@ -52,8 +52,11 @@ const COMMON_CONTROLS_KEY: &str = "CommonControls";
 const COMMON_CONTROL: &str = "common-control";
 
 /// One row of a published mapping set, as the wire reports it.
+///
+/// `pub(crate)` so the sibling suites in this test target read a served row the one way
+/// rather than each spelling the union's member paths again.
 #[derive(Debug)]
-enum Row {
+pub(crate) enum Row {
     /// A FRAMEWORK row: the designator the catalog publishes the framework under, and that
     /// framework's own identifier for the requirement.
     Framework(&'static str, &'static str),
@@ -68,7 +71,7 @@ enum Row {
 impl Row {
     /// How `ListControlMappings` serialises this row, as `(MappingType, the two values the
     /// union member carries)`.
-    fn wire(&self) -> (&'static str, String, String) {
+    pub(crate) fn wire(&self) -> (&'static str, String, String) {
         match self {
             Self::Framework(name, item) => {
                 ("FRAMEWORK", (*name).to_string(), (*item).to_string())
@@ -88,7 +91,7 @@ impl Row {
 }
 
 /// The same reading of a served mapping, so a row is compared value for value.
-fn served(mapping: &Value) -> (&str, String, String) {
+pub(crate) fn served(mapping: &Value) -> (&str, String, String) {
     let kind = at_path(mapping, &["MappingType"]).unwrap_or_default();
     let (first, second) = match kind {
         "FRAMEWORK" => (
@@ -159,6 +162,8 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("ISO-IEC-27001:2013-Annex-A", "A.17.2.1"),
             Row::Framework("FedRAMP-r4", "CM-6"),
             Row::RelatedControl("d5banuw10hyj2nkvb7o95l1br", "COMPLEMENTARY"),
+            Row::RelatedControl("dw4ny8jtkvna1j52wkfahm0c5", "COMPLEMENTARY"),
+            Row::Framework("NIST-CSF-v1.1", "PR.DS-4"),
         ],
     },
     RecordedSet {
@@ -181,6 +186,8 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("ACSC-ISM-02-Mar-2023", "ISM-1511"),
             Row::Framework("AWS-WAF-v10", "REL09-BP03"),
             Row::RelatedControl("kzgddlkjzudxwosju830z1r3", "ALTERNATIVE"),
+            Row::Framework("CRI-Profile-v2.2", "PR.IR-03.01"),
+            Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "CP-10(2)"),
         ],
     },
     RecordedSet {
@@ -212,6 +219,7 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("FedRAMP-r4", "CP-10 (2)"),
             Row::Framework("FedRAMP-r5", "CP-9"),
             Row::Framework("CRI-Profile-v2.2", "PR.DS-11.01"),
+            Row::Framework("NIST-SP-800-53-r5", "CP-10(2)"),
         ],
     },
     RecordedSet {
@@ -234,6 +242,9 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("AWS-WAF-v10", "COST03-BP02"),
             Row::Framework("CIS-v8.0", "2.1"),
             Row::RelatedControl("c8bwwjy1hoaj184ewfs89142i", "ALTERNATIVE"),
+            Row::Framework("AWS-WAF-v10", "COST04-BP01"),
+            Row::Framework("NIST-SP-800-53-r5", "CM-8"),
+            Row::Framework("ISO-IEC-27001:2013-Annex-A", "A.8.1.1"),
         ],
     },
     RecordedSet {
@@ -248,6 +259,8 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("CMMC-Level2", "SC.L2-3.13.11"),
             Row::Framework("FedRAMP-r4", "SC-8 (1)"),
             Row::Framework("FedRAMP-r5", "SC-12"),
+            Row::Framework("FedRAMP-r4", "SC-8"),
+            Row::Framework("NIST-SP-800-171-r2", "3.13.15"),
         ],
     },
     RecordedSet {
@@ -262,6 +275,9 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "SI-12"),
             Row::RelatedControl("aoi5jz1831bcn8vt9kt40x2fi", "COMPLEMENTARY"),
             Row::CommonControl("5nzyjix1vm9734750ghlfxew7"),
+            Row::Framework("ACSC-Essential-Eight-Nov-2022", "ACSC-EE-ML3-8.3"),
+            Row::Framework("NIST-SP-800-53-r5", "CP-9(5)"),
+            Row::CommonControl("69j1wukdrzz7wubby8863bwed"),
         ],
     },
     RecordedSet {
@@ -276,6 +292,8 @@ const RECORDED_SETS: &[RecordedSet] = &[
             Row::Framework("SSAE-18-SOC-2-Oct-2023", "CC6.1"),
             Row::Framework("SSAE-18-SOC-2-Oct-2023", "CC6.7"),
             Row::Framework("FedRAMP-r5", "SC-28 (1)"),
+            Row::Framework("CCCS-Medium-Cloud-Control-May-2019", "SC-28"),
+            Row::Framework("FedRAMP-r5", "SC-28"),
         ],
     },
     RecordedSet {

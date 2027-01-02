@@ -483,6 +483,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("PCI-DSS-v3.2.1", "6.5.10"),
             PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-03.01"),
             PublishedRow::Framework("SSAE-18-SOC-2-Oct-2023", "CC6.1"),
+            // [28] onwards: the last five rows of the publication, the
+            // access-enforcement control of the control catalogue read at the revision-5
+            // baseline among them.
+            PublishedRow::Framework("FedRAMP-r5", "AC-3"),
+            PublishedRow::Framework("AWS-WAF-v10", "SEC02-BP01"),
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-01.01"),
+            PublishedRow::Framework("NIST-SP-800-171-r2", "3.1.1"),
+            PublishedRow::Framework("CMMC-Level2", "AC.L2-3.1.1"),
         ],
     ),
     (
@@ -516,6 +524,14 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("FedRAMP-r4", "SC-7 (5)"),
             PublishedRow::Framework("FedRAMP-r4", "SC-7 (3)"),
             PublishedRow::Framework("CCCS-Medium-Cloud-Control-May-2019", "SC-7(5)"),
+            // Further rows of the publication: the CRI Profile's statement on access
+            // permissions, the requirement over inbound traffic from untrusted networks as
+            // the 4.0.1 edition numbers it, and a second COMMON_CONTROL row, over the
+            // common control the catalog publishes this control against for the access it
+            // grants to data.
+            PublishedRow::Framework("CRI-Profile-v2.2", "PR.AA-05.01"),
+            PublishedRow::Framework("PCI-DSS-v4.0.1", "1.4.2"),
+            PublishedRow::CommonControl("epec2gl08tc9h34eje10vywyo"),
         ],
     ),
     (
@@ -588,6 +604,13 @@ const PUBLISHED_MAPPING_SETS: &[(&str, &[PublishedRow])] = &[
             PublishedRow::Framework("CIS-v8.0", "4.4"),
             PublishedRow::Framework("NIST-SP-800-53-r5", "SC-7"),
             PublishedRow::CommonControl("9vdb29o7zzu3aiwpqh5m35gvq"),
+            // Further rows of the publication: a further ISM control of the dated profile,
+            // the benchmark recommendation before the one at [2], and a second
+            // COMMON_CONTROL row, over a common control this emulator holds no published
+            // entry of.
+            PublishedRow::Framework("ACSC-ISM-02-Mar-2023", "ISM-1627"),
+            PublishedRow::Framework("CIS-AWS-Benchmark-v1.2", "4.1"),
+            PublishedRow::CommonControl("9b2ix5ogwa1b85c81k028juod"),
         ],
     ),
 ];
