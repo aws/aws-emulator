@@ -164,11 +164,11 @@ async fn described(
         .and_then(|description| kid_text(description, "DNSName"))
 }
 
-/// RULE: the published `DNSName` is the address this emulator serves the load balancer at — the
-/// `host:port` of the socket opened for it — while the NAME minted beside it is the one Elastic
-/// Load Balancing's own form gives: the `internal-` prefix for the `internal` scheme alone, the
+/// RULE: the published `DNSName` is the NAME Elastic Load Balancing's own form gives the load
+/// balancer: the `internal-` prefix for the `internal` scheme alone, the
 /// load balancer's own name, a generated id, the region and the `elb` label, under the zone this
-/// emulator announces in, carrying no port at all.
+/// emulator announces in, carrying no port at all — while the socket opened BESIDE it is where a
+/// client of this emulator's own opens its connection.
 #[tokio::test]
 async fn the_published_address_names_its_load_balancer() {
     let (router, engine) = emulator_with_engine();
@@ -177,17 +177,17 @@ async fn the_published_address_names_its_load_balancer() {
         let case = row.what;
         let published = create(&router, row).await;
         let socket = dialled_authority(&engine, row.region, row.name);
-        // The value is an address a client dials as it stands, and it IS this load balancer's
-        // own socket — an address of this emulator a client of its own can reach.
+        // The value is a port-free host name, and the socket opened beside it is an address of
+        // this emulator a client of its own can reach.
         assert_published_address_reaches(case, &published, &socket);
 
-        // The NAME kept beside it names this load balancer, and is the value reported as
+        // The published value NAMES this load balancer, and is the value reported as
         // `CanonicalHostedZoneName` for a load balancer whose scheme gives it an alias target.
         let host = published_name(&engine, row.region, row.name);
         assert_published_name(case, &host, row.name, row.internal);
-        assert_ne!(
+        assert_eq!(
             host, published,
-            "case {case:?}: the name is kept BESIDE the published address, not in it"
+            "case {case:?}: the name the store holds is the value the create published"
         );
 
         // And that name is Elastic Load Balancing's own form: the prefix for the scheme whose
@@ -215,10 +215,11 @@ async fn the_published_address_names_its_load_balancer() {
             "case {case:?}: expected a host ending {expected_end:?}, got {host:?}"
         );
 
-        // A client that carries EITHER value as the `Host` of its traffic reaches this load
-        // balancer: nothing is registered, so it answers its own "no instance to send this to".
-        for addressed in [published.as_str(), host.as_str()] {
-            let answered = front_door_status(&router, addressed).await;
+        // A client that carries the published value as the `Host` of its traffic reaches this
+        // load balancer, on the value as it stands and with a listener's own port appended:
+        // nothing is registered, so it answers its own "no instance to send this to".
+        for addressed in [published.clone(), format!("{published}:80")] {
+            let answered = front_door_status(&router, &addressed).await;
             assert_eq!(
                 answered, NO_INSTANCE,
                 "case {case:?}: the published value {addressed:?} must be served by the load \
@@ -231,7 +232,7 @@ async fn the_published_address_names_its_load_balancer() {
         assert_eq!(
             reported.as_deref(),
             Some(published.as_str()),
-            "case {case:?}: a describe must report the address the create published, got \
+            "case {case:?}: a describe must report the name the create published, got \
              {reported:?}"
         );
         published_values.push(published);
@@ -240,12 +241,12 @@ async fn the_published_address_names_its_load_balancer() {
     assert_eq!(
         distinct.len(),
         ROWS.len(),
-        "each load balancer must publish an address of its own, got {published_values:?}"
+        "each load balancer must publish a name of its own, got {published_values:?}"
     );
 }
 
-/// RULE: the published value is the socket this emulator opened for the load balancer whatever
-/// address this emulator's own API is reached at, and the NAME minted beside it sits under the
+/// RULE: the published value is the name minted for the load balancer whatever
+/// address this emulator's own API is reached at, and it sits under the
 /// zone of the name this emulator was reached at — a name this emulator answers for, and never a
 /// zone AWS serves.
 #[tokio::test]
@@ -265,16 +266,17 @@ async fn an_emulator_reached_at_its_own_name_publishes_its_name_in_that_zone() {
     let published = create(&router, &row).await;
     assert_published_address(CASE, &published);
     let socket = dialled_authority(&engine, REGION, NAME);
-    assert_eq!(
+    assert_ne!(
         published, socket,
-        "case {CASE:?}: the published value is the socket opened for the load balancer"
+        "case {CASE:?}: the published value is the load balancer's name, not the socket opened \
+         beside it"
     );
     // The name is minted under the zone the emulator was reached at: the value
     // `CanonicalHostedZoneName` reports and what the resolvers of this emulator answer.
     let minted = published_name(&engine, REGION, NAME);
-    assert_ne!(
+    assert_eq!(
         published, minted,
-        "case {CASE:?}: the name is kept beside the published address, not in it"
+        "case {CASE:?}: the name the store holds is the value the create published"
     );
     assert!(
         minted.starts_with(&format!("{INTERNAL_PREFIX}{NAME}-"))
@@ -282,14 +284,11 @@ async fn an_emulator_reached_at_its_own_name_publishes_its_name_in_that_zone() {
         "case {CASE:?}: the name is minted under the zone the emulator was reached at, got \
          {minted:?}"
     );
-    // And both are served: a request carrying either as its host is answered by that load
-    // balancer.
-    for addressed in [published.as_str(), minted.as_str()] {
-        let answered = front_door_status(&router, addressed).await;
-        assert_eq!(
-            answered, NO_INSTANCE,
-            "case {CASE:?}: the published value {addressed:?} must be served by the load \
-             balancer, got {answered}"
-        );
-    }
+    // And it is served: a request carrying it as its host is answered by that load balancer.
+    let answered = front_door_status(&router, &published).await;
+    assert_eq!(
+        answered, NO_INSTANCE,
+        "case {CASE:?}: the published value {published:?} must be served by the load \
+         balancer, got {answered}"
+    );
 }

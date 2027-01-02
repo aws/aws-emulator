@@ -169,7 +169,6 @@ mod tests {
         let mut record = crate::state::LoadBalancer {
             name: "presenter".to_string(),
             dns_name: String::new(),
-            published_host: String::new(),
             canonical_hosted_zone_name_id: String::new(),
             scheme: crate::state::SCHEME_INTERNET_FACING.to_string(),
             created_time: SystemTime::UNIX_EPOCH,

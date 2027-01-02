@@ -4,53 +4,44 @@
 //! REACHED this emulator at.
 //!
 //! RULE: **`CreateAccessPointOutput$DNSName` is "the DNS name of the load balancer", the ONE
-//! address a Classic client is ever handed, and what that client DOES with it is open a
-//! connection to it and send its traffic there — so what is published is an address that client
-//! can REACH the load balancer at: for every load balancer this emulator opens a socket for, that
-//! socket's own `host:port`, in the spelling the caller that was handed it can address (the
-//! address the core says the socket is dialable at where its bind names one, and the address the
-//! caller reached this emulator at, on that socket's own port, where the bind took every address
-//! of the machine and names none), and never the port the control plane was reached at.**
+//! address a Classic client is ever handed, and what that client DOES with it is RESOLVE it and
+//! then open a connection to each listener's own `LoadBalancerPort` — so what is published is a
+//! port-free DNS HOST NAME of that load balancer, sitting in the zone this emulator may announce
+//! a name of its own in, and a request carrying it as its `Host` is answered by the load balancer
+//! that published it.**
 //!
-//! Why the address and not a name this service minted: nothing on the machine a client outside
-//! this process runs on resolves a name this emulator composed, so a client handed one is pointed
-//! at a host nothing answers on and the whole Classic data plane is unobservable through the only
-//! value AWS gives a client. The NAME Elastic Load Balancing's own form gives the load balancer
-//! is kept BESIDE the address — it is what `CanonicalHostedZoneName` reports and what every
-//! resolver of this emulator answers with the load balancer's nodes — and
-//! `published_dns_name_names_its_load_balancer.rs` is its form.
+//! Why a name and not an authority: the member is typed as a name and carries no port, so a
+//! client composes `http://<DNSName>/` for one listener and `http://<DNSName>:<port>/` for the
+//! next; a value that already ends in `:<port>` yields a string that is not a URL at all once a
+//! listener's port is appended, and no second listener can be addressed through it. The socket
+//! this emulator opens BESIDE the name is where a client of its own opens the connection, and it
+//! carries the published name as its `Host`.
 //!
-//! The composition of the published address is the workspace's one reading of that question
-//! (`service_common::data_plane_addressing::published_listener_authority`, whose own table spans
-//! the bind forms); what this suite holds is that the SERVICE publishes through it, over the
-//! wire, for every address a create can arrive at, and that a client dialling the published value
-//! AS IT STANDS is answered by the load balancer that published it.
+//! The composition of the name is the workspace's one reading of the zone this emulator may
+//! announce in (`service_common::data_plane_addressing::announced_zone_of_authority`); what this
+//! suite holds is that the SERVICE publishes through it, over the wire, for every address a
+//! create can arrive at, and that a client carrying the published value as its `Host` — on the
+//! load balancer's own socket, on the port of any of its listeners — is answered by the load
+//! balancer that published it.
 //!
 //! The rows span what the rule generalises over: the address the create reached this emulator at
 //! (none of its own, a loopback address, the loopback NAME, an address a front end states in
 //! `X-Forwarded-Host`, and a host of somebody else's altogether) and the `Scheme` (absent, the
 //! explicit `internet-facing`, the explicit `internal`), since a client of an internal load
-//! balancer reaches this emulator at the same socket as any other. The core binds the socket it
-//! opens here on ONE address, which is the bind form that names an address: under it the
-//! published value is that socket's own whatever a request states, so no host a caller wrote
-//! reaches a client as the load balancer's address. No row asserts a literal port — the core
-//! assigns it — so what is under test is that the value is an address of this machine, that its
-//! port is the socket's and not the control plane's, that a client dialling it is served, and
-//! that a later read reports the very same value.
+//! balancer reaches this emulator at the same socket as any other. No row asserts a literal
+//! generated id — the service mints it — so what is under test is that the value is a port-free
+//! name of THIS load balancer, that no host a caller stated reaches a client inside it, that a
+//! client carrying it is served, and that a later read reports the very same value.
 
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::wire::{
     assert_published_address, assert_published_address_reaches, call, call_reaching, dial_http,
-    dialled_authority, emulator_with_ec2_served_at, kid_text, members, param, parse, published_name,
+    dialled_authority, emulator_with_ec2_served_at, kid_text, members, param, parse,
 };
 
 /// The Region every row signs for.
 const REGION: &str = "us-west-2";
-
-/// The port this emulator's own API is served on for the rows below — the port the published
-/// value must NOT carry, because a load balancer answers on a socket of its own.
-const CONTROL_PLANE_PORT: i32 = 9297;
 
 /// The endpoint this emulator is served at, which is the position a running emulator is in.
 const ENDPOINT: &str = "https://127.0.0.1:9297";
@@ -166,9 +157,8 @@ async fn described(router: &MultiServiceRouter, row: &Row) -> Option<String> {
 }
 
 /// RULE: see the module docs — whatever address a create reached this emulator at, the value it
-/// publishes is the `host:port` of that load balancer's own socket, a client that dials that
-/// value as it stands is answered by that load balancer, and a later read reports the very same
-/// value.
+/// publishes is a port-free DNS name of that load balancer, a client carrying that value as its
+/// `Host` is answered by that load balancer, and a later read reports the very same value.
 #[tokio::test]
 async fn the_published_dns_name_is_an_address_the_client_can_reach() {
     let (router, engine) = emulator_with_ec2_served_at(ENDPOINT);
@@ -177,19 +167,12 @@ async fn the_published_dns_name_is_an_address_the_client_can_reach() {
         let case = row.case;
         let published = create(&router, row).await;
 
-        // An address this emulator answers on: no scheme, no path, one case, never a zone AWS
-        // serves — and the socket opened for THIS load balancer.
+        // A DNS host name: no scheme, no path, one case, no port, never a zone AWS serves — and
+        // a socket of its own opened beside it.
         let socket = dialled_authority(&engine, REGION, row.name);
         assert_published_address_reaches(case, &published, &socket);
 
-        // The port is the socket's own, never the one the control plane was reached at.
-        let port = service_common::data_plane_addressing::addressed_port(Some(&published));
-        assert!(
-            port.is_some_and(|port| port != CONTROL_PLANE_PORT),
-            "case {case:?}: the published value carries the socket's own port, not the control \
-             plane's, got {published:?}"
-        );
-        // And the host is this machine's, never a host the caller wrote.
+        // The host a caller wrote is never published as the load balancer's own.
         if let Some(never) = row.never {
             assert!(
                 !published.contains(never),
@@ -197,47 +180,44 @@ async fn the_published_dns_name_is_an_address_the_client_can_reach() {
             );
         }
 
-        // A client that was handed the value DIALS it as it stands and is answered by the load
+        // A client that was handed the value carries it as its `Host` and is answered by the load
         // balancer that published it: nothing is registered, so what it answers is its own "no
-        // instance to send this to", which a host nothing serves could not answer at all.
-        let dialled = dial_http(&published, &published, "/", None).await;
-        assert_eq!(
-            dialled.status, NO_INSTANCE,
-            "case {case:?}: the published address {published:?} must be answered by the load \
-             balancer that published it, got {}",
-            dialled.status
-        );
+        // instance to send this to", which a load balancer the value named otherwise could not
+        // answer at all. Both the value as it stands and the value completed with the listener's
+        // own port reach that listener, which is what makes a second listener addressable.
+        for addressed in [published.clone(), format!("{published}:80")] {
+            let dialled = dial_http(&socket, &addressed, "/", None).await;
+            assert_eq!(
+                dialled.status, NO_INSTANCE,
+                "case {case:?}: a request carrying {addressed:?} as its Host must be answered by \
+                 the load balancer that published it, got {}",
+                dialled.status
+            );
+        }
 
-        // The NAME minted for the load balancer is kept BESIDE the address, not in it.
-        let minted = published_name(&engine, REGION, row.name);
-        assert_ne!(
-            minted, published,
-            "case {case:?}: the minted name is kept beside the published address"
-        );
-
-        // And a client that kept nothing of the create reads the same address back.
+        // And a client that kept nothing of the create reads the same name back.
         let reported = described(&router, row).await;
         assert_eq!(
             reported.as_deref(),
             Some(published.as_str()),
-            "case {case:?}: a describe must report the address the create published, got \
+            "case {case:?}: a describe must report the name the create published, got \
              {reported:?}"
         );
         published_values.push(published);
     }
 
-    // The address names ONE load balancer, so no two of them share it.
+    // The name names ONE load balancer, so no two of them share it.
     let distinct: std::collections::BTreeSet<&String> = published_values.iter().collect();
     assert_eq!(
         distinct.len(),
         ROWS.len(),
-        "each load balancer must publish an address of its own, got {published_values:?}"
+        "each load balancer must publish a name of its own, got {published_values:?}"
     );
 }
 
-/// RULE, the unserved half: an emulator served on no endpoint of its own still publishes the
-/// socket it opened for the load balancer — that socket is an address of this machine whether or
-/// not the emulator's own API is served on a port, so the client that was handed it can reach it.
+/// RULE, the unserved half: an emulator served on no endpoint of its own publishes the same
+/// port-free name for the load balancer — the name sits in the zone a resolver answers with the
+/// interface the core binds on — and the socket it opened beside it answers for it.
 #[tokio::test]
 async fn an_emulator_served_on_no_endpoint_publishes_the_socket_it_opened() {
     const CASE: &str = "an emulator served on no endpoint of its own";
@@ -253,15 +233,16 @@ async fn an_emulator_served_on_no_endpoint_publishes_the_socket_it_opened() {
     };
     let published = create(&router, &row).await;
     assert_published_address(CASE, &published);
-    assert_eq!(
-        published,
-        dialled_authority(&engine, REGION, NAME),
-        "case {CASE:?}: the published value is the socket opened for the load balancer"
+    let socket = dialled_authority(&engine, REGION, NAME);
+    assert_ne!(
+        published, socket,
+        "case {CASE:?}: the published value is the load balancer's name, not the socket opened \
+         beside it"
     );
-    let dialled = dial_http(&published, &published, "/", None).await;
+    let dialled = dial_http(&socket, &published, "/", None).await;
     assert_eq!(
         dialled.status, NO_INSTANCE,
-        "case {CASE:?}: the published address {published:?} must be answered by the load \
+        "case {CASE:?}: a request carrying {published:?} as its Host must be answered by the load \
          balancer that published it, got {}",
         dialled.status
     );

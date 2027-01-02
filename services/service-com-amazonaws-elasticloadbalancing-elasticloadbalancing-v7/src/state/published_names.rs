@@ -16,16 +16,15 @@
 //! ([`super::LoadBalancerEndpoint::dialled_authority`]), which is where its traffic is taken
 //! here.
 //!
-//! A load balancer of this emulator publishes TWO values for one client to resolve or dial, and
-//! BOTH stand for those same nodes ([`published_values`]): the NAME Elastic Load Balancing's own
-//! form gives it ([`super::LoadBalancer::published_host`]) and the ADDRESS the control plane
-//! really handed the client as `DNSName`, which is the `host:port` of the socket this emulator
-//! serves the load balancer at ([`super::LoadBalancer::dns_name`],
-//! [`super::load_balancer_endpoint`], which states why the port travels in it). The published
-//! value is the one a client — a Route 53 alias record set naming this load balancer among them —
-//! was HANDED, so it has to resolve to the load balancer it was handed for rather than to the
-//! interface a listener of this process bound; it is matched AS IT STANDS, nothing sitting under
-//! it.
+//! A load balancer of this emulator publishes ONE value for a client to resolve
+//! ([`published_value`]): the NAME Elastic Load Balancing's own form gives it, which is what the
+//! control plane handed the client as `DNSName` ([`super::LoadBalancer::dns_name`],
+//! [`super::load_balancer_endpoint`]). The published value is the one a client — a Route 53 alias
+//! record set naming this load balancer among them — was HANDED, so it has to resolve to the load
+//! balancer it was handed for rather than to the interface a listener of this process bound; it is
+//! matched AS IT STANDS, nothing sitting under it. The `host:port` the socket opened beside the
+//! name answers at ([`super::LoadBalancerEndpoint::dialled_authority`]) is no name to resolve: it
+//! is an address a client of this emulator's own dials directly.
 //!
 //! Beside the addresses, the register states whether the load balancer is SERVING: "either no
 //! Amazon EC2 instances are healthy or the load balancer itself is unhealthy" is what makes such
@@ -238,37 +237,23 @@ fn normalized(name: &str) -> String {
     name.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// Every value ONE load balancer publishes for a client to resolve it by, in the form a value is
+/// The value ONE load balancer publishes for a client to resolve it by, in the form a value is
 /// compared in ([`normalized`]) and empty for a load balancer that publishes none.
 ///
-/// A client of this emulator is handed TWO values for one load balancer and BOTH name it: the
-/// NAME Elastic Load Balancing's own form gives it ([`super::LoadBalancer::published_host`]), and
-/// the ADDRESS the control plane published as its `DNSName` ([`super::LoadBalancer::dns_name`]),
-/// the `host:port` of the socket this emulator serves it at. `DNSName` is
-/// "the DNS name of the load balancer" — the one value a Classic client is handed — so the value
-/// really handed out stands for this load balancer's nodes exactly as the
-/// name kept beside it does, and a client that resolves what it was given is answered the
-/// addresses of the load balancer it was given it for. A value carrying a port is one a client
-/// was handed whole, so it is matched as it stands and nothing sits under it.
-fn published_values(record: &super::LoadBalancer) -> Vec<String> {
-    let mut values: Vec<String> = Vec::new();
-    for value in [
-        normalized(&record.published_host),
-        normalized(&record.dns_name),
-    ] {
-        if !value.is_empty() && !values.contains(&value) {
-            values.push(value);
-        }
-    }
-    values
+/// A client of this emulator is handed ONE value for one load balancer and it NAMES it: the name
+/// Elastic Load Balancing's own form gives it, which the control plane published as its
+/// `DNSName` ([`super::LoadBalancer::dns_name`]) — "the DNS name of the load balancer", the one
+/// value a Classic client is handed. So a client that resolves what it was given is answered the
+/// addresses of the load balancer it was given it for.
+fn published_value(record: &super::LoadBalancer) -> String {
+    normalized(&record.dns_name)
 }
 
-/// Whether `asked` is one of the values `record` publishes ([`published_values`]), which is what
+/// Whether `asked` is the value `record` publishes ([`published_value`]), which is what
 /// makes it a value this service answers for at all.
 fn publishes(record: &super::LoadBalancer, asked: &str) -> bool {
-    published_values(record)
-        .iter()
-        .any(|published| published == asked)
+    let published = published_value(record);
+    !published.is_empty() && published == asked
 }
 
 /// The AUTHORITY the zone a load balancer's name sits in states for a name it publishes nothing

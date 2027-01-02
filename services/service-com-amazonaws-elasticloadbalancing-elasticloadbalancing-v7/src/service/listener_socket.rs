@@ -25,10 +25,14 @@
 //! this emulator reaches itself on, addressed as the RESERVED data-plane path of the region
 //! and name of the load balancer this socket was opened for, and marked as having arrived
 //! encrypted when it did — so the plane evaluates the listeners that carry traffic of the
-//! kind the client sent. It names no listener PORT, and deliberately: this socket is the
-//! load balancer's ONE address, so a connection it accepts addresses the load balancer
-//! rather than one of its listeners, and which listener answers is the plane's own rule
-//! (the lowest-numbered one of that kind, which `super::data_plane` states).
+//! kind the client sent. WHICH LISTENER the client addressed travels with it: a client that
+//! resolved the published name states the `host[:port]` it addressed, and the port in that
+//! value is the `LoadBalancerPort` it meant to reach, so the leg states it as the forwarded
+//! host every front end writes when it re-addresses a request
+//! ([`::service_common::data_plane_addressing::FORWARDED_HOST_HEADER`]) and the plane reads
+//! the listener off it. A client that addressed the load balancer and named no port reaches
+//! the plane's own rule (the lowest-numbered listener of that kind, which
+//! `super::data_plane` states).
 //!
 //! Every status and header is computed from what a create or a modify persisted, and this
 //! module writes NOTHING: serving traffic moves no status, consumes no quota and bumps no
@@ -103,16 +107,19 @@ fn in_flight() -> Arc<Semaphore> {
 
 /// The headers the forwarded leg does not copy from the client's request.
 ///
-/// `Host` is this socket's own address, which the forwarded request replaces with the
+/// `Host` is the address this client addressed, which the forwarded request replaces with the
 /// address of this service's front door (the plane resolves the load balancer from the
-/// reserved path instead), and the two framing headers describe a body this leg re-frames
-/// itself. The encrypted-connection marker is this leg's own: a client cannot claim to have
-/// dialled TLS when it did not.
-const HEADERS_NOT_FORWARDED: [&str; 4] = [
+/// reserved path instead) and restates as the forwarded host, so the listener the client
+/// addressed is not lost; the two framing headers describe a body this leg re-frames
+/// itself. The encrypted-connection marker and the forwarded host are this leg's own: a client
+/// cannot claim to have dialled TLS when it did not, nor to have been forwarded from an
+/// address it did not address.
+const HEADERS_NOT_FORWARDED: [&str; 5] = [
     "host",
     "content-length",
     "transfer-encoding",
     ENCRYPTED_CONNECTION_HEADER,
+    ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
 ];
 
 /// Serves ONE load balancer's socket: it speaks HTTP/1.1 on every connection the core hands
@@ -326,6 +333,20 @@ fn forwarded(
         .method(parts.method.clone())
         .uri(uri)
         .header(::http::header::HOST, SERVICE_ENDPOINT);
+    // The address the CLIENT addressed, restated where a forwarding front end states it: the
+    // published name it resolved and the `LoadBalancerPort` it meant to reach, which is what
+    // tells the plane which listener answers.
+    if let Some(addressed) = parts
+        .headers
+        .get(::http::header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .filter(|host| ::service_common::data_plane_addressing::is_host_shaped(host))
+    {
+        builder = builder.header(
+            ::service_common::data_plane_addressing::FORWARDED_HOST_HEADER,
+            addressed,
+        );
+    }
     if encrypted {
         builder = builder.header(ENCRYPTED_CONNECTION_HEADER, "1");
     }

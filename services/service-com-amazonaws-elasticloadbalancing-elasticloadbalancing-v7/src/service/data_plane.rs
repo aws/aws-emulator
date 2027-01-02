@@ -3,15 +3,15 @@
 //! The Classic load balancer DATA plane: how a request a client addresses to the value a
 //! load balancer published is recognised, and which registered instance it is sent to.
 //!
-//! A load balancer publishes the address a client sends traffic to —
+//! A load balancer publishes the NAME a client resolves and then sends its traffic to —
 //! `CreateAccessPointOutput$DNSName`, "the DNS name of the load balancer", reported again on
-//! every `LoadBalancerDescription` — and that value, with the NAME kept beside it, belongs to
+//! every `LoadBalancerDescription` — and that value belongs to
 //! THAT load balancer
 //! ([`crate::state::LoadBalancerEndpoint`]). A client reaches it two ways, and this module is
-//! what answers either: a request carrying a published value as its host on an endpoint of this
+//! what answers either: a request carrying the published name as its host on an endpoint of this
 //! emulator, which is served here because such a host names no service and the front door could
 //! resolve none from it — it would be answered `404 UnknownService` for the one address this
-//! service told the caller to use — and the socket opened for that load balancer, which hands
+//! service told the caller to use — and the socket opened beside that name, which hands
 //! every request it accepts to this module ([`super::listener_socket`]). Both go through
 //! the claim ([`claims_parts`], read by `Service::can_handle`) and the serving
 //! ([`DataPlane`], handed back by `Service::override_operation`, which the router reaches
@@ -24,7 +24,9 @@
 //! this service holds, so one request still has one claimant:
 //!
 //! * HOST-STYLE, the addressing the published `DNSName` is for: the request's host IS the
-//!   value a load balancer of this store published;
+//!   name a load balancer of this store published, and the PORT of that host is the listener
+//!   it addressed — `http://<DNSName>:<LoadBalancerPort>/` is what a client that means to
+//!   reach a particular listener sends;
 //! * PREFIXED PATH-STYLE: the plane is named by the reserved namespace segment
 //!   ([`EMULATOR_PATH_NAMESPACE`]) and [`DATA_PLANE_SEGMENT`], then the REGION and the name
 //!   of the load balancer, then the request path —
@@ -35,7 +37,10 @@
 //!   segment of any service does, so the prefix collides with no control-plane route, and a
 //!   path under that namespace naming ANOTHER plane is that plane's, never this one's. It is
 //!   how the socket a load balancer is dialled at hands the request it accepted to this
-//!   plane ([`super::listener_socket`]).
+//!   plane ([`super::listener_socket`]), which states the `host[:port]` the CLIENT addressed
+//!   as the forwarded host every front end writes
+//!   ([`::service_common::data_plane_addressing::FORWARDED_HOST_HEADER`]) so the listener that
+//!   client addressed is read off it.
 //!
 //! A request presenting what an AWS API call presents (a SigV4 `Authorization` header) is a
 //! control-plane call and is never taken by the host-style addressing: a client of a
@@ -158,8 +163,9 @@ struct Resolved {
     path: String,
 }
 
-/// What a data-plane request ADDRESSES, as the wire carries it: the host it was sent to, its
-/// path, and whether it presents what an AWS API call presents.
+/// What a data-plane request ADDRESSES, as the wire carries it: the host it was sent to, the
+/// host a front end states the CLIENT addressed, its path, and whether it presents what an AWS
+/// API call presents.
 ///
 /// Built from BOTH shapes the router hands this module — the buffered parts the claim reads
 /// and the runtime-API request the serving seam reads — so one rule resolves both and the
@@ -167,6 +173,12 @@ struct Resolved {
 #[derive(Debug)]
 struct Addressed<'a> {
     host: Option<&'a str>,
+    /// The `host[:port]` a forwarding front end states the client addressed
+    /// ([`::service_common::data_plane_addressing::FORWARDED_HOST_HEADER`]) — the socket a load
+    /// balancer is dialled at states it, because the request it hands this plane is addressed
+    /// to the plane's own reserved path and the `LoadBalancerPort` the client addressed would
+    /// otherwise be lost with the client's own `Host` ([`super::listener_socket`]).
+    forwarded: Option<&'a str>,
     path: &'a str,
     /// Whether the request is signed as an AWS API call: a client of the address a load
     /// balancer publishes presents no AWS credential, and a request that does is a
@@ -204,6 +216,7 @@ impl<'a> Addressed<'a> {
                     .get("host")
                     .and_then(|host| host.to_str().ok()),
             ),
+            forwarded: forwarded_host(&parts.headers),
             path: parts.uri.path(),
             signed: sigv4_signed(
                 parts
@@ -222,10 +235,26 @@ impl<'a> Addressed<'a> {
                 req.uri(),
                 req.headers().get("host"),
             ),
+            forwarded: req
+                .headers()
+                .get(::service_common::data_plane_addressing::FORWARDED_HOST_HEADER)
+                .filter(|host| {
+                    ::service_common::data_plane_addressing::is_host_shaped(host)
+                }),
             path: uri.path(),
             signed: sigv4_signed(req.headers().get("authorization")),
         }
     }
+}
+
+/// The `host[:port]` a forwarding front end states the CLIENT addressed, for a request the
+/// buffered parts carry — and `None` for a request nothing forwarded, or one whose field is no
+/// host at all.
+fn forwarded_host(headers: &http::HeaderMap) -> Option<&str> {
+    headers
+        .get(::service_common::data_plane_addressing::FORWARDED_HOST_HEADER)
+        .and_then(|host| host.to_str().ok())
+        .filter(|host| ::service_common::data_plane_addressing::is_host_shaped(host))
 }
 
 /// The request URI of a runtime-API request, parsed by the `http` crate.
@@ -287,7 +316,12 @@ fn resolve<Eng: Send + Sync + 'static>(
         return Some(Resolved {
             region: region.to_string(),
             load_balancer_name: record.name.clone(),
-            addressed_port: addressed_port(addressed.host),
+            // The LISTENER the client addressed: the port of the host this request was sent
+            // to, and — for a request a front end re-addressed, which is what the socket a
+            // load balancer is dialled at does — the port of the host that front end says the
+            // CLIENT addressed, since the re-addressed request carries this plane's own host.
+            addressed_port: addressed_port(addressed.host)
+                .or_else(|| addressed_port(addressed.forwarded)),
             path: path.to_string(),
         });
     }
@@ -297,9 +331,9 @@ fn resolve<Eng: Send + Sync + 'static>(
     if first_segment(addressed.path).is_some_and(|(first, _)| first == EMULATOR_PATH_NAMESPACE) {
         return None;
     }
-    // HOST-STYLE: the published `DNSName` itself for a client that dialled it, and the NAME
-    // kept beside it for a client that resolved that name and carries it as its host \u2014 both are
-    // values this load balancer published, so both reach it.
+    // HOST-STYLE: the NAME this load balancer published as its `DNSName`, carried as the
+    // request's host by a client that resolved it — on whatever endpoint of this emulator the
+    // request arrived, the port in that host naming the listener it addressed.
     if addressed.signed {
         return None;
     }
@@ -307,10 +341,7 @@ fn resolve<Eng: Send + Sync + 'static>(
     let (region, load_balancer_name) = store.regions.iter().find_map(|(region, records)| {
         records
             .values()
-            .find(|record| {
-                addresses_published_name(&record.dns_name, host)
-                    || addresses_published_name(&record.published_host, host)
-            })
+            .find(|record| addresses_published_name(&record.dns_name, host))
             .map(|record| (region.clone(), record.name.clone()))
     })?;
     Some(Resolved {
@@ -821,9 +852,10 @@ mod tests {
     /// one, and by host alone when it does not.
     #[test]
     fn a_published_name_is_addressed_as_it_was_published() {
-        // The rows span the two shapes a published `DNSName` takes — the `host:port` of the
-        // socket this emulator answers on, and the name Elastic Load Balancing's own zone
-        // would give — against the hosts a client can address each by.
+        // The rows span what a client can address a published value by: a name as it stands
+        // and with the port of the listener it means to reach appended, in either case, and
+        // an authority a value of this emulator's own is dialled at, which is the address of
+        // one socket and so is matched with its port.
         let cases: &[(&str, &str, bool)] = &[
             ("127.0.0.1:34567", "127.0.0.1:34567", true),
             ("127.0.0.1:34567", "127.0.0.1:9297", false),

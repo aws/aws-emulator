@@ -617,10 +617,10 @@ async fn one_name_in_two_regions_publishes_two_addresses() {
 /// RULE, the STORE half: the region and the name of a load balancer select a record WITHIN one
 /// store — this service's own on the engine the control plane wrote to — and never globally. The
 /// NAME a load balancer is minted is composed from its account, region, name and scheme, so two
-/// emulators of one process holding the same name in the same region mint the same name; each
-/// opens a socket of its OWN for its own record, publishes THAT socket as its address and answers
+/// emulators of one process holding the same name in the same region publish the same name; each
+/// opens a socket of its OWN for its own record and answers
 /// out of its OWN records, on a socket that hands what it accepts back to the emulator that
-/// opened it, and one holding no such record answers for the other's address not at all.
+/// opened it, and one holding no such record answers for the other's name not at all.
 #[tokio::test]
 async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() {
     let row = NameRow {
@@ -641,9 +641,9 @@ async fn a_published_address_is_answered_only_out_of_the_store_that_minted_it() 
          the record",
         row.what
     );
-    assert_ne!(
+    assert_eq!(
         here, elsewhere,
-        "case {:?}: each emulator publishes the socket IT opened for its own record",
+        "case {:?}: the name is the load balancer's, so both emulators publish it",
         row.what
     );
 
