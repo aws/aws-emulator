@@ -93,7 +93,16 @@
 //! per-operation telemetry the centralized sequence records — a request the gate
 //! refuses never enters that sequence, so it is counted nowhere, exactly as a request
 //! refused before dispatch is.
+//!
+//! ## Where the IAM decision lives
+//!
+//! Authorization is not a seam of this file either: every operation takes it itself,
+//! FIRST in its handler, through [`authorization::authorize`] — the one place this
+//! service resolves the calling principal, reads the policies in force on it and words
+//! the refusal, so a caller IAM does not permit is answered the modelled
+//! `AccessDeniedException` in the same sentence whichever operation it asked for.
 
+pub mod authorization;
 pub mod fhir_rest;
 pub mod non_rpc;
 pub mod rest_tagging;

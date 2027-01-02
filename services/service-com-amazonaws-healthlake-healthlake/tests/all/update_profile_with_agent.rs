@@ -36,15 +36,16 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_healthlake_healthlake::scaffolded::wire_http_status;
 use service_com_amazonaws_healthlake_healthlake::state::{
     agent_change_description, agent_nothing_to_confirm_message, agent_unoffered_option_message,
-    conversation_not_found_message, conversation_of_other_profile_message,
-    profile_version_not_found_message, AGENT_APPLY_OPTION, AGENT_DISCARD_OPTION,
+    conversation_not_found_message, conversation_of_other_profile_message, datastore_arn,
+    profile_arn, profile_version_not_found_message, AGENT_APPLY_OPTION, AGENT_DISCARD_OPTION,
     AGENT_ERROR_VALIDATION, AGENT_MESSAGE_TYPE_CONFIRMATION_RESPONSE, AGENT_MESSAGE_TYPE_NORMAL,
     DRAFT_PROFILE_VERSION,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::data_access_role_pass_role::{form_encode, xml_element};
 use crate::data_transformation_profile::{mapping, mapping_of, modelled_message, reported_mapping};
-use crate::fhir_datastore_lifecycle::{error_code, string_at};
+use crate::fhir_datastore_lifecycle::{error_code, error_message, string_at};
 
 /// The media type an event-stream body carries.
 const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
@@ -1308,5 +1309,531 @@ async fn a_turn_naming_a_conversation_the_profile_does_not_hold_is_refused() {
         progress.contains("Turn 2") && progress.contains(&other_id),
         "case {case:?}: the neighbour's conversation must continue under its own profile, \
          got {progress:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The IAM decision an operation of this service takes before it does any work.
+// ---------------------------------------------------------------------------
+//
+// RULE: every action this service models is IAM-authorized — a request is served only
+// where the policies in force on the principal its credentials name allow
+// `healthlake:<OperationName>` on the ARN of the resource the request addresses, and a
+// request they do not cover is refused with the modelled `AccessDeniedException` (HTTP
+// 403) in IAM's own implicit-deny sentence, before anything of this service's store is
+// read or written.
+//
+// The rows differ along what the rule generalises over: the operation (the agent turn,
+// the profile reads, the profile writes, the profile-scoped job start, and the data
+// store writes and job listings — both resource families and both reporting and
+// mutating calls), the document in force (none at all, a grant of another action of this
+// service, a grant of every action of it), and the principal (an assumed-role session
+// and the account's own published credential).
+
+/// The Region every signed call below names in its credential scope, and so the Region
+/// of every resource ARN the decision is taken on.
+const AUTHORIZED_REGION: &str = "us-east-1";
+
+/// The access key id the ACCOUNT's own published credential presents: a key neither the
+/// token service nor IAM holds a record for, which is the position AWS account root
+/// credentials are in.
+const ACCOUNT_CREDENTIAL: &str = "AKIDTEST";
+
+/// The IAM action namespace of this service, which is also its signing name.
+const ACTION_PREFIX: &str = "healthlake";
+
+/// This service, IAM and the token service over ONE engine, exactly as the assembled
+/// router mounts them, so the role, the inline policy and the session a row seeds are
+/// the records those services' own handlers hold.
+struct Authorized {
+    router: MultiServiceRouter,
+}
+
+impl Authorized {
+    fn new() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.register_service(
+            service_com_amazonaws_healthlake_healthlake::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(
+            service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        router.register_service(
+            service_com_amazonaws_sts_awssecuritytokenservicev20110615::EmulatedService::new(
+                engine,
+            ),
+        );
+        Self { router }
+    }
+
+    /// One awsJson1_0 call to this service signed as the principal `access_key_id`
+    /// names, answered as its status and its parsed body (`Null` for an event-stream
+    /// body, which is not JSON).
+    async fn call_as(&self, operation: &str, body: &Value, access_key_id: &str) -> (u16, Value) {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("content-type", "application/x-amz-json-1.0")
+            .header("x-amz-target", format!("HealthLake.{operation}"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={access_key_id}/20260101/{AUTHORIZED_REGION}/{ACTION_PREFIX}/\
+                     aws4_request, SignedHeaders=host;x-amz-target, Signature=0000"
+                ),
+            )
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("the request body serializes"),
+            ))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let payload = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+        (status, payload)
+    }
+
+    /// One call as the account's own published credential, which must succeed.
+    async fn as_account(&self, case: &str, operation: &str, body: &Value) -> Value {
+        let (status, payload) = self.call_as(operation, body, ACCOUNT_CREDENTIAL).await;
+        assert!(
+            (200..300).contains(&status),
+            "case {case:?}: {operation} as the account must succeed, got {status}: {payload}"
+        );
+        payload
+    }
+
+    /// One awsQuery form call to `signing_name` as the account's own credential,
+    /// answering the XML body it served.
+    async fn query(&self, case: &str, signing_name: &str, body: String) -> String {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", format!("{signing_name}.amazonaws.com"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential={ACCOUNT_CREDENTIAL}/20260101/{AUTHORIZED_REGION}/\
+                     {signing_name}/aws4_request, SignedHeaders=host, Signature=0000"
+                ),
+            )
+            .body(Bytes::from(body))
+            .expect("the request builds");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the {signing_name} call must answer 200, got {status} with {text}"
+        );
+        text
+    }
+
+    /// A role of this account whose only inline grant covers `actions` on every
+    /// resource (none at all when `actions` is empty), assumed under the session name
+    /// `session`: answered as the access key id of the session and the principal ARN
+    /// `sts:GetCallerIdentity` reports for it.
+    async fn role_session(
+        &self,
+        case: &str,
+        role: &str,
+        session: &str,
+        actions: &[&str],
+    ) -> (String, String) {
+        let created = self
+            .query(
+                case,
+                "iam",
+                format!(
+                    "Action=CreateRole&Version=2010-05-08&RoleName={}&AssumeRolePolicyDocument={}",
+                    form_encode(role),
+                    form_encode(&account_trust_policy())
+                ),
+            )
+            .await;
+        let role_arn = xml_element(&created, "Arn")
+            .unwrap_or_else(|| panic!("case {case:?}: CreateRole answers an Arn, got {created}"));
+        if !actions.is_empty() {
+            self.query(
+                case,
+                "iam",
+                format!(
+                    "Action=PutRolePolicy&Version=2010-05-08&RoleName={}&PolicyName=inline&\
+                     PolicyDocument={}",
+                    form_encode(role),
+                    form_encode(&grant(actions))
+                ),
+            )
+            .await;
+        }
+        let assumed = self
+            .query(
+                case,
+                "sts",
+                format!(
+                    "Action=AssumeRole&Version=2011-06-15&RoleArn={}&RoleSessionName={}",
+                    form_encode(&role_arn),
+                    form_encode(session)
+                ),
+            )
+            .await;
+        let access_key_id = xml_element(&assumed, "AccessKeyId").unwrap_or_else(|| {
+            panic!("case {case:?}: AssumeRole answers an AccessKeyId, got {assumed}")
+        });
+        let principal = xml_element(&assumed, "Arn").unwrap_or_else(|| {
+            panic!("case {case:?}: AssumeRole answers the assumed-role Arn, got {assumed}")
+        });
+        (access_key_id, principal)
+    }
+
+    /// A profile holding one mapping file, answered as its `ProfileId`.
+    async fn profile_of(&self, case: &str, name: &str) -> String {
+        let created = self
+            .as_account(
+                case,
+                "CreateDataTransformationProfile",
+                &json!({
+                    "ProfileName": name,
+                    "SourceFormat": "CCDA",
+                    "Source": { "ProfileMapping": { "ProfileMapping": {
+                        "sections/allergies.map": "AllergyIntolerance <- allergy",
+                    } } },
+                }),
+            )
+            .await;
+        string_at(&created, "ProfileId")
+    }
+
+    /// A FHIR data store, answered as its `DatastoreId`.
+    async fn datastore_of(&self, case: &str) -> String {
+        let created = self
+            .as_account(case, "CreateFHIRDatastore", &json!({ "DatastoreTypeVersion": "R4" }))
+            .await;
+        string_at(&created, "DatastoreId")
+    }
+}
+
+/// The trust policy a role carries so the account's own credential may assume it: the
+/// account root named as the principal of `sts:AssumeRole`.
+fn account_trust_policy() -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id()) },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string()
+}
+
+/// An identity-based policy allowing `actions` on every resource.
+fn grant(actions: &[&str]) -> String {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": "*" }],
+    })
+    .to_string()
+}
+
+/// IAM's implicit-deny sentence: who was refused, which action, which resource, and
+/// which of IAM's rules refused it. Spelled out here rather than read back from the
+/// helper the gate calls, so the wording is pinned independently of it.
+fn implicit_deny(principal: &str, action: &str, resource: &str) -> String {
+    format!(
+        "User: {principal} is not authorized to perform: {action} on resource: {resource} \
+         because no identity-based policy allows the {action} action"
+    )
+}
+
+/// One row of the authorization table: the operation, the request body it is driven
+/// with, and the ARN of the resource that request addresses.
+struct Addressed {
+    operation: &'static str,
+    body: Value,
+    resource: String,
+}
+
+/// Every operation of this service that addresses one resource by the id its request
+/// carries, each with a body the model accepts.
+fn addressed_operations(profile_id: &str, datastore_id: &str) -> Vec<Addressed> {
+    let profile = profile_arn(AUTHORIZED_REGION, profile_id);
+    let datastore = datastore_arn(AUTHORIZED_REGION, datastore_id);
+    let row = |operation: &'static str, body: Value, resource: &str| Addressed {
+        operation,
+        body,
+        resource: resource.to_string(),
+    };
+    vec![
+        row(
+            "UpdateProfileWithAgent",
+            json!({
+                "ProfileId": profile_id,
+                "InputMessage": {
+                    "Body": "List the FHIR resource types this mapping emits.",
+                    "Type": AGENT_MESSAGE_TYPE_NORMAL,
+                },
+            }),
+            &profile,
+        ),
+        row(
+            "GetDataTransformationProfile",
+            json!({ "ProfileId": profile_id }),
+            &profile,
+        ),
+        row(
+            "ListDataTransformationProfileVersions",
+            json!({ "ProfileId": profile_id }),
+            &profile,
+        ),
+        row(
+            "UpdateDataTransformationProfile",
+            json!({
+                "ProfileId": profile_id,
+                "ProfileMapping": { "sections/allergies.map": "AllergyIntolerance <- allergy" },
+            }),
+            &profile,
+        ),
+        row(
+            "PublishDataTransformationProfile",
+            json!({ "ProfileId": profile_id, "SourceFormat": "CCDA" }),
+            &profile,
+        ),
+        row(
+            "DeleteDataTransformationProfile",
+            json!({ "ProfileId": profile_id }),
+            &profile,
+        ),
+        row(
+            "StartDataTransformationJob",
+            json!({
+                "ProfileId": profile_id,
+                "ClientToken": "authorization-row",
+                "DataAccessRoleArn": format!(
+                    "arn:aws:iam::{}:role/transformation", engine::emulator_account_id()
+                ),
+                "InputDataConfig": { "S3Uri": "s3://transform-in-bucket" },
+                "OutputDataConfig": { "S3Configuration": {
+                    "S3Uri": "s3://transform-out-bucket",
+                    "KmsKeyId": "1234abcd-12ab-34cd-56ef-1234567890ab",
+                } },
+            }),
+            &profile,
+        ),
+        row(
+            "UpdateFHIRDatastore",
+            json!({ "DatastoreId": datastore_id, "DatastoreName": "renamed" }),
+            &datastore,
+        ),
+        row(
+            "DeleteFHIRDatastore",
+            json!({ "DatastoreId": datastore_id }),
+            &datastore,
+        ),
+        row(
+            "ListFHIRImportJobs",
+            json!({ "DatastoreId": datastore_id }),
+            &datastore,
+        ),
+        row(
+            "ListFHIRExportJobs",
+            json!({ "DatastoreId": datastore_id }),
+            &datastore,
+        ),
+    ]
+}
+
+/// RULE: a principal whose identity-based policies do not allow the action is refused
+/// with the modelled `AccessDeniedException`, and one whose policies allow every action
+/// of this service is never refused on authorization — for every operation that
+/// addresses a resource by the id its request carries, in both resource families.
+#[tokio::test]
+async fn identity_policies_decide_every_resource_addressed_operation() {
+    let case = "the identity-based decision";
+    let healthlake = Authorized::new();
+    let profile_id = healthlake.profile_of(case, "authorization").await;
+    let datastore_id = healthlake.datastore_of(case).await;
+
+    // A session whose only grant is ONE read of this service: every other action falls
+    // to IAM's implicit deny, and that read itself is served.
+    let (reader_key, reader) = healthlake
+        .role_session(
+            case,
+            "profile-reader-role",
+            "profile-reader",
+            &["healthlake:GetDataTransformationProfile"],
+        )
+        .await;
+    // A session granted every action of this service, which authorization never refuses.
+    let (operator_key, _) = healthlake
+        .role_session(case, "operator-role", "operator", &["healthlake:*"])
+        .await;
+    // A session carrying no policy at all: nothing grants it anything.
+    let (stranger_key, stranger) = healthlake
+        .role_session(case, "stranger-role", "stranger", &[])
+        .await;
+
+    for addressed in addressed_operations(&profile_id, &datastore_id) {
+        let action = format!("{ACTION_PREFIX}:{}", addressed.operation);
+        let granted_to_reader = addressed.operation == "GetDataTransformationProfile";
+
+        for (who, key, principal) in [
+            ("the reader session", &reader_key, &reader),
+            ("a session with no policy", &stranger_key, &stranger),
+        ] {
+            let case = format!("{} as {who}", addressed.operation);
+            let (status, payload) = healthlake
+                .call_as(addressed.operation, &addressed.body, key)
+                .await;
+            if granted_to_reader && who == "the reader session" {
+                assert!(
+                    !error_code(&payload).contains("AccessDenied"),
+                    "case {case:?}: the granted action must not be refused on authorization, \
+                     got {status}: {payload}"
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, error_code(&payload).as_str()),
+                (wire_http_status(403), "AccessDeniedException"),
+                "case {case:?}: an action no policy allows must be refused 403 \
+                 AccessDeniedException, got {status}: {payload}"
+            );
+            assert_eq!(
+                error_message(&payload),
+                implicit_deny(principal, &action, &addressed.resource),
+                "case {case:?}: expected IAM's implicit-deny sentence, got {payload}"
+            );
+        }
+
+        // The same call under a grant of every action of this service reaches the
+        // operation's own answer, whatever that answer is: no authorization refusal.
+        let case = format!("{} as the operator session", addressed.operation);
+        let (status, payload) = healthlake
+            .call_as(addressed.operation, &addressed.body, &operator_key)
+            .await;
+        assert!(
+            !error_message_of(&payload).contains("is not authorized to perform"),
+            "case {case:?}: a grant of every action of this service must not be refused on \
+             authorization, got {status}: {payload}"
+        );
+    }
+}
+
+/// The `message` of an error envelope, or the empty string for a body carrying none —
+/// what a row asserts on when the answer may legitimately be a success.
+fn error_message_of(payload: &Value) -> String {
+    for member in ["Message", "message"] {
+        if let Some(text) = payload.get(member).and_then(Value::as_str) {
+            return text.to_string();
+        }
+    }
+    String::new()
+}
+
+/// RULE: a refused agent turn is INERT — the profile's content and its version are
+/// exactly what they were before the call, and no conversation is opened for it.
+#[tokio::test]
+async fn a_refused_agent_turn_leaves_the_profile_untouched() {
+    let case = "a refused agent turn";
+    let healthlake = Authorized::new();
+    let profile_id = healthlake.profile_of(case, "inert").await;
+    let (reader_key, reader) = healthlake
+        .role_session(
+            case,
+            "profile-reader-role",
+            "profile-reader",
+            &["healthlake:GetDataTransformationProfile"],
+        )
+        .await;
+
+    // The grant IS live for the action it names, which is how the session is known to
+    // reach the emulator with its identity resolved.
+    let before = healthlake
+        .as_account(case, "GetDataTransformationProfile", &json!({ "ProfileId": profile_id }))
+        .await;
+    let (status, read_back) = healthlake
+        .call_as(
+            "GetDataTransformationProfile",
+            &json!({ "ProfileId": profile_id }),
+            &reader_key,
+        )
+        .await;
+    assert_eq!(
+        (status, string_at(&read_back, "ProfileId").as_str()),
+        (200, profile_id.as_str()),
+        "case {case:?}: the granted read must be served, got {status}: {read_back}"
+    );
+
+    let (status, refused) = healthlake
+        .call_as(
+            "UpdateProfileWithAgent",
+            &json!({
+                "ProfileId": profile_id,
+                "InputMessage": {
+                    "Body": "List the FHIR resource types this mapping emits.",
+                    "Type": AGENT_MESSAGE_TYPE_NORMAL,
+                },
+            }),
+            &reader_key,
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        (wire_http_status(403), "AccessDeniedException"),
+        "case {case:?}: the turn must be refused 403 AccessDeniedException, got {status}: \
+         {refused}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        implicit_deny(
+            &reader,
+            &format!("{ACTION_PREFIX}:UpdateProfileWithAgent"),
+            &profile_arn(AUTHORIZED_REGION, &profile_id)
+        ),
+        "case {case:?}: expected IAM's implicit-deny sentence, got {refused}"
+    );
+
+    let after = healthlake
+        .as_account(case, "GetDataTransformationProfile", &json!({ "ProfileId": profile_id }))
+        .await;
+    assert_eq!(
+        (after["ProfileMapping"].clone(), after["Version"].clone()),
+        (before["ProfileMapping"].clone(), before["Version"].clone()),
+        "case {case:?}: a refused turn must leave the profile's mapping and version \
+         untouched, got {after}"
+    );
+    assert_eq!(
+        after["ChangeDescription"], before["ChangeDescription"],
+        "case {case:?}: a refused turn must record no change description, got {after}"
+    );
+}
+
+/// RULE: the account's own published credential holds no IAM policies and owns its
+/// resources, so the agent turn it asks for is served.
+#[tokio::test]
+async fn the_accounts_own_credential_is_served_the_turn() {
+    let case = "the account's own credential";
+    let healthlake = Authorized::new();
+    let profile_id = healthlake.profile_of(case, "account").await;
+    let (status, payload) = healthlake
+        .call_as(
+            "UpdateProfileWithAgent",
+            &json!({
+                "ProfileId": profile_id,
+                "InputMessage": { "Body": "a change", "Type": AGENT_MESSAGE_TYPE_NORMAL },
+            }),
+            ACCOUNT_CREDENTIAL,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the account's own credential must be served the turn, got {status}: \
+         {payload}"
     );
 }

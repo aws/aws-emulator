@@ -236,7 +236,10 @@ impl Emulator {
 /// `value` as an `application/x-www-form-urlencoded` field: everything but the
 /// unreserved characters percent-encoded, which is how an awsQuery client writes a
 /// policy document into a form body.
-fn form_encode(value: &str) -> String {
+///
+/// `pub(crate)` because the identity-authorization suite drives IAM and STS over the
+/// same awsQuery wire, so a form body is written exactly one way in this crate's tests.
+pub(crate) fn form_encode(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -250,7 +253,9 @@ fn form_encode(value: &str) -> String {
 }
 
 /// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+///
+/// `pub(crate)` beside [`form_encode`], and for the same reason.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();
@@ -580,6 +585,32 @@ async fn the_refusal_names_the_principal_the_credential_speaks_for() {
         )
         .await;
     let (access_key_id, user_arn) = emulator.user_with_key("an IAM user of the account", "authoring-user").await;
+    // That user is GRANTED the action it calls. Every action of this service is
+    // IAM-authorized ([`crate::update_profile_with_agent`] pins that rule), so without
+    // the grant the submission would be refused for the action itself and never reach
+    // the question this test is about: which principal the `iam:PassRole` refusal blames.
+    emulator
+        .iam(
+            "an IAM user of the account",
+            "PutUserPolicy",
+            &[
+                ("UserName", "authoring-user".to_string()),
+                ("PolicyName", "start-transformation-jobs".to_string()),
+                (
+                    "PolicyDocument",
+                    json!({
+                        "Version": "2012-10-17",
+                        "Statement": [{
+                            "Effect": "Allow",
+                            "Action": "healthlake:StartDataTransformationJob",
+                            "Resource": "*",
+                        }],
+                    })
+                    .to_string(),
+                ),
+            ],
+        )
+        .await;
 
     // The callers the rows span: the account's own published credential (a request
     // carrying none resolves to it) and an IAM user holding its own access key.

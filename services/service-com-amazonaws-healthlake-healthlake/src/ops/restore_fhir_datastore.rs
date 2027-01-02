@@ -173,6 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS decides authorization at the IAM layer, ahead of the service looking at
+        // what the request named, so the policies in force on the calling principal
+        // decide this action on the data store the restore reads from before any record
+        // is read or minted.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::datastore_resource(ctx, &input.source_datastore_id),
+        )
+        .map_err(RestoreFHIRDatastoreErrorModeled::AccessDeniedException)?;
         // The store lock is taken and dropped inside `restore`, so the publication below
         // reaches EventBridge with no lock of this service held.
         let output = self.restore(input, ctx)?;

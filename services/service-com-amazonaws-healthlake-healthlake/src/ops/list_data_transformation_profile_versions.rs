@@ -152,9 +152,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // This operation reports; `ctx` carries nothing it needs, because a
-        // profile's versions are the same for every caller.
-        let _ = ctx;
+        // AWS decides authorization at the IAM layer, ahead of the service looking at
+        // what the request named, so the policies in force on the calling principal
+        // decide this action on the profile the request addresses before any record is
+        // read.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::profile_resource(ctx, &input.profile_id),
+        )
+        .map_err(ListDataTransformationProfileVersionsErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server(
                 "the HealthLake data transformation profile registry is unavailable",

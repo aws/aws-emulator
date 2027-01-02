@@ -153,6 +153,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // AWS decides authorization at the IAM layer, ahead of the service looking at
+        // what the request named, so the policies in force on the calling principal
+        // decide this action on the data store the request addresses before any record
+        // is read or written.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::datastore_resource(ctx, &input.datastore_id),
+        )
+        .map_err(DeleteFHIRDatastoreErrorModeled::AccessDeniedException)?;
         // The store lock is taken and dropped inside `start_deletion`, so the
         // publication below reaches EventBridge with no lock of this service held.
         let output = self.start_deletion(input)?;

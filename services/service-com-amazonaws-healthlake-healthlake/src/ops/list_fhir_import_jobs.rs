@@ -164,7 +164,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
+        // AWS decides authorization at the IAM layer, ahead of the service looking at
+        // what the request named, so the policies in force on the calling principal
+        // decide this action on the data store this listing is scoped to before any
+        // record is read.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::service::authorization::datastore_resource(ctx, &input.datastore_id),
+        )
+        .map_err(ListFHIRImportJobsErrorModeled::AccessDeniedException)?;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListFHIRImportJobsErrorModeled::InternalServerException(
                 InternalServerException {

@@ -14,6 +14,12 @@
 //! the output shape itself out of ([`service_common::event_stream::INITIAL_RESPONSE_EVENT`]),
 //! before any frame of the union.
 //!
+//! The turn is served only to a principal IAM allows it to: the policies in force on
+//! the calling principal are evaluated for this action on the profile's own ARN before
+//! any agent work happens ([`crate::service::authorization`]), and a caller they do not
+//! cover is answered the modelled `AccessDeniedException` with the profile, its content
+//! and its version untouched.
+//!
 //! ## The loop the model describes
 //!
 //! `AgentInputMessage.Type` is `normal` or `confirmation_response`, and
@@ -211,10 +217,24 @@ impl<Eng: Send + Sync + 'static> UpdateProfileWithAgent<Eng> {
         &self,
         protocol: &dyn ServerHttpProtocol,
         req: &Request,
+        ctx: &OperationContext<'_>,
     ) -> Result<Response, UpdateProfileWithAgentError> {
         let input: UpdateProfileWithAgentInput =
             deserialize_request(protocol, req, &UpdateProfileWithAgentInput::SCHEMA)
                 .map_err(validation)?;
+
+        // AWS decides authorization at the IAM layer, ahead of the service looking at
+        // what the request named, so the policies in force on the calling principal
+        // decide this action on the profile the turn is about BEFORE any agent work
+        // happens: a refused call reads no conversation, records no turn and leaves the
+        // profile's content and version exactly as they stand.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            UPDATE_PROFILE_WITH_AGENT,
+            &crate::service::authorization::profile_resource(ctx, &input.profile_id),
+        )
+        .map_err(UpdateProfileWithAgentErrorModeled::AccessDeniedException)?;
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server(
@@ -491,7 +511,7 @@ impl<Eng: Send + Sync + 'static> service_common::event_stream::EventStreamOperat
             ) {
                 return refused;
             }
-            let response = match self.respond(protocol, req) {
+            let response = match self.respond(protocol, req, ctx) {
                 Ok(response) => response,
                 Err(error) => error_response(protocol, &error),
             };
