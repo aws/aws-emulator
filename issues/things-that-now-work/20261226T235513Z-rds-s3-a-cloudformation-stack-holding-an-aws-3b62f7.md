@@ -34,3 +34,42 @@ Actual:   no terminal StackStatus is reported; the caller is killed while still 
 1. CreateStack with a template declaring: AWS::S3::Bucket (BucketName from a parameter); AWS::IAM::Role whose AssumeRolePolicyDocument trusts Service export.rds.amazonaws.com, carrying an inline policy for s3:PutObject*, s3:GetObject*, s3:ListBucket, s3:DeleteObject*, s3:GetBucketLocation on the bucket and its objects; AWS::KMS::Key granting that role kms:CreateGrant/kms:DescribeKey; and AWS::RDS::DBInstance (Engine postgres, DBInstanceClass db.t3.micro, AllocatedStorage 20, BackupRetentionPeriod 0, PubliclyAccessible false).
 2. Poll DescribeStacks for a terminal StackStatus and read the stack Outputs. The emulator never reports a terminal status.
 3. On the real service, after CREATE_COMPLETE: CreateDBSnapshot on the stack's instance settles 'available'; StartExportTask with S3BucketName set to a bucket that was never created is refused with InvalidS3BucketFault and the message above; DescribeExportTasks(ExportTaskIdentifier=<that id>) returns no task; and the identical StartExportTask against the stack's bucket is accepted.
+
+## Resolution
+
+Cause 1 does not reproduce against this code base, and this file is moved on the evidence of the
+emulator's own suites. The replay still grades nothing for the check — its process is killed at the
+harness's 60 s budget with no call, no expected value and no actual value, and the report carries no
+replay key — so it states nothing about any answer this emulator gave; what it records as the
+emulator's behaviour ("the stack never settles") is an inference drawn from that timeout.
+
+What the suites show, each re-run while resolving this file:
+
+* the estate the check stands its scenario up with — `AWS::S3::Bucket` named by a parameter, an
+  `AWS::IAM::Role` trusting `export.rds.amazonaws.com` with the export policy, an `AWS::KMS::Key`
+  whose policy grants that role `kms:CreateGrant`/`kms:DescribeKey` (so the key DEPENDS on the
+  role), and an `AWS::RDS::DBInstance` (postgres, db.t3.micro, AllocatedStorage 20,
+  BackupRetentionPeriod 0, PubliclyAccessible false) — reaches `CREATE_COMPLETE`, publishes
+  `ExportRoleArn`/`ExportKmsKeyArn`/`GoodBucketName`/`DbInstanceId`, and the whole chain behind it
+  is then served: the manual snapshot settles `available`, `StartExportTask` for a destination the
+  object store holds no bucket under is refused ON THE CALL with HTTP 400, `InvalidS3BucketFault`
+  and "The S3 bucket <name> isn't valid. Either it isn't located in the current AWS Region or it
+  doesn't exist.", recording no task, and the identical export to the stack's own bucket is accepted
+  and settles at `COMPLETE`
+  (`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_s3_export_estate_stack.rs`
+  and `.../rds_s3_export_estate_named_by_parameters.rs`, 6 tests, about 21 s);
+* the same deploy over the binary a client STARTS, behind a front door that verifies every
+  signature, with the refusal leg crossing it
+  (`core/router/tests/all/cloudformation_rds_stack_settles_without_being_read.rs`, about 7 s), and
+  the estate's teardown
+  (`core/router/tests/all/cloudformation_rds_export_estate_teardown.rs`, about 5 s).
+
+Added with this resolution:
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/rds_s3_export_estate_named_by_the_stack.rs`,
+which pins the one shape of the check's own template that no suite covered: an estate whose export
+role and DB instance state NO physical name, so CloudFormation names them itself and a client learns
+what they became only from the stack's `Outputs` — which is why the check reads `ExportRoleArn` and
+`DbInstanceId` out of them — with `AllocatedStorage` stated as a JSON number rather than a string.
+Its four rows span which of the two resources the template names; every row deploys, settles,
+publishes the identities the owning services minted, and drives the snapshot and both exports to the
+same answers the named estate gives.
