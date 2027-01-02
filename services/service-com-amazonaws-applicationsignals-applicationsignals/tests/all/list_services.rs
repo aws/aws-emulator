@@ -608,51 +608,52 @@ async fn the_account_selector_selects_this_account_or_nothing() {
 }
 
 /// A time range that does not run forwards is refused with `ValidationException` (HTTP 400)
-/// and the one sentence naming the two bounds it was given.
+/// and this operation's own sentence: the requirement stated as fixed text, naming neither
+/// bound it was given.
 ///
 /// The rows differ along the relation between the bounds (inverted, equal), the wire form
 /// they were sent in (epoch seconds, RFC-3339 `date-time`) and the calendar date the bounds
 /// fall on — epoch second 1000000000 is 2001-09-09 01:46:40 UTC, 946684800 2000-01-01 — so
-/// the sentence is pinned as the answer to every such period rather than to one of them.
+/// the sentence is pinned as the answer to every such period rather than to one of them: the
+/// SAME sentence for every row, with nothing of the request in it. The sibling suite
+/// `period_ordering_refusal.rs` pins it against the reads that word the other sentence.
 #[tokio::test]
 async fn a_range_that_does_not_run_forwards_is_refused() {
-    // The message names the period it refused: the bounds printed as calendar dates in UTC,
-    // the way a Java-based validation layer prints a `Date`
-    // (`period_ordering_refusal.rs` walks the rendering over the calendar).
+    /// The whole message this read refuses such a period with — fixed text end to end.
+    const REFUSAL: &str = "Start time cannot be later than the end time";
+
+    // Each row also carries the two bounds printed as calendar dates in UTC, the rendering a
+    // read that NAMES its period uses, so every row can assert those do NOT appear here.
     let cases = [
         (
             "inverted, epoch seconds",
             "1788660000",
             "1788650000",
-            "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
-             Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
+            ["Sun Sep 06 02:00:00 UTC 2026", "Sat Sep 05 23:13:20 UTC 2026"],
         ),
         (
             "inverted, date-time",
             "2026-09-06T02%3A00%3A00Z",
             "2026-09-05T23%3A13%3A20Z",
-            "Invalid start time Sun Sep 06 02:00:00 UTC 2026 and end time \
-             Sat Sep 05 23:13:20 UTC 2026 provided: start time must be before end time",
+            ["Sun Sep 06 02:00:00 UTC 2026", "Sat Sep 05 23:13:20 UTC 2026"],
         ),
         (
             "equal bounds span no time",
             "1000000000",
             "1000000000",
-            "Invalid start time Sun Sep 09 01:46:40 UTC 2001 and end time \
-             Sun Sep 09 01:46:40 UTC 2001 provided: start time must be before end time",
+            ["Sun Sep 09 01:46:40 UTC 2001", "Sun Sep 09 01:46:40 UTC 2001"],
         ),
         (
             "inverted across a year boundary",
             "946684800",
             "946598400",
-            "Invalid start time Sat Jan 01 00:00:00 UTC 2000 and end time \
-             Fri Dec 31 00:00:00 UTC 1999 provided: start time must be before end time",
+            ["Sat Jan 01 00:00:00 UTC 2000", "Fri Dec 31 00:00:00 UTC 1999"],
         ),
     ];
 
     let router = router();
     seed(&router).await;
-    for (case, start, end, message) in cases {
+    for (case, start, end, printed_bounds) in cases {
         let (status, answer) = call(
             &router,
             "GET",
@@ -664,12 +665,18 @@ async fn a_range_that_does_not_run_forwards_is_refused() {
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} with {answer:?}"
         );
+        let message = answer["message"].as_str().unwrap_or_default();
         assert_eq!(
-            answer["message"].as_str(),
-            Some(message),
-            "case {case:?}: expected the ordering refusal, got {:?}",
-            answer["message"]
+            message, REFUSAL,
+            "case {case:?}: expected {REFUSAL:?}, got {message:?}"
         );
+        for named in printed_bounds {
+            assert!(
+                !message.contains(named),
+                "case {case:?}: expected a refusal naming neither bound, got {named:?} in \
+                 {message:?}"
+            );
+        }
         assert!(
             answer.get("StartTime").is_none() && answer.get("ServiceSummaries").is_none(),
             "case {case:?}: a refusal carries no window and no summaries, got {answer:?}"

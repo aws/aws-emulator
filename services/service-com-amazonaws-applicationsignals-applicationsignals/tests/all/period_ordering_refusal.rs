@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end coverage of the ONE sentence every time-ranged read refuses a period that does
-//! not run forwards with, and of how that sentence names the period.
+//! End-to-end coverage of the sentence each time-ranged read refuses a period that does not
+//! run forwards with, and of how that sentence names — or does not name — the period.
 //!
-//! The rule under test: a read whose requested period does not run forwards is refused with
-//! `ValidationException` (HTTP 400) and one sentence naming the two bounds it was given —
+//! The rule under test: every such read refuses the same periods, with
+//! `ValidationException` (HTTP 400), but the SENTENCE belongs to the operation, not to the
+//! check. Two wordings are served here. A read that NAMES the period it refused answers
 //! `Invalid start time <start> and end time <end> provided: start time must be before end
 //! time`, with each bound printed as a calendar date in UTC (`Sun Sep 06 02:00:00 UTC 2026`),
-//! the way a Java-based validation layer prints a `Date`. So the sentence reads the same for
-//! every read that takes a period and for whichever documented wire form the instants arrived
-//! in — the epoch-seconds number a JSON body carries or the RFC-3339 `date-time` a query
-//! string carries — while the two bounds it names are the period the caller asked about.
+//! the way a Java-based validation layer prints a `Date`. A read that STATES the requirement
+//! answers `Start time cannot be later than the end time` — fixed text end to end, with no
+//! instant, member name or limit of the request interpolated into it. Driving both over one
+//! table of periods is what pins the wordings APART: the same refused period, answered
+//! operation by operation, so neither sentence can become the other.
 //!
-//! The rows span what the rendering has to hold over: instants across the calendar
-//! (every second month of a year, a leap day, midnight and a non-midnight time of day),
-//! instants before the epoch, and an instant carrying a sub-second part — which the calendar
-//! rendering drops, so both bounds of that row read alike. Each row also pins the other half
-//! of the rule: the RFC-3339 `date-time` the request spelled its bounds in appears nowhere in
-//! the message.
+//! The rows span what the wordings have to hold over: instants across the calendar (every
+//! second month of a year, a leap day, midnight and a non-midnight time of day), instants
+//! before the epoch, and an instant carrying a sub-second part — which the calendar rendering
+//! drops, so both bounds of that row read alike. Each row also pins the other half of the
+//! rule: the RFC-3339 `date-time` the request spelled its bounds in appears nowhere in either
+//! message, and the calendar dates appear nowhere in the stated requirement.
 //!
-//! The operations are driven in pairs so BOTH bindings of the period are covered: `GetService`
-//! and `ListServices` take it in the query string, `ListServiceStates` and `ListEntityEvents`
-//! in the JSON body.
+//! The operations are driven so BOTH bindings of the period are covered: `GetService`,
+//! `ListServices` and `ListAuditFindings` take it in the query string, `ListServiceStates`
+//! and `ListEntityEvents` in the JSON body.
 //!
 //! The rows and the request helpers are this suite's, and the sibling suite that pins the
 //! instants a SERVED read states (`stated_instant_rendering`) drives the same rows through
@@ -41,14 +43,30 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 /// The region in [`AUTHORIZATION`].
 const REGION: &str = "eu-west-2";
 
-/// The sentence a period that does not run forwards is refused with, for a period running
-/// from `start` to `end`: the fixed halves around the two bounds, each printed as a calendar
-/// date in UTC (the `dated` rendering each row carries).
-fn ordering_refusal(start: &Instant, end: &Instant) -> String {
-    format!(
-        "Invalid start time {} and end time {} provided: start time must be before end time",
-        start.dated, end.dated
-    )
+/// The whole sentence a read that STATES the requirement refuses such a period with: fixed
+/// text, the same for every period and every caller.
+const REQUIREMENT_STATED: &str = "Start time cannot be later than the end time";
+
+/// How one read words its refusal of a period that does not run forwards.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Wording {
+    /// The refusal NAMES the period: both bounds printed as calendar dates in UTC.
+    NamingThePeriod,
+    /// The refusal STATES the requirement and names neither bound.
+    StatingTheRequirement,
+}
+
+/// The message `wording` refuses the period running from `start` to `end` with: for the
+/// period-naming wording the fixed halves around the two bounds, each printed as a calendar
+/// date in UTC (the `dated` rendering each row carries); for the other, the fixed sentence.
+fn ordering_refusal(wording: Wording, start: &Instant, end: &Instant) -> String {
+    match wording {
+        Wording::NamingThePeriod => format!(
+            "Invalid start time {} and end time {} provided: start time must be before end time",
+            start.dated, end.dated
+        ),
+        Wording::StatingTheRequirement => REQUIREMENT_STATED.to_string(),
+    }
 }
 
 /// A router with just this service mounted on a fresh engine.
@@ -259,14 +277,21 @@ pub(crate) fn query_value(instant: &Instant) -> String {
     instant.date_time.replace(':', "%3A")
 }
 
-/// Assert one refusal: the sentence naming the two bounds as calendar dates, and neither the
-/// epoch seconds nor the RFC-3339 form the request spelled them in.
-fn assert_ordering_refusal(case: &str, refused: &Case, status: u16, answer: &Value) {
+/// Assert one refusal: the sentence `wording` words it with, never the RFC-3339 form the
+/// request spelled its bounds in, and — where the requirement is merely stated — none of the
+/// request's instants in any rendering at all.
+fn assert_ordering_refusal(
+    case: &str,
+    refused: &Case,
+    wording: Wording,
+    status: u16,
+    answer: &Value,
+) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected HTTP 400, got {status} with {answer:?}"
     );
-    let expected = ordering_refusal(&refused.start, &refused.end);
+    let expected = ordering_refusal(wording, &refused.start, &refused.end);
     let message = answer["message"].as_str().unwrap_or_default();
     assert_eq!(
         message, expected,
@@ -275,19 +300,34 @@ fn assert_ordering_refusal(case: &str, refused: &Case, status: u16, answer: &Val
     for instant in [&refused.start, &refused.end] {
         assert!(
             !message.contains(instant.date_time),
-            "case {case:?}: expected the refusal to name the instants as calendar dates, \
-             got {:?} in {message:?}",
+            "case {case:?}: expected the refusal not to spell an instant the way the request \
+             did, got {:?} in {message:?}",
             instant.date_time
         );
+        if wording == Wording::StatingTheRequirement {
+            assert!(
+                !message.contains(instant.dated),
+                "case {case:?}: expected a refusal naming neither bound, got {:?} in \
+                 {message:?}",
+                instant.dated
+            );
+        }
     }
 }
 
-/// Every refused period earns the one sentence from the reads that bind the period to the
-/// QUERY STRING — so the instants cross the wire in the RFC-3339 `date-time` form.
+/// Every refused period earns its operation's OWN sentence from the reads that bind the
+/// period to the QUERY STRING — so the instants cross the wire in the RFC-3339 `date-time`
+/// form. `ListServices` states the requirement where its two siblings name the period, over
+/// the very same periods.
 #[tokio::test]
-async fn a_query_bound_period_that_does_not_run_forwards_earns_one_sentence() {
+async fn a_query_bound_period_that_does_not_run_forwards_earns_its_own_sentence() {
     let router = router();
     let entity = service_entity("checkout");
+    let audited = json!({
+        "AuditTargets": [{ "Type": "service", "Data": { "Service": {
+            "Type": "Service", "Name": "checkout", "Environment": "prod"
+        }}}]
+    });
     for refused in cases() {
         let window = format!(
             "StartTime={}&EndTime={}",
@@ -295,20 +335,38 @@ async fn a_query_bound_period_that_does_not_run_forwards_earns_one_sentence() {
             query_value(&refused.end)
         );
         let calls = [
-            ("GetService", "POST", format!("/service?{window}"), true),
-            ("ListServices", "GET", format!("/services?{window}"), false),
+            (
+                "GetService",
+                "POST",
+                format!("/service?{window}"),
+                Some(json!({ "KeyAttributes": entity.clone() })),
+                Wording::NamingThePeriod,
+            ),
+            (
+                "ListAuditFindings",
+                "POST",
+                format!("/auditFindings?{window}"),
+                Some(audited.clone()),
+                Wording::NamingThePeriod,
+            ),
+            (
+                "ListServices",
+                "GET",
+                format!("/services?{window}"),
+                None,
+                Wording::StatingTheRequirement,
+            ),
         ];
-        for (operation, method, uri, needs_entity) in calls {
+        for (operation, method, uri, body, wording) in calls {
             let case = format!("{operation} with {}", refused.case);
-            let body = needs_entity.then(|| json!({ "KeyAttributes": entity }));
             let (status, answer) = call(&router, method, &uri, body).await;
-            assert_ordering_refusal(&case, &refused, status, &answer);
+            assert_ordering_refusal(&case, &refused, wording, status, &answer);
         }
     }
 }
 
-/// The same sentence for the same instants from the reads that bind the period to the JSON
-/// BODY — so the instants cross the wire as epoch seconds instead.
+/// The period-naming sentence for the same instants from the reads that bind the period to
+/// the JSON BODY — so the instants cross the wire as epoch seconds instead.
 #[tokio::test]
 async fn a_body_bound_period_that_does_not_run_forwards_earns_one_sentence() {
     let router = router();
@@ -324,7 +382,7 @@ async fn a_body_bound_period_that_does_not_run_forwards_earns_one_sentence() {
         for (operation, path, body) in calls {
             let case = format!("{operation} with {}", refused.case);
             let (status, answer) = call(&router, "POST", path, Some(body)).await;
-            assert_ordering_refusal(&case, &refused, status, &answer);
+            assert_ordering_refusal(&case, &refused, Wording::NamingThePeriod, status, &answer);
         }
     }
 }

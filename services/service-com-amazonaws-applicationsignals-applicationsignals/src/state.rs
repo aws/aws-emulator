@@ -3010,9 +3010,33 @@ pub fn same_exclusion_window(left: &ExclusionWindow, right: &ExclusionWindow) ->
 // The time range every time-ranged read takes
 // =============================================================================
 
-/// The ONE sentence every time-ranged read of this service refuses a period that does not run
-/// forwards with: the two instants it was asked for, each printed as a calendar date in UTC,
-/// around the requirement they broke.
+/// Whether a requested `StartTime`/`EndTime` pair is a period this service reports over.
+///
+/// Every operation that takes the pair documents it as a period to report over
+/// (`smithy_query(query="operation", operation="GetService")`: both members `@required`),
+/// and a period runs forwards. The comparison is STRICT: a window whose start equals its end
+/// spans no time at all, so it is refused like an inverted one rather than reported over as
+/// an empty period. It is made on the same instant key every window comparison in this module
+/// uses ([`instant_nanos`]), so a pair a read refuses and a pair a projection reports over are
+/// ordered by one rule — and since the rule is one comparison, every read of this service
+/// refuses exactly the same set of periods, whatever SENTENCE it words that refusal with.
+pub fn period_runs_forwards(start_time: &DateTime, end_time: &DateTime) -> bool {
+    instant_nanos(start_time) < instant_nanos(end_time)
+}
+
+/// The sentence one refused period is worded with where the service STATES the requirement
+/// and names nothing of the request: fixed text end to end, the same for every period and
+/// every caller.
+///
+/// Which of the two wordings a read answers with is the READ's, not this module's
+/// ([`time_range_refusal_stating_the_requirement`] against
+/// [`time_range_refusal_naming_the_period`]), so the wording one operation words cannot
+/// become the wording another words.
+const PERIOD_MUST_RUN_FORWARDS: &str = "Start time cannot be later than the end time";
+
+/// The sentence one refused period is worded with where the service NAMES the period it
+/// refused: the two instants it was asked for, each printed as a calendar date in UTC, around
+/// the requirement they broke.
 ///
 /// The fixed halves are `Invalid start time `, ` and end time ` and
 /// ` provided: start time must be before end time`; the variable halves are the period's own
@@ -3020,27 +3044,39 @@ pub fn same_exclusion_window(left: &ExclusionWindow, right: &ExclusionWindow) ->
 /// (`Sun Sep 06 02:00:00 UTC 2026` — [`::service_common::validation::printed_instant`], the
 /// one home for that rendering), so a client reads back the period it asked about. The
 /// requirement is stated STRICTLY — `must be before` — which is the relation
-/// [`time_range_refusal`] tests.
+/// [`period_runs_forwards`] tests.
 fn period_does_not_run_forwards(start_time: &DateTime, end_time: &DateTime) -> String {
     let start = ::service_common::validation::printed_instant(start_time);
     let end = ::service_common::validation::printed_instant(end_time);
     format!("Invalid start time {start} and end time {end} provided: start time must be before end time")
 }
 
-/// The refusal a `StartTime`/`EndTime` pair earns, or `None` when the range is one this
-/// service serves.
+/// The refusal a `StartTime`/`EndTime` pair earns from a read that STATES the requirement,
+/// or `None` when the period is one this service serves.
 ///
-/// Every operation that takes the pair documents it as a period to report over
-/// (`smithy_query(query="operation", operation="GetService")`: both members `@required`),
-/// and a period runs forwards: the real service refuses one that does not with
-/// `ValidationException` and the one sentence above ([`period_does_not_run_forwards`]).
+/// The refused set is [`period_runs_forwards`]; the wording is the fixed sentence
+/// ([`PERIOD_MUST_RUN_FORWARDS`]), with no instant, member name or limit of the request
+/// interpolated into it.
+pub fn time_range_refusal_stating_the_requirement(
+    start_time: &DateTime,
+    end_time: &DateTime,
+) -> Option<String> {
+    if period_runs_forwards(start_time, end_time) {
+        return None;
+    }
+    Some(PERIOD_MUST_RUN_FORWARDS.to_string())
+}
+
+/// The refusal a `StartTime`/`EndTime` pair earns from a read that NAMES the period it
+/// refused, or `None` when the period is one this service serves.
 ///
-/// The comparison is STRICT: a window whose start equals its end spans no time at all, so it
-/// is refused like an inverted one rather than reporting over an empty period. It is made on
-/// the same instant key every window comparison in this module uses ([`instant_nanos`]), so a
-/// pair this refuses and a pair a projection reports over are ordered by one rule.
-pub fn time_range_refusal(start_time: &DateTime, end_time: &DateTime) -> Option<String> {
-    if instant_nanos(start_time) < instant_nanos(end_time) {
+/// The refused set is [`period_runs_forwards`] — the same set the sibling wording refuses —
+/// and the wording is the period-naming sentence ([`period_does_not_run_forwards`]).
+pub fn time_range_refusal_naming_the_period(
+    start_time: &DateTime,
+    end_time: &DateTime,
+) -> Option<String> {
+    if period_runs_forwards(start_time, end_time) {
         return None;
     }
     Some(period_does_not_run_forwards(start_time, end_time))
@@ -3062,7 +3098,7 @@ pub fn time_range_refusal(start_time: &DateTime, end_time: &DateTime) -> Option<
 /// absent, and a window entirely in the future observes nothing at all.
 ///
 /// Both bounds are compared on the module's one instant key ([`instant_nanos`]), the same
-/// one [`time_range_refusal`] orders a requested range by and
+/// one [`period_runs_forwards`] orders a requested range by and
 /// [`ChangeRecord::inside`] places a recorded change by: a window this admits an SLO over
 /// and a window a change read reports that SLO's writes in are therefore decided by one
 /// comparison at one resolution, so an SLO created a fraction of a microsecond after the

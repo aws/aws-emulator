@@ -174,8 +174,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        if let Some(message) = crate::state::time_range_refusal(&input.start_time, &input.end_time)
-        {
+        // The refusal is worded the way the real service words it for THIS operation: this
+        // read STATES the requirement in one fixed sentence and names neither bound of the
+        // request in it, where the audit read names the period it refused. The wording is
+        // the read's own, so neither operation's sentence can become the other's.
+        if let Some(message) = crate::state::time_range_refusal_stating_the_requirement(
+            &input.start_time,
+            &input.end_time,
+        ) {
             return Err(refused(message));
         }
 

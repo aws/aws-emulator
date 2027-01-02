@@ -194,7 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        if let Some(message) = crate::state::time_range_refusal(&input.start_time, &input.end_time)
+        // The refusal is worded the way the real service words it for THIS operation: this
+        // read NAMES the period it refused, printing both bounds it was asked for.
+        if let Some(message) =
+            crate::state::time_range_refusal_naming_the_period(&input.start_time, &input.end_time)
         {
             return Err(refused(message));
         }
