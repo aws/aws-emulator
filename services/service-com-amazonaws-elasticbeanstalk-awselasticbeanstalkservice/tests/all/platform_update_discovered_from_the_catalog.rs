@@ -3,13 +3,13 @@
 //! The managed platform catalog as a client that only reads the API sees it,
 //! driven end to end over the service's awsQuery HTTP surface.
 //!
-//! RULE under test: `ListPlatformVersions` names the version Elastic Beanstalk
-//! RECOMMENDS for each published
-//! platform branch — one `Ready` summary per branch, carrying
+//! RULE under test: `ListPlatformVersions` names every version each published
+//! platform branch offers — a `Ready` summary for the release Elastic Beanstalk
+//! RECOMMENDS for that branch, carrying
 //! `PlatformLifecycleState` `Recommended`, which
 //! `PlatformSummary$PlatformLifecycleState` documents as "Possible values:
-//! `recommended` | empty" — while a release that version superseded is named by no listing and
-//! served in full under its own ARN, carrying no
+//! `recommended` | empty", beside a `Ready` summary for each release that version
+//! superseded, which is served in full under its own ARN and carries no
 //! value at all, "supported but isn't the recommended one for its branch".
 //!
 //! Why it matters beyond the listing: a client picking a platform takes the
@@ -156,11 +156,11 @@ async fn versions_of(emulator: &Emulator, branch_name: &str) -> Vec<Listed> {
     summaries(&answer)
 }
 
-/// RULE: every supported branch that publishes a platform version is listed at the one
-/// `Ready` platform version it recommends, which carries the recommended state — a branch has
-/// a single recommended platform version.
+/// RULE: every supported branch that publishes a platform version is listed at every
+/// `Ready` version it publishes, exactly one of which — the one it recommends — carries
+/// the recommended state, since a branch has a single recommended platform version.
 #[tokio::test]
-async fn every_supported_branch_is_listed_at_the_ready_version_it_recommends() {
+async fn every_supported_branch_is_listed_at_every_ready_version_it_publishes() {
     let emulator = Emulator::new();
 
     let mut branches_with_versions = 0usize;
@@ -175,12 +175,12 @@ async fn every_supported_branch_is_listed_at_the_ready_version_it_recommends() {
         }
         branches_with_versions += 1;
 
-        // The version the service's own catalog RECOMMENDS for the branch is the one row of
-        // the listing, and it is launchable.
+        // Every version the service's own catalog PUBLISHES for the branch is a row of
+        // the listing, and every one of them is launchable.
         let expected: Vec<String> = eb::state::SOLUTION_STACKS
             .iter()
             .filter(|stack| stack.branch_name == case)
-            .map(|stack| stack.platform_version.to_string())
+            .flat_map(|stack| stack.published_versions())
             .collect();
         let listed: Vec<String> = versions
             .iter()
@@ -188,7 +188,7 @@ async fn every_supported_branch_is_listed_at_the_ready_version_it_recommends() {
             .collect();
         assert_eq!(
             listed, expected,
-            "case {case:?}: a listing names the version a branch recommends, got {versions:?}"
+            "case {case:?}: a listing names every version a branch publishes, got {versions:?}"
         );
         for version in &versions {
             assert_eq!(

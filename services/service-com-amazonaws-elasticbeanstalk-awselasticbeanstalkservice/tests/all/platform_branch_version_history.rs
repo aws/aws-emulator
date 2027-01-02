@@ -3,16 +3,17 @@
 //! A platform branch's VERSION HISTORY as a client reads it over the wire, driven
 //! end to end over the service's awsQuery HTTP surface.
 //!
-//! The rule under test: a listing names the ONE platform version its branch
-//! recommends. `PlatformSummary$PlatformLifecycleState` is documented "Possible
+//! The rule under test: a listing names EVERY version its branch publishes, and
+//! exactly one of them is the version the branch recommends.
+//! `PlatformSummary$PlatformLifecycleState` is documented "Possible
 //! values: `recommended` | empty. If an empty value is returned, the platform
 //! version is supported but isn't the recommended one for its branch", and a
 //! branch "has a single recommended platform version, typically the most recent
-//! one" — so a supported branch is ONE `Ready` row carrying that state, while the
-//! still-supported release it superseded is served under its own ARN, which is the
-//! upgrade path a client reads and the version an environment runs when a platform
-//! update is available to it (`tests/all/platform_update_availability.rs` pins that
-//! half).
+//! one" — so a branch that has published more than one release serves SEVERAL
+//! `Ready` rows, the newest carrying that state and each release it superseded
+//! carrying none. Those superseded rows are the upgrade path a client reads and
+//! the version an environment runs when a platform update is available to it
+//! (`tests/all/platform_update_availability.rs` pins that half).
 //!
 //! Every row here is discovered over the WIRE — the branches from
 //! `ListPlatformBranches`, the versions from `ListPlatformVersions` — so the rule is
@@ -159,46 +160,80 @@ fn by_branch(versions: Vec<Listed>) -> BTreeMap<String, Vec<Listed>> {
     grouped
 }
 
-/// Assert the rule over one branch's rows: exactly one `Ready` version, the branch's
-/// recommended one, and the release it superseded named by no row of the listing — that
-/// release is served under its own ARN instead.
-fn holds_for_branch(case: &str, branch_name: &str, versions: &[Listed]) {
+/// Assert the rule over one branch's rows: every version the branch publishes is a
+/// `Ready` row, exactly one of them — the highest — carries the recommended state,
+/// and each release that one superseded is a row of its own carrying no state.
+/// Returns how many `Ready` rows the branch served.
+fn holds_for_branch(case: &str, branch_name: &str, versions: &[Listed]) -> usize {
     let row = &format!("{case}: {branch_name}");
     let ready: Vec<&Listed> = versions
         .iter()
         .filter(|version| version.status == READY)
         .collect();
+    assert!(
+        !ready.is_empty(),
+        "case {row:?}: a branch an account can deploy on serves at least one {READY} version, got \
+         {versions:?}"
+    );
+    let recommended: Vec<&Listed> = ready
+        .iter()
+        .filter(|version| version.lifecycle_state == RECOMMENDED)
+        .copied()
+        .collect();
     assert_eq!(
-        ready.len(),
+        recommended.len(),
         1,
-        "case {row:?}: a branch is listed at the version it recommends, so it must serve exactly \
-         one {READY} version, got {versions:?}"
+        "case {row:?}: a branch has a single recommended platform version, got {versions:?}"
     );
-    let recommended = ready[0];
-    assert_eq!(
-        recommended.lifecycle_state, RECOMMENDED,
-        "case {row:?}: the one version a listing names for a branch is its recommended one, got \
-         {:?}",
-        recommended.lifecycle_state
-    );
+    let recommended = recommended[0];
+    for version in &ready {
+        if version.version == recommended.version {
+            continue;
+        }
+        assert_eq!(
+            version.lifecycle_state, "",
+            "case {row:?}: a version that is not the branch's recommended one carries no \
+             PlatformLifecycleState, got {:?}",
+            version.lifecycle_state
+        );
+        assert!(
+            orders_below(&version.version, &recommended.version),
+            "case {row:?}: the superseded {:?} must order below the recommended {:?}",
+            version.version,
+            recommended.version
+        );
+    }
+    // The release the recommended one superseded is still offered, so a client
+    // reading this branch finds it beside the recommended one rather than having
+    // to know its ARN: that pair is what makes a platform update available.
     if let Some(superseded) = superseded_of(branch_name) {
         assert!(
             orders_below(&superseded, &recommended.version),
             "case {row:?}: the older sibling {superseded:?} must order below the recommended {:?}",
             recommended.version
         );
-        assert!(
-            !versions
-                .iter()
-                .any(|version| version.version == superseded),
-            "case {row:?}: the release the recommended one superseded is no row of a listing, got \
-             {versions:?}"
+        let listed = ready
+            .iter()
+            .find(|version| version.version == superseded)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {row:?}: the release the recommended one superseded is a {READY} row of \
+                     the listing, got {versions:?}"
+                )
+            });
+        assert_eq!(
+            listed.lifecycle_state, "",
+            "case {row:?}: the superseded release is supported but not recommended, so it carries \
+             no PlatformLifecycleState, got {:?}",
+            listed.lifecycle_state
         );
     }
+    ready.len()
 }
 
 /// The release the current version of `branch_name` superseded, read off the service's own
-/// catalog — the release a listing no longer names and an environment can still run.
+/// catalog — the release a listing names beside the recommended one and an environment
+/// can still run.
 fn superseded_of(branch_name: &str) -> Option<String> {
     eb::state::SOLUTION_STACKS
         .iter()
@@ -228,6 +263,7 @@ async fn every_supported_branch_serves_its_version_history() {
 
     // Reading 1: one branch's own listing, for every supported branch there is.
     let mut with_versions = 0usize;
+    let mut with_several_ready = 0usize;
     for branch_name in &supported {
         let case = "PlatformBranchName = the branch";
         let versions = served(
@@ -248,12 +284,22 @@ async fn every_supported_branch_serves_its_version_history() {
             continue;
         }
         with_versions += 1;
-        holds_for_branch(case, branch_name, &versions);
+        if holds_for_branch(case, branch_name, &versions) > 1 {
+            with_several_ready += 1;
+        }
     }
     assert!(
         with_versions > 1,
         "case \"catalog spread\": expected several supported branches to publish versions, got \
          {with_versions}"
+    );
+    // And the rule is not vacuous: a branch that has published more than one
+    // release serves them all, which is what a client looking for a version below
+    // its branch's recommended one reads.
+    assert!(
+        with_several_ready > 1,
+        "case \"catalog spread\": expected several supported branches to serve two or more {READY} \
+         versions, got {with_several_ready}"
     );
 
     // Reading 2: the `Ready` listing grouped by branch — how a client looks for
@@ -283,8 +329,7 @@ async fn every_supported_branch_serves_its_version_history() {
             };
             asserted += 1;
             holds_for_branch(case, branch_name, versions);
-        }
-        assert_eq!(
+        }        assert_eq!(
             asserted, with_versions,
             "case {case:?}: expected this reading to serve every supported branch that publishes \
              versions, got {asserted} of {with_versions}"

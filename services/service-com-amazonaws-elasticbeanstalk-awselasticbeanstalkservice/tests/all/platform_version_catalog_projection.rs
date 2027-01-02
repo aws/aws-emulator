@@ -172,24 +172,11 @@ async fn summary_of(
     members.remove(0)
 }
 
-/// Every version a LISTING names, as `(the branch's catalog row, that version)`: the
-/// version each branch RECOMMENDS — "each platform branch has a single recommended platform
-/// version, typically the most recent one" — which is one row per branch. A subset of
-/// [`published_catalog`]: the release a current one superseded is published (addressed by
-/// ARN, described in full, launchable) without being listed.
-fn listed_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
-    eb::state::SOLUTION_STACKS
-        .iter()
-        .map(|stack| (stack, stack.platform_version.to_string()))
-        .collect()
-}
-
 /// Every version the catalog PUBLISHES, as `(the branch's catalog row, that version)`:
 /// each branch's current release and the one it superseded
 /// (`SolutionStack::published_versions`), flattened so every published version is one row
-/// of the tables below. Both are addressed by ARN and described in full; only the current
-/// one is the recommended one, and only that one is named by a listing
-/// ([`listed_catalog`]).
+/// of the tables below. Both are named by a listing, addressed by ARN and described in
+/// full; only the current one is the branch's recommended one.
 fn published_catalog() -> Vec<(&'static eb::state::SolutionStack, String)> {
     eb::state::SOLUTION_STACKS
         .iter()
@@ -275,7 +262,7 @@ fn catalog_pairs(pairs: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
 async fn every_published_version_summarises_its_catalog_record() {
     let emulator = Emulator::new();
 
-    for (stack, platform_version) in listed_catalog() {
+    for (stack, platform_version) in published_catalog() {
         let case = &format!("{} v{platform_version}", stack.branch_name);
         let (branch_state, tiers) = branch_of(&emulator, stack.branch_name);
         let summary = summary_of(&emulator, stack.branch_name, &platform_version, case).await;
@@ -531,7 +518,7 @@ async fn the_two_calls_report_one_record_and_reading_it_changes_nothing() {
             .branch_name,
     ];
 
-    for (stack, platform_version) in listed_catalog()
+    for (stack, platform_version) in published_catalog()
         .into_iter()
         .filter(|(stack, _)| rows.contains(&stack.branch_name))
     {
@@ -664,8 +651,8 @@ async fn a_filter_term_on_a_projected_member_selects_by_the_catalog() {
             holds: |_stack, _tiers, _version| false,
         },
         // The version life-cycle state, in the spelling the response carries and
-        // in the lower-case one `PlatformFilter$Values` documents: the version a
-        // listing names for a branch is the one that branch recommends.
+        // in the lower-case one `PlatformFilter$Values` documents: of the versions
+        // a listing names for a branch, the one that branch recommends.
         FilterCase {
             case: "PlatformLifecycleState = Recommended",
             attribute: "PlatformLifecycleState",
@@ -707,7 +694,7 @@ async fn a_filter_term_on_a_projected_member_selects_by_the_catalog() {
             .into_iter()
             .map(str::to_string)
             .collect();
-        let mut expected: Vec<String> = listed_catalog()
+        let mut expected: Vec<String> = published_catalog()
             .into_iter()
             .filter(|(stack, version)| {
                 let (_, tiers) = branch_of(&emulator, stack.branch_name);

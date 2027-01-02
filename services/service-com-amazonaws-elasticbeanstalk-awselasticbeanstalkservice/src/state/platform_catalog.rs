@@ -2498,15 +2498,17 @@ pub fn platform_branch_named<'a>(
 /// rather than copied into the store, where it would go stale against the
 /// region the caller signed for.
 ///
-/// A listing names the version each branch RECOMMENDS — "each platform branch has
-/// a single recommended platform version, typically the most recent one" — one row
-/// per branch ([`SolutionStack::platform_version`]), which
-/// `PlatformSummary$PlatformLifecycleState` reports as `recommended`
-/// ([`PLATFORM_LIFECYCLE_RECOMMENDED`]). The release that version SUPERSEDED is a
-/// platform version the service still serves in full — it keeps its own
-/// `PlatformArn`, stays `Ready`, resolves ([`managed_platform_version`]), is
-/// describable and stays launchable, which is what makes a minor platform update
-/// available to an environment running it — but it is not a row of this listing.
+/// A listing names EVERY version the catalog publishes for a branch
+/// ([`SolutionStack::published_versions`]): the release the branch recommends and
+/// the release(s) that one superseded, which stay `Ready`, keep their own
+/// `PlatformArn`, resolve ([`managed_platform_version`]) and stay launchable —
+/// which is what makes a minor platform update available to an environment
+/// running one. Only the newest of them is the branch's recommended one — "each
+/// platform branch has a single recommended platform version, typically the most
+/// recent one" — so only that row carries
+/// `PlatformSummary$PlatformLifecycleState` ([`PLATFORM_LIFECYCLE_RECOMMENDED`])
+/// and a superseded row carries no state at all, the documented "supported but
+/// isn't the recommended one for its branch" value.
 ///
 /// Every member the catalog states is projected — the platform's category, the
 /// operating system it runs on, the add-ons it supports, its branch and the
@@ -2525,8 +2527,13 @@ pub fn managed_platform_listings(
             let branch = platform_branch_named(branches, stack.branch_name)?;
             Some((stack, branch))
         })
-        .map(|(stack, branch)| {
-            listed_platform_version(region, stack, branch, stack.platform_version.to_string())
+        .flat_map(|(stack, branch)| {
+            stack
+                .published_versions()
+                .into_iter()
+                .map(move |platform_version| {
+                    listed_platform_version(region, stack, branch, platform_version)
+                })
         })
         .collect()
 }
