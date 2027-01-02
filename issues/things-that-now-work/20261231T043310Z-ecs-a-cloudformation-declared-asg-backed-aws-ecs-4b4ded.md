@@ -9,6 +9,34 @@ Issue-Commit: fd3d67240ef5f4da2458fb1826b6a8bf321f3702
 
 # ecs: a CloudFormation-declared ASG-backed AWS::ECS::CapacityProvider still never becomes usable for RunTask — the deploy → container-instance-registration → RunTask(capacityProviderStrategy) → RUNNING chain never reaches an observable end state
 
+## Resolution
+
+The one cause this issue carries is ALREADY SERVED by the code base it was re-read against: the
+check `ecs.deploy-ecs-capacity-provider-cfn-usable-for-run-task` replays PASSED. A stack holding an
+ASG-backed capacity provider and its cluster association does reach `CREATE_COMPLETE`, the group's
+machine does register as an `ACTIVE`, agent-connected container instance of the cluster, and
+`RunTask` with that `capacityProviderStrategy` does place an `EC2` task on it that reaches
+`RUNNING` with that instance's `containerInstanceArn`. The chain stays pinned by
+`services/service-com-amazonaws-cloudformation-cloudformation/tests/all/ecs_capacity_provider_stack_registers_its_container_instance.rs`
+(the stack half, including the teardown to `DELETE_COMPLETE`),
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/asg_backed_provider_capacity_runs_a_task.rs`
+(what the group's launch says about the cluster, and the shape of the strategy) and
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/asg_provider_capacity_on_a_busy_account.rs`
+(the same estate while the account already runs other capacity).
+
+Added with this resolution, spanning the pair none of those tables varied — how many machines the
+associated group holds and how many tasks one run through the provider's strategy asks for:
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/asg_provider_fleet_carries_its_run.rs`.
+
+The second trace listed here, `ecs.e2e-daemon-instance-join-schedules-task-consequence`, is not a
+cause of this issue (its Description names one cause and one check) and carries no replay key of
+it. It ends at its own 60 s budget and is owned by the open issues
+`20270102T064022Z-ecs-2-net-new-causes-updatecontaineragent-accepts-an.md`,
+`20270101T115053Z-ecs-the-managed-instances-daemon-no-demand-scenario-cccfe8.md` and
+`20270101T035420Z-ecs-the-managed-instances-daemon-no-demand-scenario.md`; the surface it describes
+is pinned by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/daemon_without_demand_settles.rs`.
+
 > _Note: this issue was identified against the code base at commit `fd3d67240ef5f4da2458fb1826b6a8bf321f3702`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
