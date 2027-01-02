@@ -115,7 +115,7 @@ fn error_message(body: &Value) -> String {
 }
 
 /// A `GetIceServerConfig` body.
-fn ice_body(arn: &str) -> String {
+pub(crate) fn ice_body(arn: &str) -> String {
     serde_json::json!({ "ChannelARN": arn, "ClientId": "viewer-1" }).to_string()
 }
 
@@ -131,7 +131,7 @@ fn offer_body(arn: &str, sender: &str, payload: &str) -> String {
 
 /// The `IceServerList` of a served answer, asserted to carry one entry per relay this service
 /// offers, each with its `Uris`, `Username` and `Password`.
-fn ice_servers(case: &str, body: &Value) -> Vec<Value> {
+pub(crate) fn ice_servers(case: &str, body: &Value) -> Vec<Value> {
     let servers = body
         .get("IceServerList")
         .and_then(Value::as_array)
@@ -162,7 +162,7 @@ fn ice_servers(case: &str, body: &Value) -> Vec<Value> {
 
 /// The credential a served answer carries, which is the CHANNEL's: two answers carrying the
 /// same one came from the same channel record.
-fn credential(case: &str, body: &Value) -> (String, String) {
+pub(crate) fn credential(case: &str, body: &Value) -> (String, String) {
     let servers = ice_servers(case, body);
     let first = &servers[0];
     (

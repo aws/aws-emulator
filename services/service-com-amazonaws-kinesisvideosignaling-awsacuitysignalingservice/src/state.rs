@@ -16,7 +16,9 @@
 //! `DeleteSignalingChannel` calls [`forget_channel_of`]) on this store, which is the one
 //! registry both planes read, so a channel the control plane reports as existing is a
 //! channel this data plane serves. An ARN that is not in the registry is a
-//! `ResourceNotFoundException`, never a success.
+//! `ResourceNotFoundException`, never a success — and so is an ARN naming a channel INSTANCE
+//! the registry saw deleted ([`retired_instance`]), because an ARN names one instance and a
+//! channel created later under the same name is a different one.
 //!
 //! Beside the registry the store holds the channels' live WebSocket data plane: the socket
 //! every channel is reached at for each side of a channel ([`wss_endpoint`]) and, per
@@ -33,6 +35,8 @@ pub mod authorization;
 pub mod relay_address;
 /// The Alexa offers a channel holds for the master that connects next.
 pub mod retained_offer;
+/// The channel instances this registry has seen deleted.
+pub mod retired_instance;
 /// The peers attached to one channel, and the frames routed between them.
 pub mod session;
 /// The address every channel's WebSocket data plane is reached at.
@@ -44,6 +48,7 @@ pub use relay_address::{relay_authority, relay_uris, turn_uris, OFFERED_RELAYS};
 pub use retained_offer::{
     RetainedOffer, RetainedOffers, MAX_RETAINED_OFFERS_PER_CHANNEL, MAX_RETAINED_OFFER_BYTES,
 };
+pub use retired_instance::{RetiredInstance, RetiredInstances, MAX_RETIRED_INSTANCES};
 pub use session::{Attachment, ChannelSession, PeerConnection};
 pub use wss_endpoint::{ensure_wss_endpoint, AnnouncedRole, SignalingEndpoint, WSS_SCHEME};
 
@@ -126,6 +131,11 @@ pub const DEFAULT_MESSAGE_TTL_SECS: i32 = 60;
 /// the only segment of it that identifies a resource. The ACCOUNT stays part of the key
 /// because this one registry is shared by every plane of this emulator: an ARN naming another
 /// account's resource names no channel this account created.
+///
+/// The trailing creation time is not part of the key, but it IS part of a channel's identity:
+/// an ARN names one resource INSTANCE, so the instances this registry has seen deleted are
+/// remembered beside it ([`retired_instance`]) and an ARN carrying a retired instance's
+/// creation time resolves to nothing, whatever is held under that name now.
 pub type ChannelKey = (String, String);
 
 /// Per-service state for com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice. A handler reaches it through [`service_state`].
@@ -139,6 +149,10 @@ pub struct ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
     /// the first `WSS` endpoint resolution for that role ([`ensure_wss_endpoint`]) and held
     /// for the life of the store, so an announced address never moves under a client.
     pub wss_endpoints: BTreeMap<AnnouncedRole, SignalingEndpoint>,
+    /// The channel INSTANCES this registry has seen deleted, by the creation time their own
+    /// ARNs carried ([`retired_instance`]): an ARN naming one of them resolves to nothing,
+    /// even once a channel of the same name exists again.
+    pub retired: RetiredInstances,
 }
 
 /// Why a channel ARN in a request did not resolve to a channel record.
@@ -174,8 +188,31 @@ impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
         if self.channels.len() >= MAX_CHANNELS && !self.channels.contains_key(&key) {
             return false;
         }
-        self.channels.insert(key, channel);
+        let minted = RetiredInstance::new(key.clone(), channel.creation_id.clone());
+        // The instance being registered EXISTS, so it is not a retired one: whatever this
+        // registry remembers about that identity, the channel just created resolves.
+        self.retired.revive(&minted);
+        if let Some(replaced) = self.channels.insert(key, channel) {
+            // A record held under that name is replaced by a channel of the SAME name with a
+            // creation time of its own, i.e. a LATER instance; the one it replaces no longer
+            // exists, so its ARN stops resolving as every deleted instance's does.
+            if replaced.creation_id != minted.creation_id {
+                let key = replaced.key();
+                self.retired
+                    .retire(RetiredInstance::new(key, replaced.creation_id));
+            }
+        }
         true
+    }
+
+    /// Whether `parsed` names a channel instance this registry saw DELETED
+    /// ([`retired_instance`]).
+    ///
+    /// An ARN names one resource instance, so an ARN carrying a retired instance's creation
+    /// time resolves to nothing — not to the channel a later create put under that same name.
+    #[must_use]
+    fn names_retired_instance(&self, parsed: &ChannelArn) -> bool {
+        self.retired.holds(&RetiredInstance::of(parsed))
     }
 
     /// The channel `arn` names, for a reporting read.
@@ -184,8 +221,18 @@ impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
     /// verbatim string, so a caller that rebuilt the ARN — from a Region in its own
     /// configuration, from a template that writes the resource-type word, or with a
     /// placeholder creation time — reaches the channel it named.
+    ///
+    /// That tolerance never revives a DELETED instance: an ARN whose creation time is one a
+    /// deleted instance of this name was minted with names that instance and nothing else, so
+    /// it is `NotFound` even while a later channel of the same name is live
+    /// ([`Self::names_retired_instance`]).
     pub fn resolve_channel(&self, arn: &str) -> Result<&SignalingChannel, ChannelLookupError> {
         let parsed = ChannelArn::parse(arn).ok_or(ChannelLookupError::MalformedArn)?;
+        if self.names_retired_instance(&parsed) {
+            return Err(ChannelLookupError::NotFound {
+                channel_name: parsed.name,
+            });
+        }
         self.channels
             .get(&parsed.key())
             .ok_or(ChannelLookupError::NotFound {
@@ -200,6 +247,11 @@ impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
         arn: &str,
     ) -> Result<&mut SignalingChannel, ChannelLookupError> {
         let parsed = ChannelArn::parse(arn).ok_or(ChannelLookupError::MalformedArn)?;
+        if self.names_retired_instance(&parsed) {
+            return Err(ChannelLookupError::NotFound {
+                channel_name: parsed.name,
+            });
+        }
         self.channels
             .get_mut(&parsed.key())
             .ok_or(ChannelLookupError::NotFound {
@@ -221,14 +273,28 @@ impl ComAmazonawsKinesisvideosignalingAwsacuitysignalingserviceState {
 
     /// Drop the channel `arn` names, which is what the control plane deleting it does.
     ///
-    /// Keyed as every other lookup of this registry is ([`ChannelKey`]). Every peer attached
-    /// to the channel goes with the record, so a viewer or master that was signaling over a
-    /// deleted channel is forgotten and its socket task ends on its next frame.
+    /// Keyed as every other lookup of this registry is ([`ChannelKey`]), and refused for the
+    /// same reason one is: an ARN naming an instance already retired deletes nothing, so a
+    /// stale ARN cannot take out the channel a later create put under that name. Every peer
+    /// attached to the channel goes with the record, so a viewer or master that was signaling
+    /// over a deleted channel is forgotten and its socket task ends on its next frame.
+    ///
+    /// The instance removed is REMEMBERED as deleted ([`retired_instance`]), so the ARN it was
+    /// minted as never resolves again.
     pub fn forget_channel(&mut self, arn: &str) -> bool {
         let Some(parsed) = ChannelArn::parse(arn) else {
             return false;
         };
-        self.channels.remove(&parsed.key()).is_some()
+        if self.names_retired_instance(&parsed) {
+            return false;
+        }
+        let Some(removed) = self.channels.remove(&parsed.key()) else {
+            return false;
+        };
+        let key = removed.key();
+        self.retired
+            .retire(RetiredInstance::new(key, removed.creation_id));
+        true
     }
 }
 

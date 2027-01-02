@@ -5,19 +5,20 @@
 //!
 //! The rule these cases assert, one level above the recorded exchange:
 //!
-//! > A channel on this data plane is identified by the ACCOUNT and the CHANNEL NAME its
-//! > `ChannelARN` carries and not by the verbatim ARN string — the Region field, the
-//! > resource-type word and the trailing creation time are not segments it resolves by — and
-//! > the `Answer` of `SendAlexaOfferToMaster` carries ONLY what a master peer attached to that
-//! > channel sent back for this sender ("this API returns the SDP answer from the connected
-//! > master. If the master is not connected to the signaling channel, redelivery requests are
-//! > made until the message expires" —
-//! > `smithy_query(query="doc",shape="SendAlexaOfferToMaster")`). So an
+//! > A `ChannelARN` names one channel INSTANCE. A request is resolved by the ACCOUNT and the
+//! > CHANNEL NAME its ARN carries and not by the verbatim ARN string — the Region field, the
+//! > resource-type word and a creation time no instance of that name was minted with are not
+//! > segments it resolves by — but an instance that has been DELETED stays deleted: the ARN it
+//! > was minted as resolves to nothing for the rest of the emulator's life, even once a channel
+//! > of the same name exists again under an ARN of its own. And the `Answer` of
+//! > `SendAlexaOfferToMaster` carries ONLY what a master peer attached to that channel sent
+//! > back for this sender ("this API returns the SDP answer from the connected master. If the
+//! > master is not connected to the signaling channel, redelivery requests are made until the
+//! > message expires" — `smithy_query(query="doc",shape="SendAlexaOfferToMaster")`). So an
 //! > offer to a registered channel nothing is attached to as master is ACCEPTED with HTTP 200
-//! > carrying no answer value; an ARN whose channel name no channel carries — never created,
-//! > or deleted — is refused 404 `ResourceNotFoundException` naming the channel by the NAME
-//! > its own ARN carries; and once a channel of that name exists again, the ARN of the earlier
-//! > incarnation reaches it.
+//! > carrying no answer value, and an ARN that resolves to no channel — a name nothing was ever
+//! > created under, or an instance that was deleted — is refused 404
+//! > `ResourceNotFoundException` naming the channel by the NAME its own ARN carries.
 //!
 //! The rows span what the rule generalises over: the channel-name forms an ARN carries, the
 //! region, account and creation id each ARN states, the retention the channel was created
@@ -41,7 +42,14 @@ use signaling::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+// A `GetIceServerConfig` body, and the credential a served answer carries, are read with the
+// sibling suite's own helpers rather than with a second copy of them: `credential` asserts one
+// entry per offered relay on the way past, and two answers carrying the same credential came
+// from the same channel record.
+use crate::channel_resolution_by_name::{credential, ice_body};
+
 const SEND_ALEXA_OFFER_TO_MASTER: &str = "/v1/send-alexa-offer-to-master";
+const GET_ICE_SERVER_CONFIG: &str = "/v1/get-ice-server-config";
 
 /// The emulator a case drives: the shared engine, and a router carrying this one service.
 fn emulator() -> (Arc<InMemoryEngine>, MultiServiceRouter) {
@@ -193,19 +201,24 @@ struct Row {
     /// The ARN of the channel created afterwards under the same name, with its own
     /// creation id.
     live_arn: &'static str,
+    /// An ARN of the live channel's name carrying a creation time NO instance of it was ever
+    /// minted with: the segment this plane does not resolve by, so it reaches the live
+    /// channel.
+    unminted_arn: &'static str,
     /// `SingleMasterConfiguration$MessageTtlSeconds` the live channel is created with.
     message_ttl_secs: i32,
     /// The answer a master attached to the live channel sends, if one is attached at all.
     master_answer: Option<String>,
 }
 
-/// RULE: a channel is the account and NAME its ARN carries. An offer to a registered channel
-/// with no master attached is accepted with no answer value; an ARN whose channel name nothing
-/// is registered under is 404 `ResourceNotFoundException` named by the channel name out of
-/// that very ARN, and once a channel of that name exists again the earlier incarnation's ARN
-/// reaches it.
+/// RULE: a `ChannelARN` names one channel INSTANCE. An offer to a registered channel with no
+/// master attached is accepted with no answer value; an ARN that resolves to no channel — a
+/// name nothing is registered under, or an instance that was DELETED, even while a later
+/// channel of that name is live — is 404 `ResourceNotFoundException` named by the channel name
+/// out of that very ARN; and a creation time no instance of the name was minted with is not a
+/// segment this plane resolves by, so such an ARN reaches the live channel.
 #[tokio::test]
-async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
+async fn an_offer_answers_the_channel_instance_its_arn_names() {
     let sdp_answer = b64("v=0\r\no=- 7 7 IN IP4 198.51.100.21\r\ns=-\r\nt=0 0\r\na=recvonly\r\n");
     let rows = vec![
         Row {
@@ -213,6 +226,7 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
             name: "demo-channel",
             stale_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000001",
             live_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1700000002",
+            unminted_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/demo-channel/1",
             // The lowest retention the control plane's own member admits.
             message_ttl_secs: MIN_MESSAGE_TTL_SECS,
             master_answer: Some(sdp_answer.clone()),
@@ -222,6 +236,9 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
             name: "a.b_c-D9",
             stale_arn: "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/a.b_c-D9/42",
             live_arn: "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/a.b_c-D9/43",
+            // A rebuilt ARN of the live channel: another Region and a placeholder creation
+            // time, neither of them a segment this plane resolves by.
+            unminted_arn: "arn:aws:kinesisvideo:sa-east-1:210987654321:channel/a.b_c-D9/7",
             message_ttl_secs: 30,
             master_answer: None,
         },
@@ -230,6 +247,7 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
             name: "a",
             stale_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/1",
             live_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/2",
+            unminted_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/3",
             // The highest retention that member admits.
             message_ttl_secs: MAX_MESSAGE_TTL_SECS,
             master_answer: Some("x".to_string()),
@@ -339,9 +357,8 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
             );
         }
 
-        // The earlier incarnation's ARN now reaches the channel of that name: the
-        // creation-time segment is not one this plane resolves a channel by, so the call is
-        // served exactly as the live ARN's was.
+        // The earlier incarnation's ARN names an instance that was DELETED, so it keeps
+        // resolving to nothing: a channel of the same name existing again does not revive it.
         let (status, body) = call(
             &router,
             SEND_ALEXA_OFFER_TO_MASTER,
@@ -349,9 +366,34 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
         )
         .await;
         assert_eq!(
+            status, 404,
+            "case {case:?}: the deleted instance's ARN must stay refused once a channel of \
+             that name exists again, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected_message,
+            "case {case:?}: expected {expected_message:?}, got {body}"
+        );
+
+        // An ARN of that name carrying a creation time NO instance of it was minted with is
+        // not the deleted instance's: the creation time is not a segment this plane resolves
+        // by, so it reaches the live channel and is logged on it.
+        let (status, body) = call(
+            &router,
+            SEND_ALEXA_OFFER_TO_MASTER,
+            &offer_body(row.unminted_arn, sender, &offer),
+        )
+        .await;
+        assert_eq!(
             status, 200,
-            "case {case:?}: the earlier incarnation's ARN must reach the channel of that name \
-             once it exists again, got {status} with {body}"
+            "case {case:?}: an ARN carrying a creation time no instance of that name was \
+             minted with must reach the live channel, got {status} with {body}"
         );
         {
             let state = engine.state::<SignalingState>();
@@ -362,8 +404,8 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
             assert_eq!(
                 channel.offers_from(sender).count(),
                 2,
-                "case {case:?}: both offers must be logged on the one channel of that name, got \
-                 {:?}",
+                "case {case:?}: only the two offers that resolved must be logged on the live \
+                 channel, and the refused one must not be, got {:?}",
                 channel.offers
             );
         }
@@ -388,5 +430,157 @@ async fn an_offer_answers_the_channel_the_name_in_its_arn_resolves_to() {
                 "case {case:?}: Answer must be the attached master's own payload, got {body}"
             );
         }
+    }
+}
+
+/// One row of the lifecycle table: a channel name and the identities an ARN of it can carry.
+struct Lifecycle {
+    case: &'static str,
+    /// The channel name every ARN of the row carries.
+    name: &'static str,
+    /// The instance created first and then deleted.
+    stale_arn: &'static str,
+    /// The instance created afterwards under the same name.
+    live_arn: &'static str,
+    /// The DELETED instance's identity addressed through a rebuilt ARN: the same account,
+    /// name and creation time, in another Region.
+    stale_arn_rebuilt: &'static str,
+    /// An ARN of that name carrying a creation time no instance of it was ever minted with.
+    unminted_arn: &'static str,
+}
+
+/// RULE, on the ICE route and on the state the registry keeps: the identity of a DELETED
+/// channel instance is remembered, so the ARN it was minted as resolves to nothing for good,
+/// while an ARN carrying a creation time no instance of that name was minted with still
+/// reaches the live channel — proven on the channel's own TURN credential, which one channel
+/// issues once and re-serves, so two answers carrying it came from one record.
+#[tokio::test]
+async fn a_deleted_channel_instance_stays_unresolvable_on_the_ice_route() {
+    let rows: &[Lifecycle] = &[
+        Lifecycle {
+            case: "a plain channel name",
+            name: "ice-lifecycle",
+            stale_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ice-lifecycle/1700000001",
+            live_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ice-lifecycle/1700000002",
+            stale_arn_rebuilt: "arn:aws:kinesisvideo:eu-central-1:123456789012:channel/ice-lifecycle/1700000001",
+            unminted_arn: "arn:aws:kinesisvideo:us-east-1:123456789012:channel/ice-lifecycle/1",
+        },
+        Lifecycle {
+            case: "a name carrying every character the name pattern admits, another account",
+            name: "a.b_c-D9",
+            stale_arn: "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/a.b_c-D9/42",
+            live_arn: "arn:aws:kinesisvideo:eu-west-1:210987654321:channel/a.b_c-D9/43",
+            stale_arn_rebuilt: "arn:aws:kinesisvideo:us-west-2:210987654321:stream/a.b_c-D9/42",
+            // Another Region and the resource-type word as well: none of the three is a
+            // segment this plane resolves by.
+            unminted_arn: "arn:aws:kinesisvideo:sa-east-1:210987654321:stream/a.b_c-D9/7",
+        },
+        Lifecycle {
+            case: "a one-character name",
+            name: "a",
+            stale_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/1",
+            live_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/2",
+            stale_arn_rebuilt: "arn:aws:kinesisvideo:ap-south-1:999999999999:channel/a/1",
+            unminted_arn: "arn:aws:kinesisvideo:ap-northeast-1:999999999999:channel/a/3",
+        },
+    ];
+
+    let (engine, router) = emulator();
+    for row in rows {
+        let case = row.case;
+        let expected_message = format!("{} channel does not exist !", row.name);
+
+        // The first instance is created, served, and deleted.
+        assert_eq!(
+            register_channel_of(&*engine, row.stale_arn, 60),
+            ChannelRegistration::Registered,
+            "case {case:?}: the first instance must be registered"
+        );
+        let (status, body) = call(&router, GET_ICE_SERVER_CONFIG, &ice_body(row.stale_arn)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the live instance's own ARN must be served, got {status} with {body}"
+        );
+        let retired_credential = credential(case, &body);
+        assert!(
+            forget_channel_of(&*engine, row.stale_arn),
+            "case {case:?}: the first instance must have been deleted"
+        );
+
+        // A channel of the SAME NAME is created again, under an ARN of its own.
+        assert_eq!(
+            register_channel_of(&*engine, row.live_arn, 60),
+            ChannelRegistration::Registered,
+            "case {case:?}: the recreated instance must be registered"
+        );
+
+        // The deleted instance's ARN resolves to nothing, whatever is held under that name.
+        for (variant, arn) in [
+            ("the deleted instance's own ARN", row.stale_arn),
+            (
+                // The same instance identity, addressed through a rebuilt ARN: the INSTANCE
+                // is what is gone, not one spelling of its ARN.
+                "the deleted instance's ARN rebuilt in another Region",
+                row.stale_arn_rebuilt,
+            ),
+        ] {
+            let case = format!("{case}: {variant}");
+            let (status, body) = call(&router, GET_ICE_SERVER_CONFIG, &ice_body(arn)).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: a deleted instance's ARN must be refused 404, got {status} with \
+                 {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                expected_message,
+                "case {case:?}: expected {expected_message:?}, got {body}"
+            );
+        }
+
+        // The live instance is served, and its credential is not the retired instance's: this
+        // is a different channel record, not the deleted one under a new name.
+        let (status, body) = call(&router, GET_ICE_SERVER_CONFIG, &ice_body(row.live_arn)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the recreated instance's own ARN must be served, got {status} with \
+             {body}"
+        );
+        let held = credential(case, &body);
+        assert_ne!(
+            held, retired_credential,
+            "case {case:?}: the recreated channel is its own record, so it issues its own \
+             credential, got {held:?}"
+        );
+
+        // An ARN carrying a creation time no instance of that name was minted with reaches the
+        // live channel, and is answered with the credential that channel is serving.
+        let (status, body) = call(&router, GET_ICE_SERVER_CONFIG, &ice_body(row.unminted_arn)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an ARN carrying an unminted creation time must reach the live \
+             channel, got {status} with {body}"
+        );
+        assert_eq!(
+            credential(case, &body),
+            held,
+            "case {case:?}: expected the live channel's own credential, which is what proves \
+             that channel answered, got {body}"
+        );
+
+        // And the registry reports the same thing about EXISTENCE on both ARNs.
+        assert!(
+            knows_channel_of(&*engine, row.live_arn),
+            "case {case:?}: the recreated instance must exist"
+        );
+        assert!(
+            !knows_channel_of(&*engine, row.stale_arn),
+            "case {case:?}: the deleted instance must not exist"
+        );
     }
 }
