@@ -192,13 +192,15 @@ async fn a_bulk_operation_reports_the_members_the_model_declares_for_it() {
             .unwrap_or_default()
             .to_string();
 
-        // While it RUNS: the operation names the table it acts on and reports no figure of a
-        // task that has not finished — and no end for work that is not over.
+        // While it RUNS: the operation names the table it acts on, reports the figures its
+        // task has counted so far and the size of the source it read — and no end for work
+        // that is not over.
         assert_eq!(
             started["TableDetails"],
             json!([{"TableName": TABLE, "TableId": table_id}]),
             "case {case:?}: expected the table's name and its own id, got {started}"
         );
+        let staged_bytes = i64::try_from(dynamodb_json_lines(&staged).len()).unwrap_or(i64::MAX);
         assert_eq!(
             (
                 started["BulkOperationStatus"].clone(),
@@ -207,8 +209,15 @@ async fn a_bulk_operation_reports_the_members_the_model_declares_for_it() {
                 started.get("EndTime").cloned(),
                 started.get("TotalInputBytes").cloned(),
             ),
-            (json!("IN_PROGRESS"), json!(0), json!(0), None, None),
-            "case {case:?}: a running operation reports no figure and no end, got {started}"
+            (
+                json!("IN_PROGRESS"),
+                json!(processed),
+                json!(failed),
+                None,
+                Some(json!(staged_bytes)),
+            ),
+            "case {case:?}: a running operation reports what its task has counted and no end, \
+             got {started}"
         );
         assert!(
             started["StartTime"].is_number(),
@@ -233,12 +242,11 @@ async fn a_bulk_operation_reports_the_members_the_model_declares_for_it() {
             "case {case:?}: a settled operation ends no earlier than it began, got {read}"
         );
         // The source's size is reported once it is known, and what was read is what there
-        // was: this emulator applies the whole source under the call that started it.
+        // was: every record the source staged has been processed by the time the task is done.
         assert_eq!(
             read["ProcessedInputBytes"], read["TotalInputBytes"],
             "case {case:?}: the bytes read are the bytes the source held, got {read}"
         );
-        let staged_bytes = i64::try_from(dynamodb_json_lines(&staged).len()).unwrap_or(i64::MAX);
         assert_eq!(
             read["ProcessedInputBytes"],
             json!(staged_bytes),
@@ -408,7 +416,9 @@ async fn the_members_a_request_may_omit_are_reported_resolved() {
     // resolution and not a fixed value: the tier the other value of its set
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BulkOperationPerformanceTier")`
     // gives STANDARD and ACCELERATED), the compression one its own set names, and each owner
-    // the account the request named.
+    // the account the request named. A table takes one bulk operation at a time, so this
+    // second call waits for the first operation to finish.
+    settled(&router, "the operation that omitted every resolved member", &arn).await;
     let mut stated = start_body(BUCKET, "resolved/");
     stated["ClientToken"] = json!("bulk-operation-reported-members-stated");
     stated["PerformanceTier"] = json!("ACCELERATED");

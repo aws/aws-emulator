@@ -380,9 +380,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //   filtering at the storage layer during search", and what a condition may do to
         //   one is what the index can filter by: the comparisons that ask whether its value
         //   is, is not, or is among the values the request carried hold of any element,
-        //   while the ORDERINGS — `<`, `<=`, `>`, `>=` and `BETWEEN` — read it as a
-        //   quantity and are given an operand type they do not take unless the table
-        //   declares that element a number ([`declared_attribute_type`]);
+        //   while an ORDERING of one — `<`, `<=`, `>`, `>=` or `BETWEEN` — is refused, the
+        //   operand type it does not take first where the element is of another declared
+        //   type ([`ordering_needs_a_number_message`]) and the comparator itself otherwise
+        //   ([`INVALID_COMPARATOR_MESSAGE`]);
         // * a `HASH` element partitions the index, and "when specified, you must provide
         //   this attribute's value in the SearchConditionExpression" — so a search of an
         //   index that declares one must name it in exactly one equality the whole
@@ -412,13 +413,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // How a `HASH` element may be read is its own rule, stated once below over
             // every reference to it, because what is wrong with a misplaced one is the
-            // PLACEMENT of the whole condition and not any one reference. An
-            // `INLINE_FILTER` element is filtered on in the index itself, so what a
-            // condition may do to it is what the index can filter by: an ORDERING reads it
-            // as a quantity, which the index holds only for an element the table declares a
-            // number ([`declared_attribute_type`]).
-            if element.search_schema_element_type != crate::state::SEARCH_SCHEMA_PARTITION_KEY {
-                if let crate::state::AttributeRead::Ordering(operator) = reference.read {
+            // PLACEMENT of the whole condition and not any one reference. What a condition
+            // may do to a search-schema element at all is the rule below: an ORDERING of one
+            // is refused whatever the element's role ([`INVALID_COMPARATOR_MESSAGE`]).
+            if let crate::state::AttributeRead::Ordering(operator) = reference.read {
+                // An ordering reads the element as a QUANTITY, and the declared type it
+                // would have to be held as is answered FIRST: an element of any other type
+                // is refused over the operand type that operator does not take, naming it
+                // ([`ordering_needs_a_number_message`]).
+                if element.search_schema_element_type != crate::state::SEARCH_SCHEMA_PARTITION_KEY
+                {
                     let declared = declared_attribute_type(&reference.attribute, table);
                     if declared != Some(crate::state::NUMBER_ATTRIBUTE_TYPE) {
                         return Err(lift(crate::state::RequestError::Validation(
@@ -430,6 +434,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )));
                     }
                 }
+                // ...and an ordering of an element whose type IS held as a quantity is
+                // refused too: this member admits the comparisons that ask whether a value
+                // is, is not or is among the values the request carried, and no ordering of
+                // one ([`INVALID_COMPARATOR_MESSAGE`]).
+                return Err(lift(crate::state::RequestError::Validation(
+                    INVALID_COMPARATOR_MESSAGE.to_string(),
+                )));
             }
         }
         for element in index.search_schema.iter().filter(|element| {
@@ -619,20 +630,26 @@ fn ordering_needs_a_number_message(
     )
 }
 
-/// How a condition that names the `HASH` element somewhere other than in one equality the
-/// whole condition is conjoined with is refused.
+/// How a condition that reads a search-schema element with a comparator this member does not
+/// accept is refused — the one sentence every such fault earns.
 ///
-/// A `HASH` element "partitions the vector index for independent scaling"
-/// (`SearchSchemaElement$SearchSchemaElementType`), so the search reads ONE partition of
-/// it: the condition has to fix which, and a reference under an `OR` or a `NOT`, or one
-/// that admits a RANGE or a SET of values, fixes none. The comparator the condition read that
-/// element with is therefore one this member does not accept, and AWS states exactly that —
-/// the member that carried the text, then the class of the fault behind it, in the two-clause
-/// `Invalid <member>: <reason>` shape its sibling condition languages state their own refusals
-/// in (`crate::ops::query`'s `Invalid KeyConditionExpression: Invalid operator used in
-/// KeyConditionExpression`). Fixed text throughout: the attribute the condition named, the
-/// comparator it used and the index's own schema stay out of it.
-const INVALID_PARTITION_COMPARATOR_MESSAGE: &str =
+/// TWO classes of fault reach it. A `HASH` element "partitions the vector index for
+/// independent scaling" (`SearchSchemaElement$SearchSchemaElementType`), so the search reads
+/// ONE partition of it: the condition has to fix which, and a reference under an `OR` or a
+/// `NOT`, or one that admits a RANGE or a SET of values, fixes none. And an ORDERING of ANY
+/// element — `<`, `<=`, `>`, `>=`, `BETWEEN` — is a comparator the member does not accept
+/// either: the recorded service refuses an expression that orders an element it holds as a
+/// quantity exactly as it refuses one that orders the partition, so this member's vocabulary
+/// is the comparisons that ask whether a value IS, IS NOT or is AMONG the values the request
+/// carried.
+///
+/// AWS states exactly that — the member that carried the text, then the class of the fault
+/// behind it, in the two-clause `Invalid <member>: <reason>` shape its sibling condition
+/// languages state their own refusals in (`crate::ops::query`'s `Invalid
+/// KeyConditionExpression: Invalid operator used in KeyConditionExpression`). Fixed text
+/// throughout: the attribute the condition named, the comparator it used and the index's own
+/// schema stay out of it.
+const INVALID_COMPARATOR_MESSAGE: &str =
     "Invalid SearchConditionExpression: Invalid comparator used in SearchConditionExpression";
 
 /// How a condition that names the `HASH` element in more than one condition is refused:
@@ -674,12 +691,12 @@ fn check_partition_condition(
     // `OR` or a `NOT`, one read with a comparator that admits a range or a set, and one read
     // through a function are each a comparator this member does not accept, and all of them are
     // refused in the one sentence AWS states for that class
-    // ([`INVALID_PARTITION_COMPARATOR_MESSAGE`]).
+    // ([`INVALID_COMPARATOR_MESSAGE`]).
     if naming.iter().any(|reference| {
         !reference.conjunctive || reference.read != crate::state::AttributeRead::Equality
     }) {
         return Err(crate::state::RequestError::Validation(
-            INVALID_PARTITION_COMPARATOR_MESSAGE.to_string(),
+            INVALID_COMPARATOR_MESSAGE.to_string(),
         ));
     }
     if naming.len() > 1 {

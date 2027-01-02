@@ -421,6 +421,9 @@ async fn a_record_field_outside_the_write_members_ends_the_read_of_its_object() 
         )
         .await;
         let arn = started(&router, case, TABLE, &format!("{folder}/"), "DYNAMODB_JSON").await;
+        // A table takes ONE bulk operation at a time, so a row's load is started once the row
+        // before it has finished.
+        settled(&router, case, &arn).await;
         running.push((row, arn));
     }
 
@@ -726,6 +729,9 @@ async fn the_usage_meters_a_kilobyte_per_written_item_on_the_table_and_on_each_i
         )
         .await;
         let arn = started(&router, case, TABLE, &format!("{folder}/"), "DYNAMODB_JSON").await;
+        // A table takes ONE bulk operation at a time, so a row's load is started once the row
+        // before it has finished.
+        settled(&router, case, &arn).await;
         running.push((case, records, arn));
     }
 
@@ -834,11 +840,20 @@ async fn an_output_configuration_states_one_encryption_for_the_objects_it_writes
         )
         .await;
         match expected {
-            None => assert_eq!(
-                status, 200,
-                "case {case:?}: an encryption the destination can serve is accepted, got \
-                 {status} with {answered}"
-            ),
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: an encryption the destination can serve is accepted, got \
+                     {status} with {answered}"
+                );
+                // A table takes ONE bulk operation at a time, so the next row waits for this
+                // row's accepted load to finish.
+                let arn = answered["BulkOperationDescription"]["BulkOperationArn"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                settled(&router, case, &arn).await;
+            }
             Some(expected) => assert_eq!(
                 (
                     status,

@@ -115,11 +115,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
+        crate::state::write_due_bulk_operation_outputs(&*self.engine, &state, now);
 
         let store = state.lock();
-        // A reporting operation, and one that reports nothing a WRITE could settle: a
-        // bulk-operation record is fixed once written and the status it reports is derived
-        // from the clock on each read. So this reads only.
+        // A reporting operation: every member it answers is read from the record the bulk
+        // surface wrote. What it SETTLES first is what the clock already owed — the records
+        // the load's rate has released by now, applied, and the output of a task that has
+        // finished them, written: both were owed at this instant whether or not anybody
+        // called ([`crate::state::write_due_bulk_operation_outputs`] does both).
         let operation = store
             .bulk_operation_in(&region, &input.bulk_operation_arn)
             .ok_or_else(|| {

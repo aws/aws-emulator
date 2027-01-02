@@ -51,6 +51,17 @@ pub const BULK_OPERATION_STATUS_CANCELLED: &str = "CANCELLED";
 /// caller cancelled itself from one DynamoDB stopped for reasons of its own.
 pub const BULK_OPERATION_FAILURE_REQUEST_CANCELLED: &str = "RequestCancelled";
 
+/// How a `StartBulkPutItems` naming a table that a bulk operation is already RUNNING on is
+/// refused.
+///
+/// A table takes one bulk operation at a time — "You tried to update a resource that was
+/// already being updated" is the class of the modelled `ResourceInUseException` — so a second
+/// load of the same table is refused rather than run beside the first, and the caller is told
+/// to wait for the one in flight. FIXED text: neither the table the request named nor the
+/// operation already running on it is part of the sentence.
+pub const BULK_OPERATION_TABLE_IN_USE_MESSAGE: &str =
+    "Table has ongoing bulk operations, please wait and try again";
+
 /// The `FailureMessage` reported beside that code: FIXED text saying what stopped the work,
 /// naming neither the operation nor the caller — which operation was stopped is the record the
 /// reason is reported on.
@@ -479,10 +490,15 @@ pub struct BulkOperation {
     /// errors" (`$FailedItemCount`): the records the task read and could not write.
     pub failed_item_count: i64,
     /// "The number of bytes that DynamoDB has read from the Amazon S3 input objects"
-    /// (`$ProcessedInputBytes`), which is also the source's whole size (`$TotalInputBytes`):
-    /// this emulator applies the whole source under the call that started it, so what was
-    /// read is what there was.
+    /// (`$ProcessedInputBytes`): as far through the source as the records the task has
+    /// processed carry it, which reaches the whole of it once the task is done
+    /// ([`PendingBulkPut::processed_input_bytes`] is what advances it).
     pub processed_input_bytes: i64,
+    /// "The total size of the data to be processed" (`$TotalInputBytes`): the bytes of the
+    /// source objects the task read, which is known once the source has been read and is
+    /// what [`Self::processed_input_bytes`] climbs towards. Zero for a source that could not
+    /// be read at all, out of which no byte was ever read.
+    pub total_input_bytes: i64,
     /// "The total number of bulk put bytes used by the operation"
     /// (`BulkOperationUsage$BulkPutBytes`): the item bytes the writes this operation made
     /// added to the table, as that table meters what it stores.
@@ -501,10 +517,12 @@ pub struct BulkOperation {
     pub failure: Option<ImportFailure>,
     /// The instant the operation began, which a reader reports as its `StartTime`.
     pub started_at: SystemTime,
-    /// The instant it is due to end, which is one transition span after it began
-    /// ([`STATUS_TRANSITION`]). Before it the operation reports `IN_PROGRESS` and no end
-    /// time; from it the status it settled into, and this instant as its end. A cancel moves
-    /// it to one span after the cancel was asked for ([`Self::cancel`]).
+    /// The instant it is due to end: one load span after its task started work
+    /// ([`bulk_put_load_span`]), which for a load no configured rate bounds is the span every
+    /// clock-owed transition of this emulator takes ([`STATUS_TRANSITION`]). Before it the
+    /// operation reports `IN_PROGRESS` and no end time; from it the status it settled into,
+    /// and this instant as its end. A cancel moves it to one span after the cancel was asked
+    /// for ([`Self::cancel`]).
     pub ended_at: SystemTime,
     /// The instant a CANCEL of this operation was asked for, or `None` where none was: what
     /// makes the span before [`Self::ended_at`] report `CANCELLING` rather than the
@@ -560,6 +578,69 @@ impl BulkOperation {
         });
     }
 
+    /// Count one batch of applied records into this record's figures, and settle the status
+    /// they decide ([`Self::settled_status`]).
+    ///
+    /// Every figure a reader reports of a RUNNING operation is what its task has counted so
+    /// far — "the number of input items that DynamoDB has processed"
+    /// (`$ProcessedItemCount`) — so the figures climb towards the staged total as the records
+    /// are applied rather than appearing with the terminal status
+    /// ([`ComAmazonawsDynamodbDynamodb20120810State::apply_due_bulk_put_records`] applies
+    /// them).
+    pub fn counted(&mut self, processed: i64, processed_input_bytes: i64, applied: &AppliedBulkPut) {
+        self.processed_item_count = self.processed_item_count.saturating_add(processed);
+        self.written_item_count = self
+            .written_item_count
+            .saturating_add(applied.written_item_count);
+        self.failed_item_count = self
+            .failed_item_count
+            .saturating_add(applied.failed_item_count);
+        self.bulk_put_bytes = self.bulk_put_bytes.saturating_add(applied.stored_bytes);
+        for (name, bytes) in &applied.global_index_bytes {
+            let held = self.global_index_bytes.entry(name.clone()).or_insert(0);
+            *held = held.saturating_add(*bytes);
+        }
+        for (name, bytes) in &applied.local_index_bytes {
+            let held = self.local_index_bytes.entry(name.clone()).or_insert(0);
+            *held = held.saturating_add(*bytes);
+        }
+        self.processed_input_bytes = processed_input_bytes;
+        self.status = self.settled_status().to_string();
+    }
+
+    /// Record that the task FAILED, with the reason it failed for: the status it settles into
+    /// is that failure from then on, and every reader reports the reason beside it.
+    ///
+    /// An operation a caller already stopped keeps what stopped it: the cancel is the reason
+    /// its work ended ([`Self::cancel`]), whatever the task ran into afterwards.
+    pub fn failed_by(&mut self, failure: ImportFailure) {
+        if self.cancelled_at.is_some() {
+            return;
+        }
+        self.failure = Some(failure);
+        self.status = BULK_OPERATION_STATUS_FAILED.to_string();
+    }
+
+    /// The terminal `BulkOperationStatus` this record's figures decide: a run a caller
+    /// stopped is `CANCELLED`, one whose SOURCE or destination defeated it is `FAILED` with
+    /// the reason beside it, and otherwise the status is decided by the records it could not
+    /// PARSE OR VALIDATE and by nothing else — "the bulk operation finished without parsing
+    /// or validation errors. Condition-check failures do not cause the operation to complete
+    /// with errors" (`BulkOperationStatus`, COMPLETED), against "the bulk operation finished,
+    /// but DynamoDB couldn't process at least one input item because of a parsing or
+    /// validation error" (the same enum, COMPLETED_WITH_ERRORS).
+    pub fn settled_status(&self) -> &'static str {
+        if self.cancelled_at.is_some() {
+            BULK_OPERATION_STATUS_CANCELLED
+        } else if self.failure.is_some() {
+            BULK_OPERATION_STATUS_FAILED
+        } else if self.failed_item_count > 0 {
+            BULK_OPERATION_STATUS_COMPLETED_WITH_ERRORS
+        } else {
+            BULK_OPERATION_STATUS_COMPLETED
+        }
+    }
+
     /// The instant this operation ENDED, or `None` while it is still running: no reader
     /// reports an end for work that has not finished.
     pub fn ended_at(&self, now: SystemTime) -> Option<SystemTime> {
@@ -600,11 +681,13 @@ impl BulkOperation {
     /// This operation as the call that started it — and every call that replays its token, and
     /// its own describe — reports it, as it stands at `now`.
     ///
-    /// The figures a FINISHED task reports are reported only once the task has finished, the
-    /// way an import's are: while it runs the counters stand at zero, because nothing has
-    /// been counted yet, and the source's total size is left out until it is known —
-    /// "DynamoDB omits this value until the initial input-size calculation completes"
-    /// (`BulkOperationDescription$TotalInputBytes`).
+    /// The figures are what its task has COUNTED so far: they climb towards the staged total
+    /// as the records are applied ([`Self::counted`]), and the source's total size is
+    /// reported from the instant the source has been read, which is before the call that
+    /// started the operation is answered — "DynamoDB omits this value until the initial
+    /// input-size calculation completes" (`BulkOperationDescription$TotalInputBytes`). What a
+    /// FINISHED task reports is reported only once it has finished: the usage of the writes
+    /// it made, and the instant it ended.
     ///
     /// The failure is reported for the two statuses it belongs to: "DynamoDB returns this
     /// value only when `BulkOperationStatus` is `FAILED` or `CANCELLED`" (`$FailureCode`) —
@@ -629,19 +712,11 @@ impl BulkOperation {
             output_s3_configuration: Some(self.output_s3_configuration.clone()),
             start_time: Some(super::reported_date(self.started_at)),
             end_time: self.ended_at(now).map(super::reported_date),
-            processed_item_count: if finished {
-                self.processed_item_count
-            } else {
-                0
-            },
-            processed_input_bytes: Some(if finished {
-                self.processed_input_bytes
-            } else {
-                0
-            }),
-            total_input_bytes: finished.then_some(self.processed_input_bytes),
+            processed_item_count: self.processed_item_count,
+            processed_input_bytes: Some(self.processed_input_bytes),
+            total_input_bytes: Some(self.total_input_bytes),
             bulk_operation_usage: finished.then(|| vec![self.usage()]),
-            failed_item_count: if finished { self.failed_item_count } else { 0 },
+            failed_item_count: self.failed_item_count,
             failure_code: failed.map(|failure| failure.code.clone()),
             failure_message: failed.map(|failure| failure.message.clone()),
             max_write_request_units: self.max_write_request_units,

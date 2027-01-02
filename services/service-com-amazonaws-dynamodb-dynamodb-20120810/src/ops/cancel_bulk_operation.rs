@@ -129,6 +129,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // The records the clock has released to a running load by now are applied before the
+        // cancel lands on it, so what the operation had written when the caller asked it to
+        // stop is in the table
+        // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::apply_due_bulk_put_records`]).
+        store.apply_due_transitions(now);
         let operation = store
             .bulk_operation_in_mut(&region, &addressed)
             .ok_or_else(|| lift(crate::state::bulk_operation_not_found(&addressed)))?;
@@ -139,7 +144,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         operation.cancel(now);
         let outcome = operation.status(now).to_string();
+        // ...and the WORK stops with the record: the records the task has not applied are
+        // dropped, so the items written before this instant stay exactly as they are and
+        // nothing else is written
+        // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::stop_bulk_put`]).
+        store.stop_bulk_put(&addressed);
         drop(store);
+        // The output a task that has stopped owes, reported into the location the operation
+        // names ([`crate::state::write_due_bulk_operation_outputs`]).
+        crate::state::write_due_bulk_operation_outputs(&*self.engine, &state, now);
         audited(Self::NAME, ctx, &addressed, &outcome);
         Ok(CancelBulkOperationOutput {
             bulk_operation_arn: addressed,

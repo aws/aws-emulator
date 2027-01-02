@@ -299,6 +299,7 @@ async fn a_bulk_put_reports_the_input_it_consumed_and_where_each_failed_record_c
                 )
             })
             .to_string();
+        settled(&router, row.case, &arn).await;
         started.push((row, arn));
     }
 

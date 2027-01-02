@@ -131,7 +131,8 @@ pub fn bulk_operation_output_prefix(s3_key_prefix: Option<&str>, operation_id: &
 ///
 /// `sources` are the input objects the task read, in the order it read them, with how many
 /// records it read out of each ([`ImportedSource`]) — which is what the manifest reports, one
-/// entry per object.
+/// entry per object, each narrowed to the records of it the task PROCESSED
+/// ([`covered_sources`]).
 ///
 /// `dropped` are the input records the task read and could not apply, with the reason each
 /// was dropped ([`ImportItemError`]) — empty for a task that applied every record it read,
@@ -171,8 +172,9 @@ pub fn bulk_operation_output_objects(
             body: gzipped(lines.as_bytes()),
         });
     }
-    // ...and the manifest, one entry per input object the task read.
-    let manifest: String = sources
+    // ...and the manifest, one entry per input object the task read, each covering the
+    // records of that object the task PROCESSED ([`covered_sources`]).
+    let manifest: String = covered_sources(sources, operation.processed_item_count)
         .iter()
         .map(|source| manifest_line(bucket, source))
         .collect();
@@ -181,6 +183,35 @@ pub fn bulk_operation_output_objects(
         body: manifest.into_bytes(),
     });
     objects
+}
+
+/// The input objects the manifest reports, each narrowed to the records of it the task really
+/// PROCESSED.
+///
+/// The manifest states how far the task got through each object, so the coverage it reports is
+/// the TASK's rather than the reader's: a task that applied every record it read covers every
+/// object whole, while one that stopped part of the way through — a load a cancel stopped
+/// ([`ComAmazonawsDynamodbDynamodb20120810State::stop_bulk_put`]) — covers the records it got
+/// to and no more, so what the manifest's ranges cover and what the operation reports as
+/// processed are one figure. The records are read, and applied, in the order the objects are
+/// listed, so `processed` falls on them in that order: each object covers as many of its
+/// records as are left of that figure, the object that figure runs out inside is reported as
+/// one the task got only part of the way through, and the objects past it carry no range at
+/// all.
+fn covered_sources(sources: &[ImportedSource], processed: i64) -> Vec<ImportedSource> {
+    let mut left = processed.max(0);
+    sources
+        .iter()
+        .map(|source| {
+            let covered = source.record_count.min(left);
+            left = left.saturating_sub(covered);
+            ImportedSource {
+                record_count: covered,
+                read_through: source.read_through && covered >= source.record_count,
+                ..source.clone()
+            }
+        })
+        .collect()
 }
 
 /// The SEGMENT one kind of output is reported under, below the operation's own folder: each

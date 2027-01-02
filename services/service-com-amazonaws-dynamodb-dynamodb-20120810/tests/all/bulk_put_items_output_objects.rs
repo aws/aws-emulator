@@ -306,8 +306,9 @@ async fn a_bulk_put_writes_its_output_objects_where_the_request_names() {
         },
     ];
 
-    // Every row's source is staged and its operation started first, so the spans the clock
-    // owes them run together rather than one after another.
+    // Every row's source is staged and its operation started and waited for in turn: a table
+    // takes ONE bulk operation at a time, so a row's load is started once the row before it
+    // has finished.
     let mut started: Vec<(&Row, String)> = Vec::new();
     for row in &rows {
         put_object(
@@ -328,6 +329,7 @@ async fn a_bulk_put_writes_its_output_objects_where_the_request_names() {
                 )
             })
             .to_string();
+        settled(&router, row.case, &arn).await;
         started.push((row, arn));
     }
 

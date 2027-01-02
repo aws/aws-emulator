@@ -3199,6 +3199,15 @@ pub struct ComAmazonawsDynamodbDynamodb20120810State {
     /// `ListBulkOperations`, so an account that has started no bulk operation holds none
     /// and the listing reports none.
     pub bulk_operations: BTreeMap<String, BulkOperation>,
+    /// The records accepted bulk puts' TASKS have not applied yet ([`PendingBulkPut`]), in
+    /// the order the operations were accepted.
+    ///
+    /// Applying the staged records is the task's own work rather than the request's, so a
+    /// load is held here while it runs — [`Self::apply_due_bulk_put_records`] applies the
+    /// records the clock has released, and the entry outlives the last of them until the
+    /// output the task owes has been written
+    /// ([`write_due_bulk_operation_outputs`]).
+    pub pending_bulk_puts: Vec<PendingBulkPut>,
     /// Every export of table data this emulator holds, keyed by its own `ExportArn`.
     ///
     /// ONE map rather than one per region, for the reason [`Self::backups`] is one: an
@@ -3382,6 +3391,11 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
         // owed at it whether or not anybody called, and settled BEFORE the walk over the
         // tables below so the new table is swept for everything that walk finishes.
         self.apply_due_import_tables(now);
+        // The records an accepted bulk put's task is due to have applied by this instant,
+        // applied — owed at it whether or not anybody called, and settled before the walk
+        // below so the items they wrote are swept for everything it finishes
+        // ([`Self::apply_due_bulk_put_records`]).
+        self.apply_due_bulk_put_records(now);
         // A transaction gives its items back when the call that took them is done, so this
         // only drops a lease nothing is holding any more ([`TransactionLocks::drop_expired`]).
         self.transaction_locks.drop_expired(now);
@@ -4417,6 +4431,12 @@ pub use import_objects::*;
 /// `crate::state::…`.
 mod bulk_put_records;
 pub use bulk_put_records::*;
+
+/// The SCHEDULE those records are applied on: the rate the request configured releases them,
+/// the operation's figures climb as they land, and the output its task owes is written once
+/// they are done. Re-exported below, so every caller still names them `crate::state::…`.
+mod bulk_put_schedule;
+pub use bulk_put_schedule::*;
 
 /// The CloudWatch Logs side of an import: the log group its task reports what it could not
 /// import to, created where that service holds log groups. Re-exported below, so every

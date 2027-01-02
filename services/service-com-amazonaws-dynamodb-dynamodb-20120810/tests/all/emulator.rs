@@ -1095,6 +1095,41 @@ pub async fn import_when_terminal(router: &MultiServiceRouter, case: &str, arn: 
     panic!("case {case:?}: {arn} never reached a terminal status within {ACTIVE_DEADLINE:?}, last {last}")
 }
 
+/// The `BulkOperationDescription` `DescribeBulkOperation` reports for `arn` once its task has
+/// reached a TERMINAL status, shared by every suite that has to let one load finish before it
+/// reads what the load wrote or starts another on the same table.
+///
+/// A bulk put is a long-running task, so this POLLS for the condition — the status leaving the
+/// two it reports while the task is still working — under [`ACTIVE_DEADLINE`], and names the
+/// last description it read rather than hanging. `case` names the row the assertions belong to.
+pub async fn bulk_operation_when_terminal(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let described = ok(
+            router,
+            "DescribeBulkOperation",
+            json!({"BulkOperationArn": arn}),
+        )
+        .await["BulkOperationDescription"]
+            .clone();
+        let status = described["BulkOperationStatus"].as_str().unwrap_or_default();
+        if status != "IN_PROGRESS" && status != "CANCELLING" {
+            return described;
+        }
+        last = described;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!(
+        "case {case:?}: {arn} never reached a terminal status within {ACTIVE_DEADLINE:?}, last \
+         {last}"
+    )
+}
+
 /// The `message` a refusal carries, under either of the casings a client reads it by.
 pub fn message(body: &Value) -> String {
     body.get("message")

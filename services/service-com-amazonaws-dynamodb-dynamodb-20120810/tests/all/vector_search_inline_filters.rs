@@ -8,15 +8,15 @@
 //! 1. an `INLINE_FILTER` search-schema element is "an attribute projected into the vector
 //!    index for filtering at the storage layer during search"
 //!    (`SearchSchemaElement$SearchSchemaElementType`), and the condition filters on it with
-//!    the vocabulary of the filter language — `=`, `<>` and `IN (…)` against any value, the
-//!    orderings `<`, `<=`, `>`, `>=` and `BETWEEN … AND …` against an element the table
-//!    declares a NUMBER, the one declared type an index filters by as a quantity, and the
-//!    functions over what the index holds — all of them combined with `AND`, `OR`, `NOT`
+//!    the comparisons this member accepts — `=`, `<>` and `IN (…)` against any value, and
+//!    the functions over what the index holds — all of them combined with `AND`, `OR`, `NOT`
 //!    and parentheses. So a well-formed condition is SERVED and selects the items that
 //!    satisfy it, and what is refused is an expression that is itself invalid — a `BETWEEN`
 //!    whose bounds are the wrong way round, an `IN` list longer than the hundred values the
-//!    operator takes — or an ordering of an element whose declared type is no quantity,
-//!    which that operator is allowed only on a Number (N) attribute;
+//!    operator takes — or an ORDERING of an element: `<`, `<=`, `>`, `>=` and `BETWEEN … AND
+//!    …` are refused whatever the element, over the operand type the operator does not take
+//!    where the element is of a type the index holds as no quantity, and as the comparator
+//!    this member does not accept where it is;
 //! 2. a `HASH` search-schema element "partitions the vector index for independent scaling.
 //!    When specified, you must provide this attribute's value in the
 //!    SearchConditionExpression" (the same member), so the condition has to name it in
@@ -45,6 +45,11 @@ use crate::emulator::{call, error_code, message, ok, table_when, REGION};
 /// The index every search below reads, named once so a refusal and a result speak about
 /// the same index.
 const INDEX: &str = "filter-idx";
+
+/// The one sentence every comparator this member does not accept earns — fixed text, naming
+/// neither the attribute the condition read nor the comparator it read it with.
+const INVALID_COMPARATOR: &str =
+    "Invalid SearchConditionExpression: Invalid comparator used in SearchConditionExpression";
 
 /// One search-schema element.
 fn element(attribute: &str, role: &str) -> Value {
@@ -180,12 +185,12 @@ async fn an_inline_filter_is_read_by_every_comparison_of_the_filter_language() {
     let table = "VectorInlineFilters";
     filtered_table(&router, table).await;
 
-    // Rows differ along the comparator (`=`, `<>`, each of the four orderings, `BETWEEN`
-    // and `IN`), the TYPE of the filtered attribute (a number and a string), the boolean
-    // combination the comparisons are joined by (`AND`, `OR`, `NOT`, parentheses), and
-    // whether the selected items carry the filtered attribute at all. Every row names the
-    // partitioning element in one top-level equality, so no row may ever report `s1`.
-    let cases: [(&str, Value, &[&str]); 18] = [
+    // Rows differ along the comparator this member accepts (`=`, `<>` and `IN`), the TYPE of
+    // the filtered attribute (a number and a string), the boolean combination the
+    // comparisons are joined by (`AND`, `OR`, `NOT`, parentheses), and whether the selected
+    // items carry the filtered attribute at all. Every row names the partitioning element in
+    // one top-level equality, so no row may ever report `s1`.
+    let cases: [(&str, Value, &[&str]); 12] = [
         (
             "tenant = :t AND tier = :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
@@ -199,41 +204,9 @@ async fn an_inline_filter_is_read_by_every_comparison_of_the_filter_language() {
             &["k2", "k3", "k4"],
         ),
         (
-            "tenant = :t AND tier < :a",
+            "tenant = :t AND tier <> :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            &["k1"],
-        ),
-        (
-            // `<=` admits the bound itself, which is what tells it from `<`.
-            "tenant = :t AND tier <= :a",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            &["k1", "k2"],
-        ),
-        (
-            "tenant = :t AND tier > :a",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            &["k3", "k4"],
-        ),
-        (
-            "tenant = :t AND tier >= :a",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            &["k2", "k3", "k4"],
-        ),
-        (
-            // Both ends of a BETWEEN are inclusive.
-            "tenant = :t AND tier BETWEEN :a AND :b",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}, ":b": {"N": "30"}}),
-            &["k2", "k3"],
-        ),
-        (
-            "tenant = :t AND tier BETWEEN :a AND :b",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}, ":b": {"N": "20"}}),
-            &["k2"],
-        ),
-        (
-            "tenant = :t AND tier BETWEEN :a AND :b",
-            json!({":t": {"S": "north"}, ":a": {"N": "0"}, ":b": {"N": "5"}}),
-            &[],
+            &["k1", "k3", "k4"],
         ),
         (
             "tenant = :t AND tier IN (:a, :b)",
@@ -252,19 +225,19 @@ async fn an_inline_filter_is_read_by_every_comparison_of_the_filter_language() {
             &["k2", "k3", "k4"],
         ),
         (
-            "tenant = :t AND (coat = :c OR tier > :a)",
-            json!({":t": {"S": "north"}, ":c": {"S": "red"}, ":a": {"N": "25"}}),
-            &["k1", "k3", "k4"],
+            "tenant = :t AND (coat = :c OR tier = :a)",
+            json!({":t": {"S": "north"}, ":c": {"S": "red"}, ":a": {"N": "30"}}),
+            &["k1", "k3"],
         ),
         (
-            "tenant = :t AND NOT (coat = :c OR tier < :a)",
-            json!({":t": {"S": "north"}, ":c": {"S": "red"}, ":a": {"N": "25"}}),
-            &["k3", "k4"],
+            "tenant = :t AND NOT (coat = :c OR tier = :a)",
+            json!({":t": {"S": "north"}, ":c": {"S": "red"}, ":a": {"N": "30"}}),
+            &["k2", "k4"],
         ),
         (
-            "tenant = :t AND tier >= :a AND coat <> :c",
-            json!({":t": {"S": "north"}, ":a": {"N": "20"}, ":c": {"S": "blue"}}),
-            &["k3", "k4"],
+            "tenant = :t AND tier IN (:a, :b) AND coat <> :c",
+            json!({":t": {"S": "north"}, ":a": {"N": "20"}, ":b": {"N": "30"}, ":c": {"S": "blue"}}),
+            &["k3"],
         ),
         // The functions the filter language carries read an inline filter too, and what
         // they answer is what the index HOLDS for each item: `k4` carries no `coat`.
@@ -355,7 +328,9 @@ async fn a_comparison_whose_own_operands_are_invalid_is_refused() {
     }
 
     // A BETWEEN draws a range between its bounds, so bounds the wrong way round draw none
-    // and are refused with both of them echoed as the operands they are. Rows differ along
+    // and are refused with both of them echoed as the operands they are — the expression's
+    // OWN fault, read before the schema the condition speaks about, so it is the sentence a
+    // reversed range earns even though this member accepts no range at all. Rows differ along
     // whether the bounds are in order and along the TYPE they are stated in, since the rule
     // is about the two operands the expression carries and not about what it filters.
     let ranges: [(&str, &str, Value, Value, bool); 3] = [
@@ -376,10 +351,17 @@ async fn a_comparison_whose_own_operands_are_invalid_is_refused() {
         )
         .await;
         if ordered {
+            // A range whose bounds ARE in order carries no operand fault, so what it earns
+            // is the refusal of the comparator itself.
             assert_eq!(
-                status, 200,
-                "case {case:?}: a range whose bounds are in order is served, got {status} with \
-                 {body}"
+                (status, error_code(&body), message(&body)),
+                (
+                    400,
+                    "ValidationException".to_string(),
+                    INVALID_COMPARATOR.to_string()
+                ),
+                "case {case:?}: a range with no operand fault earns the invalid-comparator \
+                 refusal, got {status} with {body}"
             );
             continue;
         }
@@ -411,68 +393,68 @@ async fn a_comparison_whose_own_operands_are_invalid_is_refused() {
 }
 
 #[tokio::test]
-async fn an_ordering_reads_only_a_number_inline_filter() {
+async fn an_ordering_of_an_inline_filter_is_refused() {
     let router = crate::emulator::emulator();
     let table = "VectorInlineFilterOrderings";
     filtered_table(&router, table).await;
 
-    // An ordering reads an attribute as a QUANTITY, which the index filters by only for an
-    // inline filter the table declares a number — so an ordering of an element of any other
-    // declared type is refused over that restriction, which names the operator, the
-    // attribute and its declared type. Rows pair each ordering comparator with each declared
-    // type the schema carries — `tier` is an `N` and `coat` an `S` — and add the comparisons
-    // that hold of either type, so the difference the rule makes is visible in both
-    // directions.
-    let cases: [(&str, Value, Option<&str>); 12] = [
+    // An ordering of a search-schema element is refused whatever that element is: one of a
+    // type the index does not hold as a quantity over the operand type the operator does not
+    // take — which names the operator, the attribute and its declared type — and one of the
+    // NUMBER element, which the index does hold that way, as the comparator this member does
+    // not accept. Rows pair each ordering comparator with each declared type the schema
+    // carries — `tier` is an `N` and `coat` an `S` — and add the comparisons that ARE
+    // accepted, so the difference the rule makes is visible in both directions.
+    let cases: [(&str, Value, Option<Option<&str>>); 12] = [
         (
             "tenant = :t AND tier < :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            None,
+            Some(None),
         ),
         (
             "tenant = :t AND tier <= :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            None,
+            Some(None),
         ),
         (
             "tenant = :t AND tier > :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            None,
+            Some(None),
         ),
         (
             "tenant = :t AND tier >= :a",
             json!({":t": {"S": "north"}, ":a": {"N": "20"}}),
-            None,
+            Some(None),
         ),
         (
             "tenant = :t AND tier BETWEEN :a AND :b",
             json!({":t": {"S": "north"}, ":a": {"N": "10"}, ":b": {"N": "20"}}),
-            None,
+            Some(None),
         ),
         (
             "tenant = :t AND coat < :c",
             json!({":t": {"S": "north"}, ":c": {"S": "red"}}),
-            Some("<"),
+            Some(Some("<")),
         ),
         (
             "tenant = :t AND coat <= :c",
             json!({":t": {"S": "north"}, ":c": {"S": "red"}}),
-            Some("<="),
+            Some(Some("<=")),
         ),
         (
             "tenant = :t AND coat > :c",
             json!({":t": {"S": "north"}, ":c": {"S": "blue"}}),
-            Some(">"),
+            Some(Some(">")),
         ),
         (
             "tenant = :t AND coat >= :c",
             json!({":t": {"S": "north"}, ":c": {"S": "blue"}}),
-            Some(">="),
+            Some(Some(">=")),
         ),
         (
             "tenant = :t AND coat BETWEEN :c AND :d",
             json!({":t": {"S": "north"}, ":c": {"S": "blue"}, ":d": {"S": "red"}}),
-            Some("BETWEEN"),
+            Some(Some("BETWEEN")),
         ),
         // The comparisons that test VALUES rather than order hold of a string filter.
         (
@@ -489,7 +471,7 @@ async fn an_ordering_reads_only_a_number_inline_filter() {
 
     for (condition, values, refused) in cases {
         let (status, body) = call(&router, "SearchVectors", search(table, condition, values)).await;
-        let Some(operator) = refused else {
+        let Some(operand_type) = refused else {
             assert_eq!(
                 status,
                 200,
@@ -500,18 +482,17 @@ async fn an_ordering_reads_only_a_number_inline_filter() {
             );
             continue;
         };
+        let expected = match operand_type {
+            Some(operator) => format!(
+                "SearchConditionExpression allows this operator only on Number (N) attributes; \
+                 operator: {operator}, attribute: coat, attribute type: S"
+            ),
+            None => INVALID_COMPARATOR.to_string(),
+        };
         assert_eq!(
             (status, error_code(&body), message(&body)),
-            (
-                400,
-                "ValidationException".to_string(),
-                format!(
-                    "SearchConditionExpression allows this operator only on Number (N) \
-                     attributes; operator: {operator}, attribute: coat, attribute type: S"
-                )
-            ),
-            "case {condition:?}: expected the Number-only refusal for the ordering, naming the \
-             attribute and its declared type, got {status} with {body}"
+            (400, "ValidationException".to_string(), expected.clone()),
+            "case {condition:?}: expected {expected:?}, got {status} with {body}"
         );
     }
 }
@@ -728,19 +709,23 @@ async fn a_search_schema_may_declare_the_services_inline_filter_count() {
     }
 }
 
-/// What one row of [`an_ordering_is_refused_over_the_number_only_rule`] expects of the
-/// search: the items a served condition selects, or the refusal an ordering earns on an
-/// element the index does not hold as a quantity.
+/// What one row of [`an_ordering_is_refused_on_every_declared_type`] expects of the
+/// search: the items a served condition selects, the refusal an ordering earns on an element
+/// the index does not hold as a quantity, or the refusal of the ordering comparator itself.
 enum Ordered<'a> {
     /// The keys the condition selects, sorted.
     Selects(&'a [&'a str]),
     /// The comparator, the attribute it was written on, and that attribute's declared type,
     /// which the refusal names.
     Refused(&'a str, &'a str, &'a str),
+    /// The ordering was written on an element the index DOES hold as a quantity, and is
+    /// refused as the comparator this member does not accept — fixed text naming neither the
+    /// attribute nor the operator.
+    Comparator,
 }
 
 #[tokio::test]
-async fn an_ordering_is_refused_over_the_number_only_rule() {
+async fn an_ordering_is_refused_on_every_declared_type() {
     let router = crate::emulator::emulator();
     let table = "VectorOrderingOperandTypes";
 
@@ -789,20 +774,21 @@ async fn an_ordering_is_refused_over_the_number_only_rule() {
 
     // Rows differ along the comparator, along the declared type of the element it is written
     // on, and along whether the comparison reads that element as a QUANTITY at all: each of
-    // the five orderings is served on the Number element and refused on the String and the
-    // Binary one, naming the operator, the attribute and its declared type; the comparisons
-    // that test VALUES rather than order are served on every type. Every ordering's bounds
-    // are stated in order, so no row can be answered the BETWEEN bound-order refusal
-    // instead.
+    // the five orderings is refused on the String and the Binary element over the operand
+    // type it does not take — naming the operator, the attribute and its declared type — and
+    // refused on the Number element as the comparator this member does not accept at all;
+    // the comparisons that test VALUES rather than order are served on every type. Every
+    // ordering's bounds are stated in order, so no row can be answered the BETWEEN
+    // bound-order refusal instead.
     let cases: [(&str, Value, Ordered); 24] = [
-        ("size < :n", json!({":n": {"N": "20"}}), Ordered::Selects(&["r1"])),
-        ("size <= :n", json!({":n": {"N": "20"}}), Ordered::Selects(&["r1", "r2"])),
-        ("size > :n", json!({":n": {"N": "20"}}), Ordered::Selects(&["r3"])),
-        ("size >= :n", json!({":n": {"N": "20"}}), Ordered::Selects(&["r2", "r3"])),
+        ("size < :n", json!({":n": {"N": "20"}}), Ordered::Comparator),
+        ("size <= :n", json!({":n": {"N": "20"}}), Ordered::Comparator),
+        ("size > :n", json!({":n": {"N": "20"}}), Ordered::Comparator),
+        ("size >= :n", json!({":n": {"N": "20"}}), Ordered::Comparator),
         (
             "size BETWEEN :lo AND :hi",
             json!({":lo": {"N": "10"}, ":hi": {"N": "20"}}),
-            Ordered::Selects(&["r1", "r2"]),
+            Ordered::Comparator,
         ),
         (
             "label < :s",
@@ -932,6 +918,106 @@ async fn an_ordering_is_refused_over_the_number_only_rule() {
                      the attribute and its declared type, got {status} with {body}"
                 );
             }
+            Ordered::Comparator => {
+                assert_eq!(
+                    (status, error_code(&body), message(&body)),
+                    (
+                        400,
+                        "ValidationException".to_string(),
+                        INVALID_COMPARATOR.to_string()
+                    ),
+                    "case {condition:?}: expected the invalid-comparator refusal, got {status} \
+                     with {body}"
+                );
+            }
         }
+    }
+}
+
+#[tokio::test]
+async fn an_index_that_partitions_by_nothing_admits_the_same_comparators() {
+    let router = crate::emulator::emulator();
+    let table = "VectorUnpartitionedFilters";
+
+    // The same rule over an index whose search schema declares NO `HASH` element at all, so
+    // the condition is the filter alone rather than a filter conjoined with the equality that
+    // fixes a partition: which comparator a search-schema element may be read with is the
+    // member's own rule and does not depend on what else the condition says.
+    table_with_schema(
+        &router,
+        table,
+        json!([
+            {"AttributeName": "pk", "AttributeType": "S"},
+            {"AttributeName": "price", "AttributeType": "N"},
+        ]),
+        json!([element("price", "INLINE_FILTER")]),
+    )
+    .await;
+    for (key, price) in [("p0", 0), ("p1", 10), ("p2", 20), ("p3", 30)] {
+        ok(
+            &router,
+            "PutItem",
+            json!({
+                "TableName": table,
+                "Item": {
+                    "pk": {"S": key},
+                    "price": {"N": price.to_string()},
+                    "emb": {"L": [{"N": "1"}, {"N": "0"}]},
+                },
+            }),
+        )
+        .await;
+    }
+
+    // Rows differ along the comparator and along the items the accepted ones select: the
+    // value comparisons are served and filter, and every ordering — each of the four, and the
+    // range they bound together — is refused, the element being one the index holds as a
+    // quantity.
+    let served: [(&str, Value, &[&str]); 3] = [
+        ("price = :p", json!({":p": {"N": "20"}}), &["p2"]),
+        (
+            "price <> :p",
+            json!({":p": {"N": "20"}}),
+            &["p0", "p1", "p3"],
+        ),
+        (
+            "price IN (:p, :q)",
+            json!({":p": {"N": "0"}, ":q": {"N": "30"}}),
+            &["p0", "p3"],
+        ),
+    ];
+    for (condition, values, expected) in served {
+        let answered = ok(&router, "SearchVectors", search(table, condition, values)).await;
+        let keys = selected(&answered);
+        assert_eq!(
+            keys,
+            expected
+                .iter()
+                .map(|key| (*key).to_string())
+                .collect::<Vec<String>>(),
+            "case {condition:?}: expected {expected:?}, got {keys:?} from {answered}"
+        );
+    }
+    for (condition, values) in [
+        ("price > :p", json!({":p": {"N": "15"}})),
+        ("price >= :p", json!({":p": {"N": "15"}})),
+        ("price < :p", json!({":p": {"N": "15"}})),
+        ("price <= :p", json!({":p": {"N": "15"}})),
+        (
+            "price BETWEEN :p AND :q",
+            json!({":p": {"N": "0"}, ":q": {"N": "15"}}),
+        ),
+    ] {
+        let (status, body) = call(&router, "SearchVectors", search(table, condition, values)).await;
+        assert_eq!(
+            (status, error_code(&body), message(&body)),
+            (
+                400,
+                "ValidationException".to_string(),
+                INVALID_COMPARATOR.to_string()
+            ),
+            "case {condition:?}: expected the invalid-comparator refusal, got {status} with \
+             {body}"
+        );
     }
 }

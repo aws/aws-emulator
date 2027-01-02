@@ -30,8 +30,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::emulator::{
-    absent_clause, call, create_bucket, emulator_with_s3, error_code, message, ok, put_object,
-    validation_envelope, POLL_INTERVAL,
+    absent_clause, bulk_operation_when_terminal, call, create_bucket, emulator_with_s3,
+    error_code, message, ok, put_object, validation_envelope, POLL_INTERVAL,
 };
 use crate::table_items::create_active_table;
 
@@ -296,6 +296,9 @@ async fn a_bulk_put_writes_what_its_source_carried_and_records_one_operation() {
                 "case {case:?}: the item at {key} is stored whole, got {read}"
             );
         }
+        // A table takes ONE bulk operation at a time, so the next row waits for this row's
+        // operation to reach its terminal status before it starts its own.
+        bulk_operation_when_terminal(&router, case, arn).await;
     }
 
     // ONE operation per call that started one, all of them reported by the region's listing.
@@ -417,7 +420,14 @@ async fn a_repeated_client_token_answers_one_operation_and_writes_the_source_onc
     );
 
     // A DIFFERENT token is a call of its own, so it starts a second operation and writes
-    // the source it names.
+    // the source it names — once the first operation has finished, since a table takes one
+    // bulk operation at a time.
+    bulk_operation_when_terminal(
+        &router,
+        "the operation the replayed token started",
+        first["BulkOperationArn"].as_str().unwrap_or_default(),
+    )
+    .await;
     let other = described(
         &ok(
             &router,
@@ -684,10 +694,20 @@ async fn a_listing_pages_by_max_results_over_the_regions_operations() {
             dynamodb_json_lines(&items(&format!("page{index}"), 1)),
         )
         .await;
-        ok(
+        let started = described(
+            &ok(
+                &router,
+                "StartBulkPutItems",
+                start_body(TABLE, &prefix, None, None),
+            )
+            .await,
+        );
+        // A table takes ONE bulk operation at a time, so each of the three waits for the one
+        // before it to finish.
+        bulk_operation_when_terminal(
             &router,
-            "StartBulkPutItems",
-            start_body(TABLE, &prefix, None, None),
+            "a page of the listing",
+            started["BulkOperationArn"].as_str().unwrap_or_default(),
         )
         .await;
     }

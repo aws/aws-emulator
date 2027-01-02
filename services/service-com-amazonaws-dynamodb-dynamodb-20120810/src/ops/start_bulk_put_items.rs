@@ -7,12 +7,19 @@
 //!
 //! A bulk operation is a RESOURCE: it is addressed by its own ARN, it carries a status, and
 //! `ListBulkOperations` reports it afterwards — so what this call answers is the operation
-//! it started rather than the result of the writes. The operation is reported `IN_PROGRESS`
-//! for one transition span and the status it settled into from then on
-//! ([`crate::state::STATUS_TRANSITION`]), which is the span every clock-owed transition of
-//! this emulator takes; nothing sleeps for it, because the due instant is stored on the
-//! record and every reader derives the status from the clock
-//! ([`crate::state::BulkOperation::status`]).
+//! it started rather than the result of the writes. The operation is a LONG-RUNNING TASK: it
+//! is reported `IN_PROGRESS` with the figures its task has counted so far while its records
+//! are being applied, and the status it settled into from then on. Nothing sleeps for any of
+//! it, because the due instant is stored on the record and every reader derives the status
+//! from the clock ([`crate::state::BulkOperation::status`]), and the records are applied by
+//! whichever later request materialises what the clock has released
+//! ([`crate::state::PendingBulkPut`]).
+//!
+//! ONE LOAD PER TABLE: a table a bulk operation has not finished on is a table a second load
+//! would write beside the first, which is the in-use class for a resource work is already
+//! running on ([`crate::state::BULK_OPERATION_TABLE_IN_USE_MESSAGE`]) — asked AFTER the
+//! client token, since a retry of the call that started the running load must answer that
+//! operation rather than be refused for it.
 //!
 //! IDEMPOTENT PER `ClientToken`: a call that repeats the token of an earlier call inside
 //! the window a token stands for ([`crate::state::BULK_OPERATION_CLIENT_TOKEN_WINDOW`])
@@ -63,9 +70,11 @@
 //! A destination the task cannot report into fails it, the
 //! way an unreadable source does. `MaxWriteRequestUnits` is the throughput the operation may
 //! consume while it runs and `PerformanceTier` the tier it runs in: both are read and held to
-//! their own shape, and neither changes what the call answers or what it writes — this
-//! emulator applies the whole source under the call that started it, so there is no rate to
-//! bound and no long-running task to report progress of.
+//! their own shape, and the RATE is what releases the staged records to the task — "the
+//! maximum write request unit rate configured for the bulk operation"
+//! (`BulkOperationDescription$MaxWriteRequestUnits`), so a load is applied over the span that
+//! rate needs for what was staged ([`crate::state::bulk_put_load_span`]) and a request that
+//! configures no rate has its whole source applied under the call that started it.
 //!
 //! An unknown — or not yet `ACTIVE` — table is `ResourceNotFoundException` naming the table
 //! the request addressed, and a table whose resource-based policy denies the caller this
@@ -265,6 +274,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return started;
             }
+            // ...and whether the table already has a load RUNNING on it, which is one bulk
+            // operation too many: asked after the token, because a retry of the call that
+            // started that very load must answer it rather than be refused for it
+            // ([`in_use`]).
+            if store.table_has_running_bulk_operation(&region, &name, now) {
+                return Err(in_use());
+            }
             if store.bulk_operation_count_in(&region)
                 >= crate::state::MAX_BULK_OPERATIONS_PER_REGION
             {
@@ -391,18 +407,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return started;
         }
+        // And so is the table's own one-load-at-a-time invariant: the guard was released
+        // while the source was read, so a load another call started in the meantime decides
+        // this one ([`in_use`]).
+        if store.table_has_running_bulk_operation(&region, &name, now) {
+            return Err(in_use());
+        }
         let mut counts = Counts::default();
         // The input records the task read and could not apply, with the reason each was
         // dropped: what the operation REPORTS into its output location
         // ([`crate::state::bulk_operation_output_objects`]).
         let mut dropped: Vec<crate::state::ImportItemError> = Vec::new();
-        // The input records it SKIPPED because the condition each stated was not met: what it
-        // reports under the other kind of output ([`crate::state::ConditionCheckFailure`]).
-        let mut skipped: Vec<crate::state::ConditionCheckFailure> = Vec::new();
         // The input objects the task read, with how far it got through each: the coverage the
         // operation REPORTS in its manifest
         // ([`crate::state::bulk_operation_output_objects`]).
         let mut sources: Vec<crate::state::ImportedSource> = Vec::new();
+        // The records the task is to APPLY, in the order the source was read: they are staged
+        // for the task rather than written here, because applying them is the TASK's work and
+        // the rate the request configured is what releases them
+        // ([`crate::state::PendingBulkPut`]).
+        let mut staged: Vec<crate::state::ImportedItem> = Vec::new();
         // Why the task could not read its source at all, where it could not: what a FAILED
         // operation reports as its own failure — the bucket it could not reach, or an input
         // OBJECT it could not decode a single record out of.
@@ -421,46 +445,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: reason,
                     });
                 }
-                counts.processed = read.processed_item_count;
+                // The records the READ itself could not decode are processed already — the
+                // task read them and could not parse them — so they are counted on the record
+                // from the start, and the records it CAN apply are counted as they land
+                // ([`crate::state::BulkOperation::counted`]).
+                counts.processed = read.error_count;
                 counts.failed = read.error_count;
                 counts.input_bytes = read.processed_size_bytes;
-                // Each decoded record is APPLIED to the table it addresses, in the order it
-                // was read and against the table as the records before it left it: a record
-                // the table cannot hold is counted among the failures, and one whose
-                // condition the item its key holds does not satisfy is SKIPPED — it writes
-                // nothing and is reported under the operation's condition-check output
-                // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::apply_bulk_put_records`]).
-                let applied = store
-                    .apply_bulk_put_records(&region, &name, now, read.items)
-                    .map_err(lift)?;
-                counts.failed = counts.failed.saturating_add(applied.failed_item_count);
-                counts.written = applied.written_item_count;
-                counts.stored_bytes = applied.stored_bytes;
-                counts.global_index_bytes = applied.global_index_bytes;
-                counts.local_index_bytes = applied.local_index_bytes;
+                staged = read.items;
                 dropped.extend(read.errors);
-                dropped.extend(applied.errors);
-                skipped = applied.condition_check_failures;
                 sources = read.sources;
             }
             Err(reason) => failure = Some(reason),
         }
-        // The changes this call made reach the table's stream before the response does, so a
-        // consumer that reads the stream after seeing this answer sees them.
-        crate::state::publish_item_changes(&*self.engine, &mut store, now);
-
+        // The ARN this operation is addressed by from now on, minted before the record so the
+        // task staged below is queued under it.
+        let arn = crate::state::new_bulk_operation_arn(&region, now);
+        // How fast the task may apply what it staged: "the maximum write request unit rate
+        // configured for the bulk operation" (`BulkOperationDescription$MaxWriteRequestUnits`),
+        // which is what releases the records over the span the rate needs for them — and a
+        // request that configured no rate has none, so nothing bounds its load
+        // ([`crate::state::bulk_put_load_span`]).
+        let rate = input.max_write_request_units;
+        let span = crate::state::bulk_put_load_span(
+            crate::state::PendingBulkPut::staged_units(&staged),
+            rate,
+        );
+        // WHEN THE TASK STARTS, which is the instant its schedule runs from: reading and
+        // decoding the source is work this call did before the task had anything to apply, so
+        // a load takes its span from here rather than from the instant the request arrived —
+        // a caller reading straight after the answer is at the start of the load whatever the
+        // read cost. The operation still reports the instant the REQUEST arrived as the
+        // instant it began.
+        let task_started = ::std::time::SystemTime::now();
         let operation = crate::state::BulkOperation {
-            arn: crate::state::new_bulk_operation_arn(&region, now),
+            arn: arn.clone(),
             region: region.clone(),
             table_name: name.clone(),
             table_id,
             client_token: input.client_token.clone(),
             input_s3_configuration: source.clone(),
             output_s3_configuration: destination.clone(),
-            max_write_request_units: input.max_write_request_units,
+            max_write_request_units: rate,
             performance_tier: input.performance_tier.clone(),
             started_at: crate::state::at_timestamp_precision(now),
-            ended_at: now + crate::state::STATUS_TRANSITION,
+            // The instant the task is due to be done: one LOAD span after it starts, which is
+            // as long as the configured rate needs for what was staged and never shorter than
+            // the span every clock-owed transition of this emulator takes. Before it the
+            // operation reports `IN_PROGRESS` and the figures its task has counted so far.
+            ended_at: task_started + span,
             // Nothing has asked for this operation to stop: a cancel is what sets it
             // ([`crate::state::BulkOperation::cancel`]).
             cancelled_at: None,
@@ -468,14 +501,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it: a failure of the SOURCE — a bucket it could not read, or an object it could
             // not decode a record out of — is the run's own and fails it, with the reason
             // recorded beside it as its `FailureCode`; otherwise the status is decided by the
-            // records it could not PARSE OR VALIDATE and by nothing else — "the bulk operation
-            // finished without parsing or validation errors. Condition-check failures do not
-            // cause the operation to complete with errors" (`BulkOperationStatus`, COMPLETED),
-            // against "the bulk operation finished, but DynamoDB couldn't process at least one
-            // input item because of a parsing or validation error" (the same enum,
-            // COMPLETED_WITH_ERRORS). So a run every record of which was read and either
-            // written or skipped for its own condition completes, and the count beside it is
-            // the one that figure reports.
+            // records it could not PARSE OR VALIDATE and by nothing else, which is recomputed
+            // as the records land ([`crate::state::BulkOperation::settled_status`]).
             status: match (failure.is_some(), counts.failed) {
                 (true, _) => crate::state::BULK_OPERATION_STATUS_FAILED.to_string(),
                 (false, 0) => crate::state::BULK_OPERATION_STATUS_COMPLETED.to_string(),
@@ -484,82 +511,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
             processed_item_count: counts.processed,
-            written_item_count: counts.written,
+            written_item_count: 0,
             failed_item_count: counts.failed,
-            processed_input_bytes: counts.input_bytes,
-            bulk_put_bytes: counts.stored_bytes,
-            global_index_bytes: counts.global_index_bytes.clone(),
-            local_index_bytes: counts.local_index_bytes.clone(),
+            // Nothing of the source has been applied yet, and its whole size is known: the
+            // call read it.
+            processed_input_bytes: 0,
+            total_input_bytes: counts.input_bytes,
+            bulk_put_bytes: 0,
+            global_index_bytes: ::std::collections::BTreeMap::new(),
+            local_index_bytes: ::std::collections::BTreeMap::new(),
             failure,
         };
-        audited(Self::NAME, ctx, &operation, &s3_source.s3_bucket);
-        let answer = started_output(&operation, now);
-        // The record this call is about to insert, copied out so the OUTPUT objects below are
-        // rendered and written with NO store guard held.
-        let settled = operation.clone();
         store.insert_bulk_operation(operation);
+        // THE TASK. The records the source staged are handed to it rather than written here,
+        // so the operation has a load to run, progress to report and work a cancel can stop
+        // ([`crate::state::PendingBulkPut`]). A source that could not be read at all staged
+        // nothing and has no task: it has its failure to report instead.
+        if counts.read_its_source {
+            store.queue_bulk_put(crate::state::PendingBulkPut {
+                arn: arn.clone(),
+                region: region.clone(),
+                table_name: name.clone(),
+                caller: caller.clone(),
+                staged_records: i64::try_from(staged.len()).unwrap_or(i64::MAX),
+                applied_records: 0,
+                spent_units: 0,
+                rate,
+                total_input_bytes: counts.input_bytes,
+                released_from: task_started,
+                releases_by: task_started + span,
+                records: staged.into(),
+                sources,
+                dropped,
+                skipped: Vec::new(),
+            });
+        }
+        // The records the clock has ALREADY released are applied under this call, which for a
+        // load no rate bounds is every one of them
+        // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::apply_due_bulk_put_records`]).
+        store.apply_due_bulk_put_records(task_started);
+        // A load the call applied in full is still RUNNING for one transition span from the
+        // instant that work was done, so a caller reading straight after this answer sees the
+        // operation it started running, however long reading and applying the source took.
+        store.hold_bulk_operation_running(&region, &arn, ::std::time::SystemTime::now());
+        // The changes this call made reach the table's stream before the response does, so a
+        // consumer that reads the stream after seeing this answer sees them.
+        crate::state::publish_item_changes(&*self.engine, &mut store, now);
+        let answer = store
+            .bulk_operation_in(&region, &arn)
+            .map(|operation| {
+                audited(Self::NAME, ctx, operation, &s3_source.s3_bucket);
+                started_output(operation, now)
+            })
+            .ok_or_else(store_unavailable)?;
         drop(store);
 
         // WHAT THE TASK REPORTS. "The name of the Amazon S3 bucket where DynamoDB writes
-        // output records" (`OutputS3Configuration$S3Bucket`): a task that RAN materializes its
-        // output objects into that location through Amazon S3's own store on this engine, so
-        // what a client lists and reads under the operation's output prefix is what this task
-        // wrote ([`crate::state::write_bulk_operation_output`]). A task whose source could not
-        // be read at all read no record and reports none, leaving that prefix empty — it has
-        // its failure to report instead. The write is the CALLER's, made with the permissions
-        // of the principal that asked for the operation.
-        if counts.read_its_source {
-            let refused = crate::state::write_bulk_operation_output(
-                &*self.engine,
-                &caller,
-                &settled,
-                &sources,
-                &dropped,
-                &skipped,
-            );
-            if let Some(refused) = refused {
-                // The output IS the task's work, so a destination it could not report into is
-                // the task failing — recorded on the record this call inserted, read back
-                // under a new guard, which is where every reader of the operation then reports
-                // it from.
-                let mut store = state.lock();
-                if let Some(recorded) = store.bulk_operation_in_mut(&region, &settled.arn) {
-                    recorded.status = crate::state::BULK_OPERATION_STATUS_FAILED.to_string();
-                    recorded.failure = Some(refused);
-                }
-            }
-        }
+        // output records" (`OutputS3Configuration$S3Bucket`): a task that has finished its
+        // records materializes its output objects into that location through Amazon S3's own
+        // store on this engine, so what a client lists and reads under the operation's output
+        // prefix is what this task wrote
+        // ([`crate::state::write_due_bulk_operation_outputs`], which writes the report of
+        // every task done by now — this one included when its load was applied under this
+        // call — with the permissions of the principal that asked for it).
+        crate::state::write_due_bulk_operation_outputs(&*self.engine, &state, now);
         Ok(answer)
     }
 }
 
-/// What one bulk operation's task counted.
+/// What one bulk operation's task counted as its source was READ, which is what the record it
+/// is inserted with carries; everything its task counts from then on is counted onto that
+/// record as the records land ([`crate::state::BulkOperation::counted`]).
 #[derive(Debug, Default)]
 struct Counts {
-    /// Whether the source was read at all, which is what decides whether the task has output
-    /// to report. The terminal status is decided by the run's own failure beside it, which an
-    /// input object nothing could be read out of also sets.
+    /// Whether the source was read at all, which is what decides whether there is a task to
+    /// run and output to report. The terminal status is decided by the run's own failure
+    /// beside it, which an input object nothing could be read out of also sets.
     read_its_source: bool,
-    /// Every record the task read, the ones it could not decode and the ones it skipped for
-    /// their own condition included: "this count includes successful writes, parsing or
-    /// validation failures, and condition-check failures"
+    /// The records the READ already processed: the ones it could not decode, which are
+    /// processed and failed from the start — "this count includes successful writes, parsing
+    /// or validation failures, and condition-check failures"
     /// (`BulkOperationDescription$ProcessedItemCount`).
     processed: i64,
-    /// The items that landed in the table.
-    written: i64,
     /// The records the task read and could not PARSE OR VALIDATE: "condition-check failures
     /// do not increase this count" (`$FailedItemCount`), so a record skipped for its own
     /// condition is counted by neither this figure nor the status it decides.
     failed: i64,
     /// The bytes of the source objects the task read.
     input_bytes: i64,
-    /// The item bytes the writes it made added to the table.
-    stored_bytes: i64,
-    /// What those writes added to each global secondary index the operation affected, and to
-    /// each local one ([`crate::state::AppliedBulkPut::global_index_bytes`]).
-    global_index_bytes: ::std::collections::BTreeMap<String, i64>,
-    /// The same, per local secondary index.
-    local_index_bytes: ::std::collections::BTreeMap<String, i64>,
 }
 
 /// The `S3BucketSource` an `InputS3Configuration` names, so the source is read and
@@ -674,6 +713,18 @@ const ACTION: &str = "dynamodb:BulkPutItems";
 fn limit_exceeded(message: String) -> StartBulkPutItemsError {
     StartBulkPutItemsErrorModeled::LimitExceededException(LimitExceededException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled refusal of a start naming a table a bulk operation is already RUNNING on: a
+/// table takes one at a time, so the second load is refused rather than run beside the first
+/// — the modelled `ResourceInUseException`, in the fixed sentence this surface states for it
+/// ([`crate::state::BULK_OPERATION_TABLE_IN_USE_MESSAGE`]), which names neither the table nor
+/// the operation in flight. Nothing is read and nothing is recorded for the refused call.
+fn in_use() -> StartBulkPutItemsError {
+    StartBulkPutItemsErrorModeled::ResourceInUseException(ResourceInUseException {
+        message: Some(crate::state::BULK_OPERATION_TABLE_IN_USE_MESSAGE.to_string()),
     })
     .into()
 }

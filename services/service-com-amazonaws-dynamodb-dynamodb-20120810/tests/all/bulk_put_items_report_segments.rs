@@ -418,6 +418,9 @@ async fn each_per_record_outcome_is_reported_under_the_segment_of_its_own_class(
                 )
             })
             .to_string();
+        // A table takes ONE bulk operation at a time, so a row's load is started once the row
+        // before it has finished.
+        settled(&router, row.case, &arn).await;
         started.push((row, arn));
     }
 

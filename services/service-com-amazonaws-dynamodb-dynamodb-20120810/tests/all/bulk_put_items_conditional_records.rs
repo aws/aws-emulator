@@ -316,9 +316,10 @@ async fn a_record_failing_its_condition_is_skipped_and_not_counted_as_failed() {
         },
     ];
 
-    // Every row's state is seeded and its source staged first, and every run started, so the
-    // spans the clock owes them run together rather than one after another. Each row's keys
-    // are its own, so one run's records never speak about another's.
+    // Every row's state is seeded and its source staged first, and each run started and
+    // waited for in turn: a table takes ONE bulk operation at a time, so a row's load is
+    // started once the row before it has finished. Each row's keys are its own, so one run's
+    // records never speak about another's.
     for row in &rows {
         for seeded in &row.seeded {
             ok_case(
@@ -356,6 +357,7 @@ async fn a_record_failing_its_condition_is_skipped_and_not_counted_as_failed() {
                 )
             })
             .to_string();
+        settled(&router, row.case, &arn).await;
         started.push((row, arn));
     }
 

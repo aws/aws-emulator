@@ -491,16 +491,18 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
             json!({":t": {"S": "t1"}, ":p": {"N": "50"}}),
             &["t1-dear"],
         ),
-        // The INLINE_FILTER element takes the filter language's other comparators too.
+        // The INLINE_FILTER element takes the filter language's other VALUE comparisons
+        // too: the difference and the set membership, which ask what a value IS rather than
+        // where it sits in an order.
         (
-            json!("tenant = :t AND price > :p"),
-            json!({":t": {"S": "t1"}, ":p": {"N": "15"}}),
+            json!("tenant = :t AND price <> :p"),
+            json!({":t": {"S": "t1"}, ":p": {"N": "5"}}),
             &["t1-dear"],
         ),
         (
-            json!("tenant = :t AND price BETWEEN :low AND :high"),
-            json!({":t": {"S": "t1"}, ":low": {"N": "0"}, ":high": {"N": "10"}}),
-            &["t1-cheap"],
+            json!("tenant = :t AND price IN (:low, :high)"),
+            json!({":t": {"S": "t1"}, ":low": {"N": "5"}, ":high": {"N": "50"}}),
+            &["t1-cheap", "t1-dear"],
         ),
         // ...and the functions the filter language carries read it too.
         (
@@ -537,9 +539,9 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
     // refused rather than filtered. Rows differ along HOW it is wrong — a `HASH` element
     // the condition does not name (no condition at all, and a condition that only filters),
     // a `HASH` element read with a comparator the member does not accept for it (an ordering, a
-    // range, a function, a negated difference), an `INLINE_FILTER` element ORDERED although the
-    // table does not declare it a number, and an attribute the schema does not name at all.
-    let refusals: [(Value, Value, &str); 8] = [
+    // range, a function, a negated difference), an `INLINE_FILTER` element ORDERED although
+    // this member admits no ordering of one, and an attribute the schema does not name at all.
+    let refusals: [(Value, Value, &str); 10] = [
         (
             Value::Null,
             Value::Null,
@@ -580,14 +582,22 @@ async fn a_search_condition_filters_by_the_index_search_schema() {
             "Invalid SearchConditionExpression: Invalid comparator used in \
              SearchConditionExpression",
         ),
-        // An INLINE_FILTER element is ordered only where the table declares it a number:
-        // `tenant` is the index's partition attribute and declared a string, so a condition
-        // that orders the string inline filter of another index is refused for the operand
-        // type that operator does not take ([`vector_search_inline_filters`] holds that rule
-        // over every ordering comparator).
-        // An INLINE_FILTER element is ordered only where the table declares it a number:
-        // `price` is one, and the rule over every ordering comparator and both declared
-        // types is held in `vector_search_inline_filters`.
+        // An INLINE_FILTER element is never ORDERED: `price` is declared a number, which is
+        // the type an ordering would read as a quantity, and the comparator is refused all
+        // the same — the rule over every ordering comparator and both declared types is held
+        // in `vector_search_inline_filters`.
+        (
+            json!("tenant = :t AND price > :p"),
+            json!({":t": {"S": "t1"}, ":p": {"N": "15"}}),
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
+        ),
+        (
+            json!("tenant = :t AND price BETWEEN :low AND :high"),
+            json!({":t": {"S": "t1"}, ":low": {"N": "0"}, ":high": {"N": "10"}}),
+            "Invalid SearchConditionExpression: Invalid comparator used in \
+             SearchConditionExpression",
+        ),
         (
             json!("tenant = :t AND note = :n"),
             json!({":t": {"S": "t1"}, ":n": {"S": "x"}}),

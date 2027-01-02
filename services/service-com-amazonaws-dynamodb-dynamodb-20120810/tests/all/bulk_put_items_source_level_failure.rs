@@ -296,8 +296,9 @@ async fn a_run_is_graded_by_the_level_at_which_its_input_failed() {
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
 
     let rows = rows();
-    // Every row's source is staged and every run started before any of them is waited for, so
-    // the spans the clock owes them run together rather than one after another.
+    // Every row's source is staged first, and each run is started once the row before it has
+    // finished: a table takes ONE bulk operation at a time, so one table could not carry two
+    // of them at once.
     for (index, row) in rows.iter().enumerate() {
         let staged = lines(&row.items);
         let body = if row.compressed {
@@ -325,6 +326,7 @@ async fn a_run_is_graded_by_the_level_at_which_its_input_failed() {
                 )
             })
             .to_string();
+        settled(&router, row.case, &arn).await;
         started.push((row, index, arn));
     }
 

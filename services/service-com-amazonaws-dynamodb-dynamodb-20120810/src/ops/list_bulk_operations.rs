@@ -111,14 +111,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
+        // What the clock already owed, settled before the page is read: the records every
+        // running load's rate has released by now, applied, and the output of a task that has
+        // finished them, written — both owed at this instant whether or not anybody called
+        // ([`crate::state::write_due_bulk_operation_outputs`]).
+        crate::state::write_due_bulk_operation_outputs(&*self.engine, &state, now);
 
         let mut store = state.lock();
         // Finish what the clock has already made due before reporting. This is a read, so
         // that is the only write it makes.
         store.apply_due_transitions(now);
-        // A reporting operation, and one that reports nothing a WRITE could settle: a
-        // bulk-operation record is fixed once written and the status it reports is derived
-        // from the clock on each read. So this reads only.
+        // A reporting operation: the status and the figures it reports for each record are
+        // derived from the clock and from what each task has counted, so apart from the
+        // transitions above it reads only.
         let mut summaries: Vec<BulkOperationSummary> = store
             .bulk_operations_in(&region)
             // The cursor: this page starts strictly after the entry the previous one

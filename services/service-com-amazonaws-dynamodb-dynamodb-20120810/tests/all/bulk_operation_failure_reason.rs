@@ -80,6 +80,7 @@ fn seed_operation(
         written_item_count: 5,
         failed_item_count: 0,
         processed_input_bytes: 256,
+        total_input_bytes: 256,
         bulk_put_bytes: 224,
         global_index_bytes: Default::default(),
         local_index_bytes: Default::default(),

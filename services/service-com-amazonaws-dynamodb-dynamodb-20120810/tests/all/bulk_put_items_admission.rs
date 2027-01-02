@@ -128,22 +128,31 @@ async fn stored(router: &MultiServiceRouter, table: &str, key: &str) -> Value {
 async fn a_bulk_put_is_admitted_however_many_records_the_source_stages() {
     let router = emulator_with_s3();
     create_bucket(&router, BUCKET).await;
-    let table = "BulkPutAdmittedSource";
-    create_active_table(&router, table, &[("pk", "HASH", "S")]).await;
 
     // The rows differ along the one thing the rule generalises over: HOW MANY records one
     // source stages. The last of them is past the per-import ceiling this emulator used to
     // refuse with `LimitExceededException` (100,000 records), which is the selection a client
     // stages for a load it means to watch — and which DynamoDB itself imposes no limit on.
-    let rows: [(&str, usize); 3] = [
-        ("a source of one record", 1),
-        ("a source of a few thousand records", 2_500),
-        ("a source of more records than this emulator used to read", 100_001),
+    let rows: [(&str, &str, usize); 3] = [
+        ("a source of one record", "BulkPutAdmittedOne", 1),
+        (
+            "a source of a few thousand records",
+            "BulkPutAdmittedThousands",
+            2_500,
+        ),
+        (
+            "a source of more records than this emulator used to read",
+            "BulkPutAdmittedBeyond",
+            100_001,
+        ),
     ];
 
-    // Every row's source is staged and every run started before any of them is waited for, so
-    // the spans the clock owes them run together rather than one after another.
-    for (case, count) in rows {
+    // Every row's source is staged into a table of its OWN and every run started before any of
+    // them is waited for, so the spans the clock owes them run together rather than one after
+    // another — a table takes one bulk operation at a time, so one table could not carry three
+    // of them at once.
+    for (case, table, count) in rows {
+        create_active_table(&router, table, &[("pk", "HASH", "S")]).await;
         put_object(
             &router,
             BUCKET,
@@ -152,18 +161,18 @@ async fn a_bulk_put_is_admitted_however_many_records_the_source_stages() {
         )
         .await;
     }
-    let mut started: Vec<(&str, usize, String)> = Vec::new();
-    for (case, count) in rows {
+    let mut started: Vec<(&str, &str, usize, String)> = Vec::new();
+    for (case, table, count) in rows {
         let answered = ok(
             &router,
             "StartBulkPutItems",
             start_body(table, &format!("{case}/")),
         )
         .await;
-        started.push((case, count, started_arn(case, &answered)));
+        started.push((case, table, count, started_arn(case, &answered)));
     }
 
-    for (case, count, arn) in &started {
+    for (case, table, count, arn) in &started {
         let read = settled(&router, case, arn).await;
         assert_eq!(
             (
