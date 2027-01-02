@@ -273,7 +273,11 @@ async fn torn_down(emulator: &Emulator, teardown: &Teardown, bucket: &str, solut
 /// The CONDITION is what is waited for, never a span. A stack a delete has taken down resolves to
 /// nothing at all, which is reported here as the EMPTY status rather than as a refusal, so one
 /// poll serves both halves of the loop.
-async fn stack_status_settling(
+///
+/// `pub(crate)` so [`crate::declared_estate_delete_converges`], which tears an estate down after
+/// the client removed part of it ITSELF, waits on the same reading: a second copy of this poll
+/// would be a second answer to "has the operation concluded".
+pub(crate) async fn stack_status_settling(
     emulator: &Emulator,
     case: &str,
     stack: &str,
