@@ -277,45 +277,40 @@ async fn an_authorization_server_recording_no_prompt_is_asked_for_the_users_cons
 
 /// The scopes of the OAuth2 structure are published under the label the connector's own row
 /// records for the member — the member's own name where it records none — with the access that
-/// row publishes as the value a create stating none is served with, and as the kind of value the
-/// row records: a row recording none leaves the access to the caller.
+/// row publishes as the value a create stating none is served with. The access a connector's
+/// token is asked for is the connector's own either way, so the caller reads it.
 #[tokio::test]
 async fn the_access_a_token_is_asked_for_is_published_under_the_members_own_name() {
     let router = emulator();
 
-    // (case, the type read, the access its row publishes, the label and the kind of value it
-    // records)
+    // (case, the type read, the access its row publishes, the label it records)
     let rows = [
         (
             "a platform whose row publishes a single scope",
             "ASANA",
             Some("default"),
             "Scope",
-            "READ_ONLY",
         ),
         (
             "a lakehouse whose row publishes the access of its own API",
             "DATABRICKS",
             Some("all-apis"),
             "OAuth Scopes",
-            "USER_INPUT",
         ),
         (
             "a catalog server whose row publishes no access",
             "ICEBERGRESTCATALOG",
             None,
             "OAuth Scopes",
-            "USER_INPUT",
         ),
         (
             "a conferencing platform whose row publishes no access",
             "ZOOM",
             None,
             "Scope",
-            "USER_INPUT",
         ),
     ];
-    for (case, connection_type, access, display_name, supplied_by) in rows {
+    for (case, connection_type, access, display_name) in rows {
         let read = describe(&router, connection_type).await;
         let scope = &read["AuthenticationConfiguration"]["OAuth2Properties"]["Scope"];
         assert_eq!(
@@ -331,12 +326,13 @@ async fn the_access_a_token_is_asked_for_is_published_under_the_members_own_name
         );
         assert_eq!(
             scope.get("PropertyType").and_then(Value::as_str),
-            Some(supplied_by),
-            "case {case:?}: expected the access supplied as {supplied_by}, got {scope}"
+            Some("READ_ONLY"),
+            "case {case:?}: the access a connector's token is asked for is the connector's own, \
+             so the caller reads it, got {scope}"
         );
         assert_eq!(
             string_list(scope, "PropertyTypes"),
-            vec![supplied_by.to_string()],
+            vec!["READ_ONLY".to_string()],
             "case {case:?}: the scopes state the one type they are supplied as, got {scope}"
         );
     }

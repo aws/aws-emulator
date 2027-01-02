@@ -526,19 +526,39 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         listed_options,
         connection_type_display_name(entry.connection_type),
     );
-    // A connector published BY THE PROTOCOL it speaks publishes no form for that option at all,
-    // unless its own row records one ([`without_a_published_entity_form`]).
+    // A connector the catalog CATALOGUES itself publishes that option as the entity of ITS OWN
+    // product, named in the option's own account of the value. A connector published BY THE
+    // PROTOCOL it speaks reads the entities the configuration of its requests names, which the
+    // catalog describes as the data store's entity without naming a product — the same account a
+    // type an account REGISTERED carries, nothing of whose registration names one
+    // ([`naming_the_entity_of_the_product`]).
+    let listed_options = if entry.rest_integration {
+        listed_options
+    } else {
+        naming_the_entity_of_the_product(
+            listed_options,
+            connection_type_display_name(entry.connection_type),
+        )
+    };
+    // A CONNECTOR publishes a FORM for that option where the names its source publishes its
+    // entities under have one: its own row records either the pattern those names take, or that
+    // the catalog publishes no form for the option at all — and a connector published BY THE
+    // PROTOCOL it speaks publishes none unless its row records one, because what such a
+    // connector reads are the entities its request configuration names one by one
+    // ([`without_a_published_entity_form`]).
     let records_its_own_entity_form = profile.is_some_and(|profile| {
         profile
             .connection_options
             .iter()
             .any(|option| option.name == ENTITY_NAME_OPTION && option.validation.is_some())
     });
-    let listed_options = if entry.rest_integration && !records_its_own_entity_form {
-        without_a_published_entity_form(listed_options)
-    } else {
-        listed_options
-    };
+    let publishes_no_entity_form = profile.is_some_and(|profile| profile.publishes_no_entity_form);
+    let listed_options =
+        if publishes_no_entity_form || (entry.rest_integration && !records_its_own_entity_form) {
+            without_a_published_entity_form(listed_options)
+        } else {
+            listed_options
+        };
     let connection_options = property_map(listed_options.clone());
     // A connector published as a REST INTEGRATION publishes no configuration of a compute
     // environment's own driver: what reads it is the connector the service ships for the
@@ -1396,6 +1416,28 @@ fn naming_the_entity_of(mut options: Vec<Property>, connector: &str) -> Vec<Prop
     options
 }
 
+/// These options, with the ENTITY option published as the entity of THIS product: what a job
+/// names is one of the entities that one source holds, so the option's own account of the value
+/// names the product it is an entity of rather than stating that it is a data store's.
+///
+/// A connector whose own row records an account of the option keeps it
+/// ([`ConnectorProfile::connection_options`]): only the account every entity option shares
+/// ([`ENTITY_NAME_DESCRIPTION`]) is the one this names the product in.
+fn naming_the_entity_of_the_product(mut options: Vec<Property>, connector: &str) -> Vec<Property> {
+    for option in &mut options {
+        if option.name == ENTITY_NAME_OPTION && option.description == ENTITY_NAME_DESCRIPTION {
+            option.description = entity_name_description(connector);
+        }
+    }
+    options
+}
+
+/// What the entity option IS, as the catalog publishes it for the connector whose entities the
+/// value is one of: an entity of THAT source, picked from the ones it holds.
+fn entity_name_description(connector: &str) -> String {
+    format!("Select your {connector} entity.")
+}
+
 /// What the form of an entity name requires of the value, as the catalog publishes it for the
 /// connector whose entities it names: a name that source itself publishes an entity under.
 fn entity_name_validation(connector: &str) -> String {
@@ -1405,11 +1447,11 @@ fn entity_name_validation(connector: &str) -> String {
 /// These options, with no published FORM on the ENTITY option: the option says what the value is
 /// and states nothing about how it is written.
 ///
-/// What a connector published BY THE PROTOCOL it speaks reads are the entities of the provider's
-/// own API, which the configuration of its requests names one by one rather than admitting
-/// whatever a shared pattern matches — so the catalog publishes no form for that option on such a
-/// connector, while a connector whose own row records one keeps it
-/// ([`ConnectorProfile::connection_options`], read before this is applied).
+/// The catalog publishes no form for that option on a connector whose own row records that it
+/// publishes none ([`ConnectorProfile::publishes_no_entity_form`]), and on a connector published
+/// BY THE PROTOCOL it speaks, whose entities are the ones the configuration of its requests names
+/// one by one rather than whatever a shared pattern matches — while a connector whose row records
+/// a form keeps it ([`ConnectorProfile::connection_options`], read before this is applied).
 fn without_a_published_entity_form(mut options: Vec<Property>) -> Vec<Property> {
     for option in &mut options {
         if option.name == ENTITY_NAME_OPTION {
@@ -1856,6 +1898,11 @@ fn oauth2_properties(
     // `due_of_every_create` is whether the connection can be authorized at all without it, which
     // is what makes such an address required rather than conditional.
     //
+    // WHICH of the three a given connector's endpoint is, is RECORDED on that connector's own row
+    // ([`ConnectorProfile::oauth2_properties`]): a provider that runs one server for everyone may
+    // still have the address written by the caller and matched against the form that one address
+    // takes, which is what such a row states over the shared descriptor.
+    //
     // `service_supplied_phase` is the phase a published address is read at, which is the phase
     // the exchange that uses it happens in.
     let endpoint = |name: &str,
@@ -1938,16 +1985,14 @@ fn oauth2_properties(
     // The scopes the token of a connection of this type is asked for: the access an OAuth2
     // authorization asks the provider for, which the exchange carries in the BODY of the request
     // it posts, published under the member's own name because that is the name the model binds
-    // the value under. A connector whose catalog PUBLISHES the access its own token is asked for
-    // supplies that access itself and the caller reads it; one that publishes none is authorized
-    // for the access the CALLER states, so for such a type the value is the caller's.
+    // the value under. The access a connector's token is asked for is the CONNECTOR's own — it
+    // is the access its driver needs to read the entities the connector reads, not a choice a
+    // create makes — so the service supplies it and the caller reads it, whether or not the
+    // connector's own row records the access it asks for; a row that records one publishes it as
+    // the value the property takes.
     let mut scope = required_for_grants(
         supplied_at(
-            if published_scope.is_some() {
-                read_only_property("Scope", SCOPE_DESCRIPTION)
-            } else {
-                optional_input("Scope", SCOPE_DESCRIPTION)
-            },
+            read_only_property("Scope", SCOPE_DESCRIPTION),
             PHASE_AUTHENTICATION,
         ),
         &connector_grants,

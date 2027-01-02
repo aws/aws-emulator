@@ -144,10 +144,11 @@ struct Row {
     /// the service where the row records that, and the create where the endpoint is the
     /// tenant's own — whether the catalog writes out what such an address looks like or not.
     token_endpoint_supplied_by_the_service: bool,
-    /// Whether this connector's own catalog PUBLISHES the access its token is asked for, which
-    /// is what decides who supplies the scopes: the service where its row records that access,
-    /// and the caller where the row records none.
-    access_published_by_the_service: bool,
+    /// The phase this connector's own catalog records the address of its provider's
+    /// AUTHORIZATION server at: the authorization exchange itself unless the row records that
+    /// the connection carries the address from its creation, which is what a connector whose
+    /// tenant serves that endpoint itself records.
+    authorization_endpoint_phase: &'static str,
 }
 
 /// One row per shape of credential set, over types reached in different ways.
@@ -158,7 +159,7 @@ const ROWS: &[Row] = &[
         oauth2: true,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
-        access_published_by_the_service: true,
+        authorization_endpoint_phase: AUTHENTICATION,
     },
     Row {
         case: "a shipped SaaS connector taking an account's credentials beside OAuth2",
@@ -168,7 +169,9 @@ const ROWS: &[Row] = &[
         // The instance serves its own token endpoint, so its row records that the create
         // writes the address even though the catalog writes out what one looks like.
         token_endpoint_supplied_by_the_service: false,
-        access_published_by_the_service: false,
+        // The instance serves both endpoints of the exchange itself, so its row records that
+        // the connection carries the authorization address from its creation.
+        authorization_endpoint_phase: CONNECTION_CREATION,
     },
     Row {
         case: "a record stream reached by a driver, three credential kinds and no OAuth2",
@@ -176,15 +179,16 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
-        access_published_by_the_service: false,
+        authorization_endpoint_phase: AUTHENTICATION,
     },
     Row {
-        case: "a connector whose provider runs one token endpoint for everyone",
+        case: "a connector whose provider runs one token endpoint for everyone, whose own row \
+               records that the create writes the address",
         connection_type: "ZOOM",
         oauth2: true,
         credentials: true,
-        token_endpoint_supplied_by_the_service: true,
-        access_published_by_the_service: false,
+        token_endpoint_supplied_by_the_service: false,
+        authorization_endpoint_phase: AUTHENTICATION,
     },
     Row {
         case: "a vendor token, one credential kind of its own",
@@ -192,7 +196,7 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: true,
         token_endpoint_supplied_by_the_service: false,
-        access_published_by_the_service: false,
+        authorization_endpoint_phase: AUTHENTICATION,
     },
     Row {
         case: "an Amazon Web Services service reached as the caller",
@@ -200,7 +204,7 @@ const ROWS: &[Row] = &[
         oauth2: false,
         credentials: false,
         token_endpoint_supplied_by_the_service: false,
-        access_published_by_the_service: false,
+        authorization_endpoint_phase: AUTHENTICATION,
     },
 ];
 
@@ -211,18 +215,29 @@ async fn a_credential_descriptor_reports_the_phase_its_value_is_supplied_at() {
     let router = emulator();
     given_registration(&router).await;
 
-    let mut cases: Vec<(&str, &str, bool, bool)> = ROWS
+    let mut cases: Vec<(&str, &str, bool, bool, &str)> = ROWS
         .iter()
-        .map(|row| (row.case, row.connection_type, row.oauth2, row.credentials))
+        .map(|row| {
+            (
+                row.case,
+                row.connection_type,
+                row.oauth2,
+                row.credentials,
+                row.authorization_endpoint_phase,
+            )
+        })
         .collect();
     cases.push((
         "a registered connector whose declaration states the property type",
         REGISTERED_TYPE,
         true,
         true,
+        AUTHENTICATION,
     ));
 
-    for (case, connection_type, supplies_a_value, credentials) in cases {
+    for (case, connection_type, supplies_a_value, credentials, authorization_endpoint_phase) in
+        cases
+    {
         let read = describe(&router, connection_type).await;
         let configuration = &read["AuthenticationConfiguration"];
         let mut seen = 0_usize;
@@ -254,26 +269,24 @@ async fn a_credential_descriptor_reports_the_phase_its_value_is_supplied_at() {
                 // phase for — every credential of a REGISTERED connector, and the account's
                 // own credentials of a shipped one — reports the phase that follows who
                 // supplies the value.
-                let expected = EXPECTED_OAUTH2
-                    .iter()
-                    .find(|expected| {
-                        expected.key == key
-                            && member == "OAuth2Properties"
-                            // The ADDRESS the user is sent to follows who supplies it: the
-                            // service reads it in the exchange where the connector publishes
-                            // it, and the caller states it on the create where it publishes
-                            // none. The token endpoint is carried by the connection from its
-                            // creation whoever writes it, so its phase is the recorded one.
-                            && key != "AuthorizationCodeUrl"
-                    })
-                    .map_or(
-                        if supplied_by_the_service {
-                            AUTHENTICATION
-                        } else {
-                            CONNECTION_CREATION
-                        },
-                        |expected| expected.phase,
-                    );
+                let expected = if member == "OAuth2Properties" && key == "AuthorizationCodeUrl" {
+                    // The server the user is sent to is read in the AUTHORIZATION exchange
+                    // unless this connector's own row records that the connection carries the
+                    // address from its creation ([`CONNECTOR_PROFILES`]).
+                    authorization_endpoint_phase
+                } else {
+                    EXPECTED_OAUTH2
+                        .iter()
+                        .find(|expected| expected.key == key && member == "OAuth2Properties")
+                        .map_or(
+                            if supplied_by_the_service {
+                                AUTHENTICATION
+                            } else {
+                                CONNECTION_CREATION
+                            },
+                            |expected| expected.phase,
+                        )
+                };
                 assert_eq!(
                     descriptor.get("Phase").and_then(Value::as_str),
                     Some(expected),
@@ -451,23 +464,16 @@ async fn a_credential_one_grant_calls_for_names_the_grants_it_is_required_for() 
         }
 
         // The code the caller carries back is a value the caller supplies; the access the
-        // connector's own entry publishes for its token is supplied by the service, and where
-        // its entry publishes none the access is the caller's to state.
+        // connector's token is asked for is the connector's own, so the caller reads it.
         assert_eq!(
             string_list(&oauth2["AuthorizationCode"], "PropertyTypes"),
             vec!["USER_INPUT".to_string()],
             "case {case:?}: AuthorizationCode is a value the caller states, got {oauth2}"
         );
-        let access_supplied_by = if row.access_published_by_the_service {
-            READ_ONLY
-        } else {
-            "USER_INPUT"
-        };
         assert_eq!(
             string_list(&oauth2["Scope"], "PropertyTypes"),
-            vec![access_supplied_by.to_string()],
-            "case {case:?}: the access asked for is supplied as {access_supplied_by}, got \
-             {oauth2}"
+            vec![READ_ONLY.to_string()],
+            "case {case:?}: the access asked for is supplied as {READ_ONLY}, got {oauth2}"
         );
         assert_eq!(
             oauth2["AuthorizationCode"]
@@ -493,12 +499,14 @@ struct Expected {
 /// The whole OAuth2 descriptor set of a shipped OAuth2 connector, written out per key so a
 /// descriptor typed the wrong way is caught here and not only inferred from the answer's own
 /// `PropertyTypes`: the grant, the authorization-code leg's code, the redirect it comes back
-/// to and the client application the caller manages are the caller's; the provider's endpoints,
-/// the access a published token is asked for, the prompt the user is shown and the client
-/// application this service registered are the service's own. The PHASE is the one the catalog
-/// records per member: every value the authorization exchange itself consumes — the provider's
-/// endpoints, the scopes, the prompt and the choice of client application — is due in that
-/// exchange, and the rest when the connection is created.
+/// to and the client application the caller manages are the caller's; the access the
+/// connector's token is asked for, the prompt the user is shown and the client application this
+/// service registered are the service's own. Who supplies each ENDPOINT of the provider's
+/// authorization server is the connector's own record, so neither of the two is written out
+/// here. The PHASE is the one the catalog records per member: every value the authorization
+/// exchange itself consumes — the server the user is sent to, the scopes, the prompt and the
+/// choice of client application — is due in that exchange, and the rest when the connection is
+/// created.
 const EXPECTED_OAUTH2: &[Expected] = &[
     Expected {
         key: "OAuth2GrantType",
@@ -507,12 +515,12 @@ const EXPECTED_OAUTH2: &[Expected] = &[
     },
     Expected {
         key: "TokenUrl",
-        property_type: READ_ONLY,
+        property_type: "USER_INPUT",
         phase: CONNECTION_CREATION,
     },
     Expected {
         key: "AuthorizationCodeUrl",
-        property_type: READ_ONLY,
+        property_type: "USER_INPUT",
         phase: AUTHENTICATION,
     },
     Expected {
@@ -600,11 +608,11 @@ const EXPECTED_OAUTH2: &[Expected] = &[
 async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
     let router = emulator();
     // A connector whose provider's token endpoint the catalog publishes, and one it records
-    // none for, whose caller writes it instead — each row stating how that endpoint's own
-    // address and the access its token is asked for are supplied, since the catalog records
-    // each per connector.
-    for (connection_type, token_url_supplied_by, access_supplied_by) in [
-        ("ZOOM", READ_ONLY, "USER_INPUT"),
+    // none for, whose caller writes it instead — each row stating how the two addresses of the
+    // provider's authorization server are supplied, since the catalog records that per
+    // connector.
+    for (connection_type, token_url_supplied_by, authorization_url_supplied_by) in [
+        ("ZOOM", "USER_INPUT", "USER_INPUT"),
         ("ADOBEANALYTICS", "USER_INPUT", READ_ONLY),
     ] {
         let case = connection_type;
@@ -616,12 +624,11 @@ async fn the_oauth2_descriptors_of_a_shipped_connector_are_the_expected_set() {
             phase,
         } in EXPECTED_OAUTH2
         {
-            // The connection carries the token endpoint's address from its creation whoever
-            // writes it, so only the way the value is supplied follows the catalog's own
-            // record of it; the access the token is asked for follows the same record.
+            // Who supplies each address of the provider's authorization server is this
+            // connector's own record, so only that part of the row varies.
             let (property_type, phase) = match *key {
                 "TokenUrl" => (token_url_supplied_by, CONNECTION_CREATION),
-                "Scope" => (access_supplied_by, AUTHENTICATION),
+                "AuthorizationCodeUrl" => (authorization_url_supplied_by, AUTHENTICATION),
                 _ => (*property_type, *phase),
             };
             let descriptor = &oauth2[key];

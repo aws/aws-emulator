@@ -624,8 +624,9 @@ async fn the_table_catalog_is_answered_from_its_own_row() {
     let scope = &oauth2["Scope"];
     assert_eq!(
         scope.get("PropertyType").and_then(Value::as_str),
-        Some("USER_INPUT"),
-        "case ICEBERGRESTCATALOG: the scopes are the caller's to state, got {scope}"
+        Some("READ_ONLY"),
+        "case ICEBERGRESTCATALOG: the access the catalog's token is asked for is the \
+         connector's own, so the caller reads it, got {scope}"
     );
     assert_eq!(
         scope["ConditionallyRequired"][0]["OAuth2GrantType"].as_str(),

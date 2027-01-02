@@ -569,6 +569,12 @@ pub struct ConnectorProfile {
     /// a vendor whose product the listing names is still that vendor. `None` where the
     /// provider is the product's own published name.
     pub provider: Option<&'static str>,
+    /// Whether the catalog publishes NO FORM for the ENTITY option of this connector: what a job
+    /// may name is the set of entities ONE source holds, so the catalog records per connector
+    /// either the pattern those names take ([`Self::connection_options`]) or that it publishes
+    /// none at all — a source whose entities are picked from a list it serves rather than written
+    /// out is matched against nothing.
+    pub publishes_no_entity_form: bool,
 }
 
 /// A profile recording nothing yet, which every row below states its own data over.
@@ -595,6 +601,7 @@ pub(super) const fn profile(connection_type: &'static str) -> ConnectorProfile {
         oauth2_requirements: &[],
         environments: &[],
         provider: None,
+        publishes_no_entity_form: false,
     }
 }
 
@@ -786,6 +793,13 @@ impl ConnectorProfile {
     /// The same profile, whose caller-managed connected app is registered with this provider.
     const fn registered_with(mut self, provider: &'static str) -> Self {
         self.provider = Some(provider);
+        self
+    }
+
+    /// The same profile, for whose ENTITY option the catalog publishes no form at all; see
+    /// [`ConnectorProfile::publishes_no_entity_form`].
+    const fn publishing_no_entity_form(mut self) -> Self {
+        self.publishes_no_entity_form = true;
         self
     }
 
@@ -1115,6 +1129,15 @@ const fn entity_name(description: &'static str) -> PropertySpec {
         .matching(ENTITY_NAME_PATTERN, ENTITY_NAME_VALIDATION)
 }
 
+/// The same descriptor for a connector whose catalog records nothing of that option beyond the
+/// PRODUCT whose entity the value is: what the option IS is composed from the name the catalog
+/// publishes that product under
+/// ([`naming_the_entity_of_the_product`](super::naming_the_entity_of_the_product)), so a row
+/// states the account once rather than spelling the same sentence per connector.
+const fn entity_name_of_the_product() -> PropertySpec {
+    entity_name(ENTITY_NAME_DESCRIPTION)
+}
+
 /// The form the name of an entity of a SaaS product is written in: the name the product's own
 /// API addresses the entity by, written as its words and the separators a nested one is
 /// addressed through.
@@ -1368,14 +1391,15 @@ const DATABRICKS_REST_CATALOG_TOKEN_URL_PATTERN: &str =
     r"^https://[a-zA-Z0-9-]+\.cloud\.databricks\.com/oidc/v1/token/?$";
 
 /// The descriptor a connector's row publishes for the SCOPES its token is asked for where the
-/// catalog publishes the access under the label it gives the OAuth scopes and as a value the
-/// CALLER states: the access such a row records is the value the property takes when a create
-/// states none, and the caller may ask for another.
+/// catalog publishes the access under the label it gives the OAuth scopes: the access such a row
+/// records is the value the property takes, and the caller reads it as it reads the access of
+/// every other connector's token.
 ///
-/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the label and who
-/// supplies the value follow from neither the member's name nor the access the row publishes.
-const CALLER_STATED_OAUTH_SCOPES: PropertySpec =
-    PropertySpec::restating("Scope").labelled(OAUTH_SCOPES_DISPLAY_NAME);
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]): the label follows
+/// from neither the member's name nor the access the row publishes.
+const PUBLISHED_OAUTH_SCOPES: PropertySpec = PropertySpec::restating("Scope")
+    .published()
+    .labelled(OAUTH_SCOPES_DISPLAY_NAME);
 
 /// The label such a row publishes that member under: the scopes of an OAuth2 authorization,
 /// named as the catalog names them rather than as the member is spelled.
@@ -2122,6 +2146,12 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .oauth2(&[PropertySpec::restating("AuthorizationCodeUrl").supplied_at_authentication()])
         .asking_for(SLACK_SCOPE),
     profile("ZENDESK")
+        // Every create of a connection of this connector names the secret its credentials are
+        // held in, as the catalog publishes it for this row.
+        .requiring_the_stored_secret()
+        // The entities this connector reads are picked from the ones the account holds rather
+        // than written out, so the catalog publishes no form for that option on this row.
+        .publishing_no_entity_form()
         .properties(&[
             PropertySpec::new(
                 SUBDOMAIN,
@@ -2142,11 +2172,14 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             // document does ([`ENDPOINT_URL_PATTERN`]).
             .matching(ENDPOINT_URL_PATTERN, URL_VALIDATION_DESCRIPTION),
         ])
+        // The one version of the provider's API this connector reads and writes entities
+        // through, published with what that version IS and with both operations a job performs
+        // through it.
         .options(&[api_version("Select the Zendesk API version.")
             .required()
-            .admitting(&[value("v2")])
+            .admitting(&[described_value("v2", "Zendesk v2 API version.")])
             .defaulting_to("v2")
-            .scoped_to(&[DATA_OPERATION_READ])])
+            .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE])])
         .authorization_urls(&[described_value(
             "https://{SUBDOMAIN}.zendesk.com/oauth/authorizations/new",
             "Zendesk auth code URL.",
@@ -2289,6 +2322,9 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 MARKETO_TOKEN_URL_PATTERN,
                 "entry must be in valid marketo token url",
             )]),
+    // The meetings platform whose provider runs ONE authorization server for every account, so
+    // each endpoint of the exchange admits the one address that server answers on — which is the
+    // form this connector's catalog publishes for it.
     profile("ZOOM")
         .authorization_urls(&[described_value(
             "https://zoom.us/oauth/authorize",
@@ -2297,7 +2333,14 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .token_urls(&[described_value(
             "https://zoom.us/oauth/token",
             "Zoom token URL.",
-        )]),
+        )])
+        .oauth2(&[
+            PropertySpec::restating("AuthorizationCodeUrl")
+                .matching(ZOOM_AUTHORIZATION_URL_PATTERN, PUBLISHED_FORM_VALIDATION),
+            PropertySpec::restating("TokenUrl")
+                .required()
+                .matching(ZOOM_TOKEN_URL_PATTERN, PUBLISHED_FORM_VALIDATION),
+        ]),
     // The messaging platform whose authorization server is run once per REGION of the product,
     // each on its own host: the caller states which of them its own workspace lives in, so no
     // connection of this type is authorized without an address and the one it states is matched
@@ -2479,15 +2522,27 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             "https://login.microsoftonline.com/common/oauth2/v2.0/token",
             "MicrosoftDynamic365FinanceAndOps token URL.",
         )]),
+    // The CRM whose provider runs its authorization server once per DATA CENTRE of the product,
+    // each on its own host: the caller states which of them its own account lives on, so both
+    // endpoints of the exchange admit the five published addresses and the connector's own
+    // descriptors say that the value is picked. The connected app the caller registers is
+    // registered with the provider itself rather than with this one product of it
+    // ([`ZOHO_PROVIDER`]).
     profile("ZOHOCRM")
-        .authorization_urls(&[described_value(
-            "https://accounts.zoho.com/oauth/v2/auth",
-            "ZohoCrm auth code URL.",
-        )])
-        .token_urls(&[described_value(
-            "https://accounts.zoho.com/oauth/v2/token",
-            "ZohoCrm token URL.",
-        )])
+        .registered_with(ZOHO_PROVIDER)
+        .authorization_urls(ZOHO_AUTHORIZATION_URLS)
+        .token_urls(ZOHO_TOKEN_URLS)
+        .oauth2(&[
+            PropertySpec::new(
+                "AuthorizationCodeUrl",
+                "Select an authentication code URL to access Zoho instance.",
+            ),
+            PropertySpec::new(
+                "TokenUrl",
+                "Select a token URL to access Zoho instance.",
+            )
+            .required(),
+        ])
         .asking_for("ZohoCRM.modules.READ"),
     // The work-management platform whose authorization server is run once per REGION of the
     // product, each on its own host, and whose token is asked for the access its own catalog
@@ -2528,7 +2583,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 .admitting(PAYPAL_API_VERSIONS)
                 .defaulting_to("v1")
                 .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
-            entity_name("Select your PayPal entity.")
+            entity_name_of_the_product()
                 .scoped_to(&[DATA_OPERATION_READ, DATA_OPERATION_WRITE]),
         ])
         .authorization_urls(&[described_value(
@@ -2898,7 +2953,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 .required()
                 .admitting(STRIPE_API_VERSIONS)
                 .defaulting_to(STRIPE_DEFAULT_API_VERSION),
-            entity_name("Select your Stripe entity."),
+            entity_name_of_the_product(),
         ])
         .credentials(&[PropertySpec::new("bearerToken", "Enter your Stripe API key.")
             .required()
@@ -3240,7 +3295,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                     "Client Credentials (machine-to-machine, service principal)",
                 )
                 .named("Client Credentials")]),
-            CALLER_STATED_OAUTH_SCOPES,
+            PUBLISHED_OAUTH_SCOPES,
         ])
         .asking_for("all-apis"),
     // The table catalog of the same provider: authorized the same way, against the same
@@ -3262,7 +3317,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                     DATABRICKS_REST_CATALOG_TOKEN_URL_PATTERN,
                     PUBLISHED_FORM_VALIDATION,
                 ),
-            CALLER_STATED_OAUTH_SCOPES,
+            PUBLISHED_OAUTH_SCOPES,
         ])
         .asking_for("all-apis"),
     // The table catalog of the Apache protocol's own kind: reached either with the bearer token
@@ -3301,7 +3356,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
             )
             .required()
             .labelled("OAuth grant type"),
-            CALLER_STATED_OAUTH_SCOPES,
+            PUBLISHED_OAUTH_SCOPES,
         ]),
     // The table catalog of the warehouse vendor, served by a catalog server of the POLARIS kind:
     // the catalog's token exchange authorizes the client APPLICATION rather than sending a user
@@ -3332,7 +3387,7 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                     SNOWFLAKE_POLARIS_TOKEN_URL_PATTERN,
                     PUBLISHED_FORM_VALIDATION,
                 ),
-            CALLER_STATED_OAUTH_SCOPES,
+            PUBLISHED_OAUTH_SCOPES,
         ])
         .asking_for(POLARIS_PRINCIPAL_ROLE_SCOPE),
     // The table catalog of the human-capital vendor, served by a catalog server of the Polaris
@@ -3646,7 +3701,7 @@ const WORKDAY_CATALOG_OAUTH2_PROPERTIES: &[PropertySpec] = &[
     PropertySpec::new("REFRESH_TOKEN", REFRESH_TOKEN_DESCRIPTION)
         .credential()
         .at_position(2),
-    CALLER_STATED_OAUTH_SCOPES,
+    PUBLISHED_OAUTH_SCOPES,
 ];
 
 /// The grants the token exchange of THAT catalog admits, in the order its row lists them: the
@@ -4184,6 +4239,78 @@ const ZENDESK_TOKEN_URL_PATTERN: &str =
 
 /// What that form requires of the value, as this connector's row words it.
 const ZENDESK_TOKEN_URL_VALIDATION: &str = "entry must be in valid zendesk token url";
+
+/// The form the meetings platform's own AUTHORIZE endpoint is written in, as this connector's
+/// row records it: the provider runs ONE authorization server for every account, so the form
+/// admits that one address and nothing else. See
+/// [`PAYPAL_TOKEN_URL_PATTERN`](super::PAYPAL_TOKEN_URL_PATTERN) for the rule a connector's own
+/// published form follows.
+const ZOOM_AUTHORIZATION_URL_PATTERN: &str = r"^https:\/\/zoom\.us\/oauth\/authorize$";
+
+/// The form its TOKEN endpoint is written in; see [`ZOOM_AUTHORIZATION_URL_PATTERN`].
+const ZOOM_TOKEN_URL_PATTERN: &str = r"^https:\/\/zoom\.us\/oauth\/token$";
+
+/// The PROVIDER the connected app of a Zoho product is registered with: the vendor's own
+/// identity service, which authorizes every product of that vendor, rather than the one product
+/// a connection type is listed under — so the descriptors of the caller's own connected app and
+/// the published endpoints name the vendor
+/// ([`ConnectorProfile::provider`]).
+const ZOHO_PROVIDER: &str = "Zoho";
+
+/// The addresses that vendor's authorization server sends a user to for an authorization code,
+/// one per DATA CENTRE of the product: the vendor runs its identity service once per region and
+/// an account lives in exactly one of them, each addressed on that region's own host. Published
+/// in the order the catalog lists them, so the first is the address a create that states none is
+/// served with.
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const ZOHO_AUTHORIZATION_URLS: &[PublishedValue] = &[
+    described_value(
+        "https://accounts.zoho.com/oauth/v2/auth?access_type=offline",
+        "Zoho auth code URL (US).",
+    ),
+    described_value(
+        "https://accounts.zoho.eu/oauth/v2/auth?access_type=offline",
+        "Zoho auth code URL (EUROPE).",
+    ),
+    described_value(
+        "https://accounts.zoho.in/oauth/v2/auth?access_type=offline",
+        "Zoho auth code URL (INDIA).",
+    ),
+    described_value(
+        "https://accounts.zoho.com.au/oauth/v2/auth?access_type=offline",
+        "Zoho auth code URL (AUSTRALIA).",
+    ),
+    described_value(
+        "https://accounts.zoho.jp/oauth/v2/auth?access_type=offline",
+        "Zoho auth code URL (JAPAN).",
+    ),
+];
+
+/// The token endpoints of those same data centres, one per region and in the same order; see
+/// [`ZOHO_AUTHORIZATION_URLS`].
+const ZOHO_TOKEN_URLS: &[PublishedValue] = &[
+    described_value(
+        "https://accounts.zoho.com/oauth/v2/token",
+        "Zoho token URL (US).",
+    ),
+    described_value(
+        "https://accounts.zoho.eu/oauth/v2/token",
+        "Zoho token URL (EUROPE).",
+    ),
+    described_value(
+        "https://accounts.zoho.in/oauth/v2/token",
+        "Zoho token URL (INDIA).",
+    ),
+    described_value(
+        "https://accounts.zoho.com.au/oauth/v2/token",
+        "Zoho token URL (AUSTRALIA).",
+    ),
+    described_value(
+        "https://accounts.zoho.jp/oauth/v2/token",
+        "Zoho token URL (JAPAN).",
+    ),
+];
 
 /// The address a Salesforce Marketing Cloud tenant's own REST API is served on, under the same
 /// rule; see [`SERVICENOW_INSTANCE_URL`].

@@ -80,7 +80,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
         token_url_description: "The OIDC token endpoint of the same Databricks workspace as the \
                                 instance URL, for example \
                                 https://my-workspace.cloud.databricks.com/oidc/v1/token.",
-        scope: ("OAuth Scopes", "USER_INPUT"),
+        scope: ("OAuth Scopes", "READ_ONLY"),
         client_application: (
             "Enter the OAuth client ID (application ID) of your Databricks service principal.",
             "Enter the OAuth secret of your Databricks service principal.",
@@ -90,7 +90,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
         case: "the table catalog of that same vendor",
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         token_url_description: "Databricks Iceberg REST Catalog token URL.",
-        scope: ("OAuth Scopes", "USER_INPUT"),
+        scope: ("OAuth Scopes", "READ_ONLY"),
         // This row records no account of the caller's own connected app, so the one every
         // connector authorized through a provider's authorization server publishes is answered.
         client_application: (
@@ -102,7 +102,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
         case: "the table catalog of the protocol's own kind",
         connection_type: "ICEBERGRESTCATALOG",
         token_url_description: "Apache Iceberg REST Catalog token URL.",
-        scope: ("OAuth Scopes", "USER_INPUT"),
+        scope: ("OAuth Scopes", "READ_ONLY"),
         client_application: (
             "Enter the clientId of your Iceberg REST catalog.",
             "Enter the ClientSecret of your Iceberg REST catalog.",
@@ -112,7 +112,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
         case: "the table catalog of the warehouse vendor",
         connection_type: "SNOWFLAKEICEBERGRESTCATALOG",
         token_url_description: "Snowflake Iceberg REST Catalog token URL.",
-        scope: ("OAuth Scopes", "USER_INPUT"),
+        scope: ("OAuth Scopes", "READ_ONLY"),
         client_application: (
             "Enter the clientId of your Snowflake Iceberg REST catalog.",
             "Enter the ClientSecret of your Iceberg REST catalog.",
@@ -122,7 +122,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
         case: "the table catalog of the human-capital vendor",
         connection_type: "WORKDAYICEBERGRESTCATALOG",
         token_url_description: "Workday Data Connect token URL.",
-        scope: ("OAuth Scopes", "USER_INPUT"),
+        scope: ("OAuth Scopes", "READ_ONLY"),
         client_application: (
             "OAuth2.0 client_id of your Workday Tenant, used with the refresh token to obtain an \
              access token.",
@@ -135,7 +135,7 @@ const OAUTH2_ENTRY_ROWS: &[Oauth2EntryRow] = &[
                account its published address carries and the shared label",
         connection_type: "ZOOM",
         token_url_description: "Zoom token URL.",
-        scope: ("Scope", "USER_INPUT"),
+        scope: ("Scope", "READ_ONLY"),
         client_application: (
             "Enter the clientId of your Zoom connected app.",
             "Enter the ClientSecret of your Zoom connected app.",

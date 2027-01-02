@@ -226,13 +226,12 @@ const OAUTH2_ROWS: &[Oauth2Row] = &[
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         key: "Scope",
         description: None,
-        // That catalog's own row records the label the catalog gives the OAuth scopes and
-        // states the access as the CALLER's to ask for, over the access it publishes as the
-        // value a create that states none is served with.
+        // That catalog's own row records the label the catalog gives the OAuth scopes, over the
+        // member's own name, beside the access it publishes as the value the property takes.
         display_name: Some("OAuth Scopes"),
         default_value: Some("all-apis"),
         required: false,
-        property_type: "USER_INPUT",
+        property_type: "READ_ONLY",
         grants: &[CLIENT_CREDENTIALS],
         validated: false,
     },

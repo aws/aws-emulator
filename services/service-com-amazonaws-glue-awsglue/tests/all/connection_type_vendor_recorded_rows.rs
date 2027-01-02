@@ -278,7 +278,8 @@ struct EndpointRow {
 /// The rows: the endpoints of the six connectors, differing in who supplies each of them. A
 /// connector that publishes SEVERAL addresses leaves the choice to the create; one whose
 /// tenant serves the endpoint itself is written by the create; one whose provider runs a
-/// single endpoint for everyone supplies it itself.
+/// single endpoint for everyone supplies it itself — unless that connector's own row records
+/// that the caller writes it, matched against the form that one address takes.
 const ENDPOINT_ROWS: &[EndpointRow] = &[
     EndpointRow {
         case: "an authorization server the create picks between the product's environments, \
@@ -336,14 +337,23 @@ const ENDPOINT_ROWS: &[EndpointRow] = &[
         rejects: Some("https://example.com/oauth_token.do"),
     },
     EndpointRow {
-        case: "an authorization server the provider runs one of for everyone, which the \
-               service supplies",
+        case: "an authorization server the provider runs one of for everyone, matched against \
+               the form that one address is written in",
         connection_type: "ZOOM",
         member: "AuthorizationCodeUrl",
-        supplied_by: "READ_ONLY",
+        supplied_by: "USER_INPUT",
         required: false,
-        admits: None,
-        rejects: None,
+        admits: Some("https://zoom.us/oauth/authorize"),
+        rejects: Some("https://zoom.us/oauth/token"),
+    },
+    EndpointRow {
+        case: "the token endpoint of that same server, without which no token can be obtained",
+        connection_type: "ZOOM",
+        member: "TokenUrl",
+        supplied_by: "USER_INPUT",
+        required: true,
+        admits: Some("https://zoom.us/oauth/token"),
+        rejects: Some("https://zoom.us/oauth/authorize"),
     },
 ];
 

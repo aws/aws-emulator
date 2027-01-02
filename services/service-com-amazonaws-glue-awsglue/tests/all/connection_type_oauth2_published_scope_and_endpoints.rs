@@ -105,9 +105,6 @@ struct ScopeRow {
 /// the scopes of an OAuth2 authorization, named as the catalog names them.
 const RECORDED_OAUTH_SCOPES_DISPLAY_NAME: &str = "OAuth Scopes";
 
-/// The caller, who writes the value.
-const USER_INPUT: &str = "USER_INPUT";
-
 /// The service, which fills the value into the exchange for the caller to read.
 const READ_ONLY: &str = "READ_ONLY";
 
@@ -144,10 +141,9 @@ const SCOPE_ROWS: &[ScopeRow] = &[
         case: "a table catalog whose exchange authorizes the client application",
         connection_type: "DATABRICKSICEBERGRESTCATALOG",
         scope: Some("all-apis"),
-        // This row records the label and states the access as the CALLER's to ask for, over
-        // the access it publishes as the value a create that states none is served with.
+        // This row records the label the access is published under, over the member's own name.
         display_name: RECORDED_OAUTH_SCOPES_DISPLAY_NAME,
-        supplied_by: USER_INPUT,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a connector the catalog publishes by the protocol it speaks",
@@ -164,14 +160,14 @@ const SCOPE_ROWS: &[ScopeRow] = &[
         connection_type: "ZOOM",
         scope: None,
         display_name: OAUTH_SCOPES_DISPLAY_NAME,
-        supplied_by: USER_INPUT,
+        supplied_by: READ_ONLY,
     },
     ScopeRow {
         case: "a catalog server whose entry records no scopes",
         connection_type: "ICEBERGRESTCATALOG",
         scope: None,
         display_name: RECORDED_OAUTH_SCOPES_DISPLAY_NAME,
-        supplied_by: USER_INPUT,
+        supplied_by: READ_ONLY,
     },
 ];
 
@@ -238,7 +234,8 @@ struct EndpointRow {
     connection_type: &'static str,
     /// The addresses its entry publishes, in the order the catalog lists them.
     addresses: &'static [&'static str],
-    /// How the value is supplied, which follows how many addresses the entry publishes.
+    /// How the value is supplied, which follows how many addresses the entry publishes unless
+    /// the connector's own row records otherwise.
     property_type: &'static str,
 }
 

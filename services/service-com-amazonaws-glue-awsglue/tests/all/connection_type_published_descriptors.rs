@@ -227,7 +227,7 @@ const TEXT_ROWS: &[TextRow] = &[
         connection_type: "ADOBEANALYTICS",
         member: "ConnectionOptions",
         key: "ENTITY_NAME",
-        description: "Select your datastore entity",
+        description: "Select your Adobe Analytics entity.",
         display_name: "Entity Name",
     },
     TextRow {

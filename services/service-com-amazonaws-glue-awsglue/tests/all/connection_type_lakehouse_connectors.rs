@@ -406,25 +406,32 @@ async fn each_published_connector_answers_the_data_its_own_catalog_records() {
 /// write. An endpoint the catalog publishes no address for is the tenant's own, so the create
 /// writes it and the form its value takes is published instead. WHICH of the two a connector's
 /// endpoint is, is recorded per connector: an address served by the tenant's own instance is
-/// written by the create even where the catalog publishes what it looks like.
+/// written by the create even where the catalog publishes what it looks like, and so is one a
+/// connector's own row matches against the form that single address takes.
 #[tokio::test]
 async fn a_published_endpoint_answers_the_form_its_value_takes() {
     let router = emulator();
 
-    // (the type, the endpoint member, whether the catalog records the address as the service's
-    // own to supply, whether it writes that address out in full)
+    // (the type, the endpoint member, whether the catalog publishes an address for it, whether
+    // it writes that address out in full, whether the connector's row records a form for it)
     let rows = [
-        ("ZOOM", "AuthorizationCodeUrl", true, true),
-        ("ZOOM", "TokenUrl", true, true),
-        ("HUBSPOT", "AuthorizationCodeUrl", true, true),
-        ("SALESFORCEMARKETINGCLOUD", "AuthorizationCodeUrl", true, false),
+        ("ZOOM", "AuthorizationCodeUrl", true, true, true),
+        ("ZOOM", "TokenUrl", true, true, true),
+        ("HUBSPOT", "AuthorizationCodeUrl", true, true, false),
+        (
+            "SALESFORCEMARKETINGCLOUD",
+            "AuthorizationCodeUrl",
+            true,
+            false,
+            false,
+        ),
         // The endpoints the catalog publishes no address for: the workspace's own and the
         // subscription's own, each written by the create and matched against the form the
         // connector's catalog records for it.
-        ("DATABRICKS", "TokenUrl", false, false),
-        ("MARKETO", "TokenUrl", false, false),
+        ("DATABRICKS", "TokenUrl", false, false, true),
+        ("MARKETO", "TokenUrl", false, false, true),
     ];
-    for (connection_type, member, published, written_out) in rows {
+    for (connection_type, member, published, written_out, records_a_form) in rows {
         let case = format!("{connection_type} {member}");
         let read = describe(&router, connection_type).await;
         let descriptor = &read["AuthenticationConfiguration"]["OAuth2Properties"][member];
@@ -441,10 +448,12 @@ async fn a_published_endpoint_answers_the_form_its_value_takes() {
                 "case {case}: expected the address to be written out in full: {written_out}, got \
                  {default_value:?}"
             );
+        }
+        if !records_a_form {
             assert!(
                 validations.is_empty(),
-                "case {case}: an address the service supplies states no form for a caller to \
-                 match, got {descriptor}"
+                "case {case}: a row that records no form for the address publishes none, got \
+                 {descriptor}"
             );
             continue;
         }
