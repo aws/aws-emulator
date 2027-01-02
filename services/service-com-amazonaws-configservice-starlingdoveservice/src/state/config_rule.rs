@@ -835,6 +835,44 @@ pub fn managed_rule_identifier(source: &Source) -> Option<&str> {
         .filter(|identifier| !identifier.is_empty())
 }
 
+/// The `SourceDetail$MessageType` of the OVERSIZED configuration-item change notification —
+/// the same trigger as [`CONFIGURATION_ITEM_CHANGE_MESSAGE_TYPE`] for an item too large to be
+/// delivered inline (`MessageType`: "OversizedConfigurationItemChangeNotification - Triggers
+/// an evaluation when Config delivers an oversized configuration item").
+pub const OVERSIZED_CONFIGURATION_ITEM_CHANGE_MESSAGE_TYPE: &str =
+    "OversizedConfigurationItemChangeNotification";
+
+/// Whether a rule evaluated by what `source` points at reads the configuration a
+/// CONFIGURATION RECORDER captures, so that without a recorder the rule would have nothing
+/// to evaluate.
+///
+/// A rule Config itself evaluates — one owned by Amazon Web Services, an instance of one of
+/// Config's own managed rules — is evaluated against the configuration items Config records,
+/// so it reads the recorder's output whatever its trigger. A rule evaluated by something the
+/// account supplies (a Lambda function, a Guard policy) reads it only where its own
+/// `SourceDetails` ask to be triggered by a configuration change: such a rule is handed the
+/// configuration item of the changed resource, while one asking only for the scheduled
+/// notification is invoked on a schedule and is handed no recorded item at all
+/// (`SourceDetail$MessageType`).
+pub fn evaluates_recorded_configuration(source: &Source) -> bool {
+    let owner = source.owner.trim();
+    if owner != OWNER_CUSTOM_LAMBDA && owner != OWNER_CUSTOM_POLICY {
+        return true;
+    }
+    source
+        .source_details
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .any(|detail| {
+            matches!(
+                detail.message_type.as_deref().map(str::trim),
+                Some(CONFIGURATION_ITEM_CHANGE_MESSAGE_TYPE)
+                    | Some(OVERSIZED_CONFIGURATION_ITEM_CHANGE_MESSAGE_TYPE)
+            )
+        })
+}
+
 /// Whether `source` names the managed rule a Config process check IS
 /// ([`SOURCE_IDENTIFIER_PROCESS_CHECK`]).
 pub fn names_process_check(source: &Source) -> bool {

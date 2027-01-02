@@ -50,7 +50,8 @@ const LAMBDA_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// cannot invoke: the service states the case the exception documents and NAMES the function
 /// it was about, which is what tells a client which function's ARN and policy to check.
 ///
-/// The fixed text is the exception's own statement of this case (`smithy_query(query="doc",
+/// The fixed text is the sentence Config states for this case, which the exception's own
+/// documentation paraphrases (`smithy_query(query="doc",
 /// shape="InsufficientPermissionsException")`: "the Lambda function cannot be invoked. Check
 /// the function ARN, and check the function's permissions"), and the one variable part is
 /// the function the request named — the rule's `SourceIdentifier`, "the Amazon Resource Name
@@ -58,8 +59,8 @@ const LAMBDA_RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// the function rather than the rule, because the function is what could not be invoked.
 pub fn cannot_invoke_evaluator_message(function: &str) -> String {
     format!(
-        "The AWS Lambda function {function} cannot be invoked. Check the function ARN, and \
-         check the function's permissions."
+        "The AWS Lambda function {function} cannot be invoked. Check the specified function \
+         ARN, and check the function's permissions."
     )
 }
 
@@ -359,8 +360,8 @@ mod tests {
             assert_eq!(
                 message,
                 format!(
-                    "The AWS Lambda function {function} cannot be invoked. Check the function \
-                     ARN, and check the function's permissions."
+                    "The AWS Lambda function {function} cannot be invoked. Check the \
+                     specified function ARN, and check the function's permissions."
                 ),
                 "case {case:?}: unexpected wording {message:?}"
             );

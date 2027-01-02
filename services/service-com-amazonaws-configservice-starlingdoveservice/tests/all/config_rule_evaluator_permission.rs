@@ -300,8 +300,8 @@ fn error_message(body: &Value) -> String {
 /// request named.
 fn expected_message(function: &str) -> String {
     format!(
-        "The AWS Lambda function {function} cannot be invoked. Check the function ARN, and \
-         check the function's permissions."
+        "The AWS Lambda function {function} cannot be invoked. Check the specified function \
+         ARN, and check the function's permissions."
     )
 }
 
@@ -473,6 +473,319 @@ async fn a_rule_with_no_lambda_evaluator_is_not_subject_to_the_reading() {
         vec![rule.to_string()],
         "case \"a Config managed rule\": expected the account to hold {rule:?}, got {held:?}"
     );
+}
+
+/// The error code Config refuses a rule with for an account that holds no customer managed
+/// configuration recorder.
+const NO_RECORDER: &str = "NoAvailableConfigurationRecorderException";
+
+/// The sentence Config states that precondition with, pinned here rather than read from the
+/// service's own constant.
+const NO_RECORDER_MESSAGE: &str =
+    "You must create a configuration recorder before you can create or update a Config rule.";
+
+/// The `SourceDetail$MessageType`s a row below triggers its rule with, from
+/// `smithy_query(query="shape",shape="MessageType")`: the configuration-item change
+/// notification and its oversized form trigger an evaluation when Config delivers a recorded
+/// item, while the scheduled notification triggers one on the rule's own schedule.
+const CHANGE_NOTIFICATION: &str = "ConfigurationItemChangeNotification";
+/// See [`CHANGE_NOTIFICATION`].
+const OVERSIZED_CHANGE_NOTIFICATION: &str = "OversizedConfigurationItemChangeNotification";
+/// See [`CHANGE_NOTIFICATION`].
+const SCHEDULED_NOTIFICATION: &str = "ScheduledNotification";
+
+/// What a row below points the rule's `Source` at.
+#[derive(Clone, Copy, Debug)]
+enum Evaluator {
+    /// A `CUSTOM_LAMBDA` source naming a function the account does not hold.
+    AbsentFunction,
+    /// A `CUSTOM_LAMBDA` source naming a function the account holds whose own
+    /// resource-based policy admits Config nothing.
+    UngrantedFunction,
+    /// A `CUSTOM_LAMBDA` source naming a function whose policy carries the documented grant
+    /// for the Config service principal.
+    GrantedFunction,
+    /// A Config managed rule, which names a predefined identifier and has no Lambda
+    /// evaluator at all.
+    ManagedRule,
+}
+
+/// The `Source` a row writes — pointed at `evaluator` and triggered by `trigger`, or by
+/// nothing at all where the row names none — and the function it named where it named one.
+async fn given_source(
+    case: &str,
+    emulator: &Emulator,
+    name: &str,
+    evaluator: Evaluator,
+    trigger: Option<&str>,
+) -> (Value, Option<String>) {
+    if matches!(evaluator, Evaluator::ManagedRule) {
+        return (
+            json!({ "Owner": "AWS", "SourceIdentifier": MANAGED_RULE_IDENTIFIER }),
+            None,
+        );
+    }
+    let function = match evaluator {
+        Evaluator::AbsentFunction => format!(
+            "arn:aws:lambda:{REGION}:{}:function:{name}",
+            engine::emulator_account_id()
+        ),
+        _ => {
+            let arn = given_function(case, emulator, name).await;
+            if matches!(evaluator, Evaluator::GrantedFunction) {
+                given_permission(case, emulator, name, CONFIG_PRINCIPAL, INVOKE_ACTION, None)
+                    .await;
+            }
+            arn
+        }
+    };
+    let mut source = json!({ "Owner": "CUSTOM_LAMBDA", "SourceIdentifier": function });
+    if let Some(message_type) = trigger {
+        source["SourceDetails"] = json!([{
+            "EventSource": "aws.config",
+            "MessageType": message_type,
+        }]);
+    }
+    (source, Some(function))
+}
+
+/// Whether Config could invoke a rule's evaluator is a reading of the DEFINITION the request
+/// carries, so it is taken before the ACCOUNT's recorder precondition: a rule whose Lambda
+/// evaluator Config cannot invoke is refused `InsufficientPermissionsException` whether or
+/// not the account holds a recorder, and
+/// `NoAvailableConfigurationRecorderException` is answered only for a rule whose definition
+/// Config takes. The rows cross the two dimensions the precedence is between: whether the
+/// account holds a customer managed recorder, and what the rule's source points at (a
+/// function the account does not hold, one it holds that admits Config nothing, one granted
+/// to Config, and a managed rule with no evaluator at all).
+#[tokio::test]
+async fn an_uninvokable_evaluator_is_refused_before_the_accounts_recorder_precondition() {
+    // (case, the account holds a recorder, what the source points at, the expected refusal
+    // code or None for a rule Config takes).
+    let cases: [(&str, bool, Evaluator, Option<&str>); 8] = [
+        (
+            "no recorder, a source naming no function at all",
+            false,
+            Evaluator::AbsentFunction,
+            Some(INSUFFICIENT_PERMISSIONS),
+        ),
+        (
+            "no recorder, a function that admits Config nothing",
+            false,
+            Evaluator::UngrantedFunction,
+            Some(INSUFFICIENT_PERMISSIONS),
+        ),
+        (
+            "no recorder, a function Config may invoke",
+            false,
+            Evaluator::GrantedFunction,
+            Some(NO_RECORDER),
+        ),
+        (
+            "no recorder, a managed rule with no evaluator",
+            false,
+            Evaluator::ManagedRule,
+            Some(NO_RECORDER),
+        ),
+        (
+            "a recorder, a source naming no function at all",
+            true,
+            Evaluator::AbsentFunction,
+            Some(INSUFFICIENT_PERMISSIONS),
+        ),
+        (
+            "a recorder, a function that admits Config nothing",
+            true,
+            Evaluator::UngrantedFunction,
+            Some(INSUFFICIENT_PERMISSIONS),
+        ),
+        (
+            "a recorder, a function Config may invoke",
+            true,
+            Evaluator::GrantedFunction,
+            None,
+        ),
+        (
+            "a recorder, a managed rule with no evaluator",
+            true,
+            Evaluator::ManagedRule,
+            None,
+        ),
+    ];
+
+    for (index, (case, recorder, evaluator, expected)) in cases.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        if recorder {
+            emulator.given_recorder().await;
+        }
+        let name = format!("precedence-evaluator-{index}");
+        let (source, function) =
+            given_source(case, &emulator, &name, evaluator, Some(CHANGE_NOTIFICATION)).await;
+
+        let rule = format!("precedence-rule-{index}");
+        let (status, body) = emulator
+            .call(
+                "PutConfigRule",
+                &json!({ "ConfigRule": { "ConfigRuleName": rule, "Source": source } }),
+            )
+            .await;
+
+        let Some(code) = expected else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the rule to be created, got {status} with {body}"
+            );
+            let held = held_rules(&emulator).await;
+            assert_eq!(
+                held,
+                vec![rule.clone()],
+                "case {case:?}: expected the account to hold {rule:?}, got {held:?}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the rule to be refused, got {status} with {body}"
+        );
+        let answered = error_code(&body);
+        assert_eq!(
+            answered, code,
+            "case {case:?}: expected {code}, got {answered:?} in {body}"
+        );
+        let expected_text = if code == INSUFFICIENT_PERMISSIONS {
+            expected_message(
+                function
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("case {case:?}: this row names a function")),
+            )
+        } else {
+            NO_RECORDER_MESSAGE.to_string()
+        };
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected_text,
+            "case {case:?}: expected {expected_text:?}, got {message:?}"
+        );
+        // A refused write creates nothing, whichever refusal it was.
+        let held = held_rules(&emulator).await;
+        assert!(
+            held.is_empty(),
+            "case {case:?}: expected the refusal to leave no rule, got {held:?}"
+        );
+    }
+}
+
+/// A rule that reads what a configuration recorder captures cannot be created until the
+/// account holds a customer managed one, and a rule that reads none can: Config evaluates a
+/// MANAGED rule against the configuration items it records, and a custom rule is handed a
+/// recorded item only where its own `SourceDetails` ask to be triggered by a configuration
+/// change — so a custom rule triggered on a SCHEDULE is created with no recorder in the
+/// account at all. The rows differ along what the rule is triggered by (a configuration
+/// change, its oversized form, the schedule, nothing at all) and along the owner that
+/// evaluates it.
+#[tokio::test]
+async fn only_a_rule_that_reads_recorded_configuration_needs_a_recorder() {
+    // (case, what the source points at, what triggers it, the expected refusal code or None
+    // for a rule Config takes) — every row runs in an account holding NO recorder.
+    let cases: [(&str, Evaluator, Option<&str>, Option<&str>); 6] = [
+        (
+            "a managed rule Config evaluates itself",
+            Evaluator::ManagedRule,
+            None,
+            Some(NO_RECORDER),
+        ),
+        (
+            "a custom rule triggered by a configuration change",
+            Evaluator::GrantedFunction,
+            Some(CHANGE_NOTIFICATION),
+            Some(NO_RECORDER),
+        ),
+        (
+            "a custom rule triggered by an oversized configuration change",
+            Evaluator::GrantedFunction,
+            Some(OVERSIZED_CHANGE_NOTIFICATION),
+            Some(NO_RECORDER),
+        ),
+        (
+            "a custom rule triggered on its own schedule",
+            Evaluator::GrantedFunction,
+            Some(SCHEDULED_NOTIFICATION),
+            None,
+        ),
+        (
+            "a custom rule that declares no trigger at all",
+            Evaluator::GrantedFunction,
+            None,
+            None,
+        ),
+        (
+            "a scheduled custom rule whose evaluator Config cannot invoke",
+            Evaluator::AbsentFunction,
+            Some(SCHEDULED_NOTIFICATION),
+            Some(INSUFFICIENT_PERMISSIONS),
+        ),
+    ];
+
+    for (index, (case, evaluator, trigger, expected)) in cases.into_iter().enumerate() {
+        let emulator = Emulator::new();
+        let name = format!("scheduled-evaluator-{index}");
+        let (source, function) = given_source(case, &emulator, &name, evaluator, trigger).await;
+
+        let rule = format!("scheduled-rule-{index}");
+        let (status, body) = emulator
+            .call(
+                "PutConfigRule",
+                &json!({ "ConfigRule": { "ConfigRuleName": rule, "Source": source } }),
+            )
+            .await;
+
+        let Some(code) = expected else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the rule to be created with no recorder, got {status} \
+                 with {body}"
+            );
+            // Read the rule back through the rule read path: a write that needs no recorder
+            // is still a rule the account holds.
+            let held = held_rules(&emulator).await;
+            assert_eq!(
+                held,
+                vec![rule.clone()],
+                "case {case:?}: expected the account to hold {rule:?}, got {held:?}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected the rule to be refused, got {status} with {body}"
+        );
+        let answered = error_code(&body);
+        assert_eq!(
+            answered, code,
+            "case {case:?}: expected {code}, got {answered:?} in {body}"
+        );
+        let expected_text = if code == INSUFFICIENT_PERMISSIONS {
+            expected_message(
+                function
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("case {case:?}: this row names a function")),
+            )
+        } else {
+            NO_RECORDER_MESSAGE.to_string()
+        };
+        let message = error_message(&body);
+        assert_eq!(
+            message, expected_text,
+            "case {case:?}: expected {expected_text:?}, got {message:?}"
+        );
+        let held = held_rules(&emulator).await;
+        assert!(
+            held.is_empty(),
+            "case {case:?}: expected the refusal to leave no rule, got {held:?}"
+        );
+    }
 }
 
 /// An UPDATE of a rule is read the same way: Config re-reads the evaluator the write points

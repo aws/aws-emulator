@@ -36,6 +36,22 @@
 //! policy does not admit the Config service principal
 //! ([`crate::state::evaluator_authorization`]).
 //!
+//! Every reading above is of the rule DEFINITION the request carries, and all of them are
+//! taken before the ACCOUNT's own preconditions — that it holds a customer managed
+//! configuration recorder, and that the new rule fits under this Region's rules quota
+//! ([`store_refusal`]) — because a rule Config could not evaluate is refused for what the
+//! request asked for rather than for what the account is missing. So a rule naming a Lambda
+//! function Config cannot invoke is answered `InsufficientPermissionsException`, and
+//! `NoAvailableConfigurationRecorderException` is kept for a rule whose definition Config
+//! takes.
+//!
+//! That recorder precondition is itself about what the rule READS: Config evaluates a managed
+//! rule against the configuration items it records, and a rule the account's own evaluator
+//! runs is handed a recorded item only where its `SourceDetails` ask to be triggered by a
+//! configuration change, so a custom rule triggered on its own schedule is created in an
+//! account holding no recorder at all
+//! ([`crate::state::evaluates_recorded_configuration`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -391,23 +407,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let now = ::std::time::SystemTime::now();
 
-        // The refusals this store alone decides, taken first and under one guard, so a
-        // request refused by any of them has read nothing of another service.
         let existing_rule_arn = {
             let store = state.lock();
             // A rule an AWS SERVICE owns is not this caller's to redefine: the service
             // that created it is the one that maintains its definition, so the write is
             // refused naming the rule the request asked about, and the rule stays exactly
-            // as that service left it. Decided BEFORE the account's own preconditions,
-            // because whether the caller may act on the rule at all does not depend on
-            // them.
+            // as that service left it. Decided BEFORE everything below, because whether
+            // the caller may act on the rule at all does not depend on the definition the
+            // request carries or on the account's own preconditions.
             if service_owner_of(&store, name).is_some() {
                 return Err(crate::scaffolded::Scaffolded::access_denied(
                     crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE,
                 ));
-            }
-            if let Some(refusal) = store_refusal(&store, name) {
-                return Err(refusal.into());
             }
             // The ARN of the rule this request writes, where the account already holds it:
             // the resource of Config's that the evaluator's invocation would be made for.
@@ -418,9 +429,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // by Config — so a function Config could not invoke is a rule nothing would ever
         // evaluate, which is what `InsufficientPermissionsException` refuses ("the Lambda
         // function cannot be invoked. Check the function ARN, and check the function's
-        // permissions"). Asked of AWS Lambda itself, with the store's guard released, and
-        // before anything is written, so a refused request leaves the rule the account
-        // holds — or does not hold — exactly as it was.
+        // permissions"). This is a reading of the DEFINITION the request carries, like the
+        // readings above it, so it is taken with them — before the ACCOUNT's own
+        // preconditions ([`store_refusal`]), which say nothing about whether the rule the
+        // caller asked for is one Config could evaluate. Asked of AWS Lambda itself, with
+        // the store's guard released, and before anything is written, so a refused request
+        // leaves the rule the account holds — or does not hold — exactly as it was.
         if requested.source.owner == crate::state::OWNER_CUSTOM_LAMBDA {
             if let Some(function) = requested
                 .source
@@ -453,17 +467,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // The guard was RELEASED for the read above, so what this store decides is asked
-        // again under the guard that writes: a precondition that stopped holding while it
-        // was released — a rule a service deployed under this name, the account's last
-        // customer managed recorder deleted, or another write taking the last place under
-        // the quota — is one no rule may be written under.
+        // The refusals this store alone decides, under the guard that writes and after
+        // everything the rule's own definition is read for: the account holds no customer
+        // managed recorder, or the new rule would not fit under the quota. The guard was
+        // RELEASED for the evaluator read above, so the rule's owner is asked again here
+        // too: a rule a service deployed under this name while it was released is one no
+        // write may land on.
         if service_owner_of(&store, name).is_some() {
             return Err(crate::scaffolded::Scaffolded::access_denied(
                 crate::state::SERVICE_OWNED_CONFIG_RULE_DENIED_MESSAGE,
             ));
         }
-        if let Some(refusal) = store_refusal(&store, name) {
+        if let Some(refusal) = store_refusal(&store, name, &requested.source) {
             return Err(refusal.into());
         }
 
@@ -541,9 +556,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The AWS service that owns the rule `name`, where this account holds one under that
 /// name and a service created it, or `None` otherwise.
 ///
-/// Asked TWICE for the same reason `store_refusal` is: the store's guard is RELEASED
-/// while the rule's evaluator is read from AWS Lambda, and a rule a service owns is one
-/// no write may land on.
+/// Asked TWICE: the store's guard is RELEASED while the rule's evaluator is read from AWS
+/// Lambda, and a rule a service owns is one no write may land on.
 fn service_owner_of(
     store: &crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState,
     name: &str,
@@ -555,21 +569,28 @@ fn service_owner_of(
         .map(str::to_string)
 }
 
-/// The refusal THIS STORE alone decides for a write of the rule `name`, or `None` when it
-/// decides none: the account holds no customer managed configuration recorder, or a new rule
-/// would not fit under this Region's Config rules quota.
+/// The refusal THIS STORE alone decides for a write of the rule `name` evaluated by what
+/// `source` points at, or `None` when it decides none: the account holds no customer managed
+/// configuration recorder for a rule that reads what one captures, or a new rule would not
+/// fit under this Region's Config rules quota.
 ///
-/// Asked TWICE — before the rule's evaluator is read from AWS Lambda, and again under the
-/// guard that writes — because the guard is RELEASED for that read: a precondition that
-/// stopped holding while it was released is one no rule may be written under, and stating it
-/// once here is what keeps the two readings the same.
+/// These are the ACCOUNT's preconditions rather than readings of the rule the request
+/// carries, so they are taken LAST, under the guard that writes: a rule Config could not
+/// evaluate — one whose Lambda evaluator cannot be invoked — is refused for that, whether or
+/// not the account also lacks a recorder or has run out of rule places.
 fn store_refusal(
     store: &crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState,
     name: &str,
+    source: &Source,
 ) -> Option<PutConfigRuleErrorModeled> {
-    // A rule evaluates the configuration changes a CUSTOMER MANAGED recorder captures, so
-    // there has to be one: a service-linked recorder records for the service it is linked to.
-    if !store.has_customer_managed_recorder() {
+    // A rule that reads what a recorder captures has nothing to evaluate until the account
+    // holds a CUSTOMER MANAGED one — a service-linked recorder records for the service it is
+    // linked to. A rule evaluated by the account's own evaluator on a SCHEDULE reads no
+    // recorded configuration ([`crate::state::evaluates_recorded_configuration`]), so it is
+    // not held up by this precondition.
+    if crate::state::evaluates_recorded_configuration(source)
+        && !store.has_customer_managed_recorder()
+    {
         return Some(
             PutConfigRuleErrorModeled::NoAvailableConfigurationRecorderException(
                 NoAvailableConfigurationRecorderException {

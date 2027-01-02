@@ -461,8 +461,8 @@ fn refusal(body: &Value) -> (String, String) {
 /// function the request named.
 fn expected_message(function: &str) -> String {
     format!(
-        "The AWS Lambda function {function} cannot be invoked. Check the function ARN, and \
-         check the function's permissions."
+        "The AWS Lambda function {function} cannot be invoked. Check the specified function \
+         ARN, and check the function's permissions."
     )
 }
 
