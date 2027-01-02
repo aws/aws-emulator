@@ -21,8 +21,13 @@
 //! Amazon SNS does not word these refusals itself: the call that failed is its own call to
 //! KMS, so the message it answers with is KMS's own sentence followed by the metadata block an
 //! AWS error carries — the service that refused, the status, the error code and the id of the
-//! refused call ([`relayed`]). Which modelled error each refusal is answered in is the
-//! publishing operation's own mapping, since each models the `KMS*` family itself.
+//! refused call ([`relayed`]). A refusal KMS reached by EVALUATING the documents in force is a
+//! decision whose authorization details KMS publishes, and its sentence is followed by the
+//! clause pointing at them — the console address they can be read at, and the API to read them
+//! from, naming the id they are filed under — before that block
+//! ([`kms_authorization::pointer_at_the_detail`]), so a caller handed this refusal can read the
+//! record of the decision the message tells it to. Which modelled error each refusal is answered
+//! in is the publishing operation's own mapping, since each models the `KMS*` family itself.
 //!
 //! What is decided here is everything the data-key call ITSELF answers: whether the identifier
 //! names a key at this endpoint at all, the state that key is in, whether a data key can be
@@ -54,6 +59,16 @@
 //!
 //! When no KMS service is mounted beside this one, nothing answers for the key and the publish
 //! proceeds: a condition nobody attributed to the key never refuses a publish.
+//!
+//! ## What the data-key call is bound to
+//!
+//! Amazon SNS asks for that data key ON BEHALF OF ONE TOPIC, and says which topic in the
+//! ENCRYPTION CONTEXT the call carries ([`TOPIC_ARN_CONTEXT_ENTRY`]): "additional
+//! authenticated data" the key's own policy can be written against, which is the pattern AWS
+//! documents for confining a key to one topic. The value is the topic's ARN as this service
+//! holds it ([`super::TopicRecord::arn`]) — whole, so a FIFO topic's ARN keeps the `.fifo`
+//! its name ends with — so a statement conditioned on that entry admits the topic it names and
+//! no other.
 
 use std::collections::HashMap;
 
@@ -122,6 +137,28 @@ const KMS_INVALID_KEY_USAGE_CODE: &str = "InvalidKeyUsageException";
 /// that cannot perform it.
 pub const GENERATE_DATA_KEY: &str = "GenerateDataKey";
 
+/// The name of the ENCRYPTION CONTEXT entry Amazon SNS binds a topic's data key to, whose
+/// value is the topic's own ARN (Amazon SNS Developer Guide, *Encryption at rest*: the
+/// encryption context SNS passes for a topic is `aws:sns:topicArn` naming that topic).
+///
+/// It is what a key policy confining a customer managed key to ONE topic is written against,
+/// under KMS's own `kms:EncryptionContext:<entry>` condition key, so the value has to be the
+/// topic's ARN exactly as every other reader of this service reports it.
+pub const TOPIC_ARN_CONTEXT_ENTRY: &str = "aws:sns:topicArn";
+
+/// The encryption context one data-key call for the topic `topic_arn` carries: the one entry
+/// [`TOPIC_ARN_CONTEXT_ENTRY`] names, holding that topic's ARN.
+///
+/// One builder for the crate, so the topic a publish seals a message for is named the same
+/// way wherever the key is asked about it.
+#[must_use]
+pub fn topic_encryption_context(topic_arn: &str) -> HashMap<String, String> {
+    HashMap::from([(
+        TOPIC_ARN_CONTEXT_ENTRY.to_string(),
+        topic_arn.to_string(),
+    )])
+}
+
 /// The KMS operations sealing ONE message under a customer managed key performs: the data key
 /// the message is encrypted under is generated, and a data key already in use is decrypted to
 /// seal another message under it — which is why the permissions AWS documents for a publisher
@@ -168,7 +205,8 @@ fn relayed(message: &str, code: &str) -> String {
 /// that signed the publish.
 ///
 /// `master_key_id` is the topic's `KmsMasterKeyId` in any form KMS accepts: a key id, a key
-/// ARN, an alias or an alias ARN.
+/// ARN, an alias or an alias ARN. `topic_arn` is the ARN of the topic the data key is for,
+/// which the call names in its encryption context ([`topic_encryption_context`]).
 ///
 /// `Ok(())` for a key KMS can use and lets this caller have a data key generated under, and for
 /// the two cases where there is no data-key call to make at all: an empty identifier (a topic on
@@ -183,6 +221,7 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    topic_arn: &str,
     master_key_id: &str,
 ) -> Result<(), KeyRefusal> {
     let master_key_id = master_key_id.trim();
@@ -202,6 +241,9 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
     // answer it are other services' own.
     let caller = kms_authorization::caller(engine, ctx);
     let via_service = via_service(region);
+    // The topic this data key is for, which the call names in its encryption context and a key
+    // policy confining the key to one topic is written against (see the module docs).
+    let context = topic_encryption_context(topic_arn);
     let found = {
         let mut store = kms.lock();
         // "Amazon Web Services services use DescribeKey to create Amazon Web Services managed
@@ -224,7 +266,7 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
         match store.resolve(region, master_key_id) {
             kms_store::KeyRef::Found(key) => Ok((
                 KeyCondition::of(key),
-                withheld_by(&caller, &store, region, key, &via_service),
+                withheld_by(&caller, &store, region, key, &via_service, Some(&context)),
             )),
             kms_store::KeyRef::NotFound | kms_store::KeyRef::MalformedArn => {
                 Err(Unresolved::NotFound)
@@ -267,9 +309,15 @@ pub fn authorize_topic_key<Eng: Send + Sync + 'static>(
             KMS_INVALID_STATE_CODE,
         )));
     }
-    if let Some(message) = withheld {
+    if let Some(withheld) = withheld {
+        // The refusal a caller of KMS sees for a decision KMS published the authorization
+        // details of: the sentence, then the pointer at that detail, then the metadata block —
+        // the whole of what this service relays. Filed with the KMS guard released, because
+        // the record goes into the identity service's own store.
+        let pointer = kms_authorization::pointer_at_the_detail(engine, region, &caller, &withheld)
+            .unwrap_or_default();
         return Err(KeyRefusal::AccessDenied(relayed(
-            &message,
+            &format!("{}{pointer}", withheld.message),
             KMS_ACCESS_DENIED_CODE,
         )));
     }
@@ -324,30 +372,36 @@ fn no_data_key_message(key: &kms_store::Cmk) -> Option<String> {
 /// topic's own key ([`authorize_topic_key`]) and a subscribed queue's
 /// ([`crate::ops::publish::queue_encryption`]) cannot drift on which operations a seal performs
 /// or on the keys it does not judge.
+///
+/// `context` is the encryption context the data-key call carries, which names the RESOURCE the
+/// data key is for: the topic for a publish ([`topic_encryption_context`]) and the queue for a
+/// hand-over to a subscribed queue. A statement of the key's policy conditioned on one of its
+/// entries, and a grant constrained to one, are decided against it.
+///
+/// The answer carries the whole decision ([`kms_authorization::WithheldUse`]) rather than its
+/// sentence alone, so a caller relaying it can point the refused caller at the record of that
+/// decision.
 pub fn withheld_by(
     caller: &kms_authorization::Caller,
     store: &kms_store::ComAmazonawsKmsTrentserviceState,
     region: &str,
     key: &kms_store::Cmk,
     via_service: &str,
-) -> Option<String> {
+    context: Option<&HashMap<String, String>>,
+) -> Option<kms_authorization::WithheldUse> {
     if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER || !key.is_usable() {
         return None;
     }
     SEALING_OPERATIONS.iter().find_map(|operation| {
-        kms_authorization::authorize_use(
+        kms_authorization::refused_use(
             caller,
             store,
             region,
             key,
             kms_authorization::RequestedUse::through_service(operation, via_service),
-            // A sealed message carries no encryption context, so a grant constrained to one
-            // does not permit this use: the authority it carries is not claimed rather than
-            // assumed.
-            None,
+            context,
             None,
         )
-        .err()
     })
 }
 

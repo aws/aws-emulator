@@ -35,7 +35,12 @@ const REGION: &str = "us-east-1";
 
 /// The account this emulator mints its resources in — the identity a key policy's
 /// administrative statement names.
-fn account() -> String {
+///
+/// `pub(crate)`, with the key, policy and statement builders below it: the suite beside this
+/// one that judges the same keys under an ENCRYPTION-CONTEXT condition
+/// ([`super::topic_encryption_context_scope`]) asks through these rather than a second copy of
+/// them.
+pub(crate) fn account() -> String {
     engine::emulator_account_id().to_string()
 }
 
@@ -45,7 +50,7 @@ const ANOTHER_ACCOUNT: &str = "210987654321";
 /// The statement `CreateKey` writes by default, which "gives the Amazon Web Services account
 /// that owns the KMS key permission to use it in all cryptographic operations" — the document
 /// a direct publish by a principal of that account draws its permission from.
-fn administers(account: &str) -> Value {
+pub(crate) fn administers(account: &str) -> Value {
     json!({
         "Sid": "AccountAdministers",
         "Effect": "Allow",
@@ -57,7 +62,7 @@ fn administers(account: &str) -> Value {
 
 /// A statement of `effect` for `principal` over `actions` on `resource`, with `condition` when
 /// the row scopes it.
-fn statement(
+pub(crate) fn statement(
     effect: &str,
     principal: Value,
     actions: Value,
@@ -81,12 +86,12 @@ fn statement(
 }
 
 /// The principal spelling a key policy names this account's own identities by.
-fn account_principal(account: &str) -> Value {
+pub(crate) fn account_principal(account: &str) -> Value {
     json!({"AWS": format!("arn:aws:iam::{account}:root")})
 }
 
 /// A key policy document holding exactly `statements`.
-fn key_policy(statements: Vec<Value>) -> String {
+pub(crate) fn key_policy(statements: Vec<Value>) -> String {
     json!({"Version": "2012-10-17", "Statement": statements}).to_string()
 }
 
@@ -96,7 +101,7 @@ fn key_policy(statements: Vec<Value>) -> String {
 /// The lockout safety check is bypassed because a row's policy may deliberately admit the
 /// account nothing — "(To omit this condition, set `BypassPolicyLockoutSafetyCheck` to true.)"
 /// (`PutKeyPolicy`).
-async fn given_key(emulator: &Emulator, statements: Vec<Value>) -> String {
+pub(crate) async fn given_key(emulator: &Emulator, statements: Vec<Value>) -> String {
     let created = kms(emulator, "CreateKey", &json!({})).await;
     let key_arn = created["KeyMetadata"]["Arn"]
         .as_str()

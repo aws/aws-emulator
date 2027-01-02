@@ -530,18 +530,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`state::topic_encryption`]). The key is read out of the store under its lock and
         // the decision made with that lock released, because it is a read of ANOTHER
         // service's store.
-        let master_key_id = {
+        let encrypted_topic = {
             let store = store.lock();
             store.topics.get(&input.topic_arn).and_then(|topic| {
                 state::topic_encryption::configured_master_key(&topic.attributes)
-                    .map(str::to_string)
+                    .map(|key| (topic.arn.clone(), key.to_string()))
             })
         };
-        if let Some(master_key_id) = master_key_id {
+        if let Some((topic_arn, master_key_id)) = encrypted_topic {
             if let Err(refusal) = state::topic_encryption::authorize_topic_key(
                 &*self.engine,
                 ctx,
                 &region,
+                &topic_arn,
                 &master_key_id,
             ) {
                 return Err(kms_refusal(refusal));

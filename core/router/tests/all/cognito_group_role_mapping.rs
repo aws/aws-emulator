@@ -20,7 +20,9 @@
 //! left for them; the dispatch helpers, the awsQuery and awsJson callers and the boot stack
 //! size went the same way once the last sibling reading them was retired, since the
 //! workspace's `dead_code` lint refuses a helper nothing calls and an uncalled helper is link
-//! budget spent on nothing. Whatever needs them next takes them back from that crate's copy.
+//! budget spent on nothing. Whatever needs them next takes them back from that crate's copy,
+//! or — for the stack size — states its own beside the thread it sizes, as the suites of this
+//! directory that run the assembled router do.
 
 use serde_json::Value;
 

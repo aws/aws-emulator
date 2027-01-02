@@ -26,6 +26,13 @@
 //! its spec — is decided by the queue's own `SendMessage`, which refuses the hand-over with
 //! the KMS error it relays; that refusal arrives on the ordinary path a refused hand-over
 //! takes ([`super::answered_refusal`]), so nothing about it is judged twice.
+//!
+//! The data key is asked for ON BEHALF OF THE QUEUE, which the call says in its encryption
+//! context ([`QUEUE_ARN_CONTEXT_ENTRY`]) exactly as the queue's own service says it when it
+//! asks — so a key policy confining the key to one queue admits the hand-over to that queue
+//! and no other.
+
+use ::std::collections::HashMap;
 
 use ::service_com_amazonaws_kms_trentservice::state as kms_store;
 use ::service_com_amazonaws_kms_trentservice::state::authorization as kms_authorization;
@@ -56,6 +63,15 @@ const KMS_REFUSAL_STATUS: u16 = 400;
 /// operation under: "`KmsAccessDenied` (HTTP 400) — The caller doesn't have the required KMS
 /// access" (`SendMessage`).
 const KMS_ACCESS_DENIED_CODE: &str = "KmsAccessDenied";
+
+/// The name of the encryption-context entry a data key for a QUEUE is bound to, whose value is
+/// that queue's ARN (Amazon SQS Developer Guide, *Encryption at rest*: the encryption context
+/// of a queue's data key is `aws:sqs:arn` naming the queue).
+///
+/// It is the entry the queue's own service names when it asks for the data key, so asking for
+/// the same key here names it the same way: one key policy decides the hand-over and the send
+/// alike.
+const QUEUE_ARN_CONTEXT_ENTRY: &str = "aws:sqs:arn";
 
 /// Why a notification is not handed to a queue: its encryption key admits this service
 /// nothing that would let the message be sealed under it.
@@ -126,6 +142,12 @@ pub(super) fn withheld_by_queue_key(
         kms_authorization::Caller::service_principal(SNS_SERVICE_PRINCIPAL, &queue.queue_arn);
     let via_service =
         state::topic_encryption::regional_endpoint(super::SQS_ARN_NAMESPACE, &queue.region);
+    // The queue this data key is for, named as the queue's own service names it when it asks
+    // KMS for one.
+    let context = HashMap::from([(
+        QUEUE_ARN_CONTEXT_ENTRY.to_string(),
+        queue.queue_arn.clone(),
+    )]);
     let store = kms.lock();
     let kms_store::KeyRef::Found(key) = store.resolve(&queue.region, master_key_id) else {
         return None;
@@ -134,6 +156,15 @@ pub(super) fn withheld_by_queue_key(
     // asked here for this service's own principal acting for the queue: which operations a seal
     // performs, and the keys it judges none of, are held in one place, so the topic's own key
     // and a subscribed queue's cannot drift apart.
-    state::topic_encryption::withheld_by(&caller, &store, &queue.region, key, &via_service)
-        .map(|message| KeyWithheld { message })
+    state::topic_encryption::withheld_by(
+        &caller,
+        &store,
+        &queue.region,
+        key,
+        &via_service,
+        Some(&context),
+    )
+    .map(|withheld| KeyWithheld {
+        message: withheld.message,
+    })
 }

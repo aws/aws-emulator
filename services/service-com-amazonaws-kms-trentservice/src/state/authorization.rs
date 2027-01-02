@@ -223,6 +223,14 @@ pub const MAX_PUBLISHED_ENCRYPTION_CONTEXT_ENTRIES: usize = 64;
 pub struct Caller {
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what a refusal names.
     pub arn: String,
+    /// The IAM identity whose identity-based documents are in force on this caller: the
+    /// principal itself for a long-term credential, and the ROLE for a session of one, whose
+    /// policies such a credential carries ([`Caller::read_policies_of`]).
+    ///
+    /// It is the identity a RECORD of a decision about this caller names, beside the
+    /// principal the refusal blames ([`pointer_at_the_detail`]) — the two differ for every
+    /// session, which is why both are carried.
+    pub identity_arn: String,
     /// The spellings a policy statement names this principal ITSELF by: the session ARN
     /// STS reports, and the ARN of the IAM role behind an assumed-role session. A
     /// statement naming one of these grants to the caller outright.
@@ -317,6 +325,9 @@ impl Caller {
             .unwrap_or_default();
         Self {
             arn: principal.to_string(),
+            // A service principal is no IAM entity, so the identity whose documents are in
+            // force is the principal itself, and it carries none.
+            identity_arn: principal.to_string(),
             principals: vec![principal.to_string()],
             account: Vec::new(),
             documents: Vec::new(),
@@ -409,6 +420,7 @@ impl Caller {
         store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
         identity_arn: &str,
     ) {
+        self.identity_arn = identity_arn.to_string();
         if let Some(policies) = store.principal_policies(identity_arn) {
             self.documents = policies.documents;
             self.unreadable_attachment = !policies.uncarried.is_empty();
@@ -537,6 +549,29 @@ pub fn authorize_use(
     context: Option<&HashMap<String, String>>,
     presented: Option<&[&super::Grant]>,
 ) -> Result<(), String> {
+    match refused_use(caller, state, region, key, requested, context, presented) {
+        Some(withheld) => Err(withheld.message),
+        None => Ok(()),
+    }
+}
+
+/// [`authorize_use`] with the DECISION it reached carried whole rather than its sentence
+/// alone, for an asker that has to say the decision a second time — in the pointer at the
+/// record of it ([`pointer_at_the_detail`]).
+///
+/// `None` for a use the authorities in force permit, and `Some` of what withheld it
+/// otherwise: the same answer [`authorize_use`] gives, which is this with everything but the
+/// sentence dropped.
+#[must_use]
+pub fn refused_use(
+    caller: &Caller,
+    state: &super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &super::Cmk,
+    requested: RequestedUse<'_>,
+    context: Option<&HashMap<String, String>>,
+    presented: Option<&[&super::Grant]>,
+) -> Option<WithheldUse> {
     decide(
         caller,
         state,
@@ -546,6 +581,7 @@ pub fn authorize_use(
         context,
         GrantAuthority::OfTheRequest(presented),
     )
+    .err()
 }
 
 /// [`authorize`] for an operation whose GRANT-based authority is ONE named grant, which the
@@ -575,6 +611,31 @@ pub fn authorize_by_policy(
         None,
         GrantAuthority::None,
     )
+    .map_err(|withheld| withheld.message)
+}
+
+/// What a decision that WITHHELD a use of a key knows about it: the sentence AWS words the
+/// refusal in, and the facts the decision was reached from.
+///
+/// The sentence is the whole of what a caller refused by [`authorize_use`] is told. The rest
+/// is what a record of the decision is filed from ([`pointer_at_the_detail`]), so a service
+/// that relays this refusal as the answer a KMS client sees can point the caller at that
+/// record instead of restating the decision.
+#[derive(Debug, Clone)]
+pub struct WithheldUse {
+    /// AWS's own sentence for this refusal: who was refused, which action, on which key, and
+    /// which of the documents in force withheld it.
+    pub message: String,
+    /// The IAM action the decision was taken on, fully qualified (`kms:<operation>`).
+    pub action: String,
+    /// The ARN of the key the decision was taken against.
+    pub resource: String,
+    /// The condition context the decision was taken in, as this gate assembled it from the
+    /// request ([`request_conditions`]).
+    pub context: Vec<(String, String)>,
+    /// Whether a statement ABOUT this request said `Deny`, as against nothing in force
+    /// allowing it.
+    pub explicit_deny: bool,
 }
 
 /// Which GRANTS a decision may draw permission from.
@@ -598,7 +659,7 @@ fn decide(
     requested: RequestedUse<'_>,
     context: Option<&HashMap<String, String>>,
     grants: GrantAuthority<'_>,
-) -> Result<(), String> {
+) -> Result<(), WithheldUse> {
     let RequestedUse {
         operation,
         via_service,
@@ -622,6 +683,17 @@ fn decide(
     let request_context = conditions.carried.as_slice();
     let published = conditions.published.as_slice();
 
+    // What every refusal below carries beside its sentence: the action and the key the
+    // decision was taken on, the context it was taken in, and whether a statement about the
+    // request denied it ([`WithheldUse`]).
+    let withheld = |message: String, explicit_deny: bool| WithheldUse {
+        message,
+        action: action.clone(),
+        resource: key.arn.clone(),
+        context: conditions.carried.clone(),
+        explicit_deny,
+    };
+
     // An explicit `Deny` wins over every grant, whichever document states it, and
     // denying the ACCOUNT denies each of its principals — so the deny is decided against
     // the caller's own spellings and its account's together.
@@ -631,11 +703,14 @@ fn decide(
         .with_context(request_context)
         .with_published_keys(published);
     if iam::resource_decision(&key.policy, &deny_request) == Decision::Denied {
-        return Err(explicit_deny_message(
-            &caller.arn,
-            &action,
-            &key.arn,
-            iam::RESOURCE_POLICY_EXPLICIT_DENY,
+        return Err(withheld(
+            explicit_deny_message(
+                &caller.arn,
+                &action,
+                &key.arn,
+                iam::RESOURCE_POLICY_EXPLICIT_DENY,
+            ),
+            true,
         ));
     }
     let granting = iam::Request::new(&action, &key.arn, &caller.principals)
@@ -643,11 +718,14 @@ fn decide(
         .with_published_keys(published);
     let identity_said = iam::identity_decision(&caller.documents, &granting);
     if identity_said == Decision::Denied {
-        return Err(explicit_deny_message(
-            &caller.arn,
-            &action,
-            &key.arn,
-            iam::IDENTITY_POLICY_EXPLICIT_DENY,
+        return Err(withheld(
+            explicit_deny_message(
+                &caller.arn,
+                &action,
+                &key.arn,
+                iam::IDENTITY_POLICY_EXPLICIT_DENY,
+            ),
+            true,
         ));
     }
     // What the SCOPE the credential was minted with leaves of whatever the authorities below
@@ -657,16 +735,22 @@ fn decide(
     // has granted it.
     let scoped = caller.scope.decision(&granting);
     if scoped == Decision::Denied {
-        return Err(explicit_deny_message(
-            &caller.arn,
-            &action,
-            &key.arn,
-            iam::SESSION_POLICY_EXPLICIT_DENY,
+        return Err(withheld(
+            explicit_deny_message(
+                &caller.arn,
+                &action,
+                &key.arn,
+                iam::SESSION_POLICY_EXPLICIT_DENY,
+            ),
+            true,
         ));
     }
     let within_scope = || match scoped {
         Decision::Allowed => Ok(()),
-        _ => Err(no_session_policy_message(&caller.arn, &action, &key.arn)),
+        _ => Err(withheld(
+            no_session_policy_message(&caller.arn, &action, &key.arn),
+            false,
+        )),
     };
 
     // WHICH document has to change is what AWS's two implicit-deny sentences say, and the
@@ -749,7 +833,65 @@ fn decide(
     if delegates && (caller.identity_is_unbounded() || identity_said == Decision::Allowed) {
         return within_scope();
     }
-    Err(no_allow_message(delegates))
+    Err(withheld(no_allow_message(delegates), false))
+}
+
+/// File the AUTHORIZATION DETAIL of a refusal this gate decided, and answer the clause a
+/// refusal that publishes one CLOSES with: the console address that detail can be read at,
+/// and the API to read it from, naming the authorization id it is filed under.
+///
+/// "Supported services include an authorization ID in the access denied error message. Pass
+/// that ID to this operation to retrieve the details" (`GetRequestAuthorizationDetails`), so
+/// the id is how a caller gets from a refusal to WHICH statement withheld the call, and this
+/// clause is how the refusal hands it over.
+///
+/// Nothing of the record or of the clause is this service's own: the record is filed through
+/// the identity service's own seam, into the store the service that SERVES that read owns —
+/// so the id handed out resolves through the operation the message names, and no second copy
+/// of it exists — and the clause is the tree's one wording of such a pointer
+/// ([`::service_common::iam_authorization::authorization_details_pointer`]).
+///
+/// `console_region` is the Region whose console shows the detail: this endpoint is regional,
+/// and a call to it is decided in the Region it was addressed in.
+///
+/// `None` where the identity service's store cannot be reached at all: no detail then exists
+/// for a caller to read, so such a refusal hands out no id for one.
+///
+/// LOCKING: this takes the identity service's store. Call it with no store of this service
+/// held.
+#[must_use]
+pub fn pointer_at_the_detail<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    console_region: &str,
+    caller: &Caller,
+    withheld: &WithheldUse,
+) -> Option<String> {
+    let store = iam_store::service_state(engine)?;
+    let authorization_id = {
+        let store = store.lock();
+        iam_store::authorization::details::record_denial(
+            &store,
+            &iam_store::authorization::details::DecidedRequest {
+                principal: &caller.arn,
+                identity: &caller.identity_arn,
+                action: &withheld.action,
+                resource: &withheld.resource,
+                context: &withheld.context,
+                explicit_deny: withheld.explicit_deny,
+                // This gate reads no permissions boundary: what caps a use of a key beside
+                // the documents in force is the SCOPE the credential was minted with
+                // ([`Caller::scope`]), which is reported below.
+                boundary: None,
+                session_policies: caller.scope.documents.len(),
+            },
+        )
+    };
+    Some(
+        ::service_common::iam_authorization::authorization_details_pointer(
+            console_region,
+            &authorization_id,
+        ),
+    )
 }
 
 /// Whether a key policy document the request is attaching to the key `key_arn` leaves
@@ -1209,6 +1351,9 @@ pub fn caller<Eng: Send + Sync + 'static>(
         Err(expired) => {
             return Caller {
                 arn: format!("an expired session credential ({})", expired.access_key_id),
+                // It speaks for no identity either, so no document of any identity was read
+                // for it.
+                identity_arn: String::new(),
                 principals: Vec::new(),
                 account: Vec::new(),
                 documents: Vec::new(),
@@ -1260,6 +1405,9 @@ pub fn caller<Eng: Send + Sync + 'static>(
         account_credential,
         principals: vec![identity.arn.clone()],
         account: iam::account_principals(&identity.arn),
+        // The identity whose documents are in force, until the lookups below name the role
+        // behind a session or the user behind a long-term key ([`Caller::read_policies_of`]).
+        identity_arn: identity.arn.clone(),
         arn: identity.arn,
         documents: Vec::new(),
         // Resolved against no IAM store for now: the inline document a mint passed scopes the
@@ -1366,6 +1514,8 @@ pub fn role_caller_in(
 fn undocumented_role_caller(role_arn: &str) -> Caller {
     Caller {
         arn: role_arn.to_string(),
+        // The role IS the identity whose documents are in force on such a caller.
+        identity_arn: role_arn.to_string(),
         principals: vec![role_arn.to_string()],
         account: iam::account_principals(role_arn),
         documents: Vec::new(),
