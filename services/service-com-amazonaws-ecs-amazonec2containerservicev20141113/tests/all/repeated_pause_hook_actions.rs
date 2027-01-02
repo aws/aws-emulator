@@ -140,7 +140,7 @@ fn repeat_request(arn: &str, hook_id: &str, action: Option<&str>) -> Value {
 
 /// Everything about the rollout `arn` that a write would move: the ids still waiting, the status
 /// it reports, the stage it stands at, and the status of every hook it has reached, by id.
-async fn standing_of(router: &MultiServiceRouter, arn: &str, case: &str) -> Value {
+pub(crate) async fn standing_of(router: &MultiServiceRouter, arn: &str, case: &str) -> Value {
     let deployment = describe_deployment(router, arn, case).await;
     let mut hooks: Vec<Value> = list(&deployment, "lifecycleHookDetails", case)
         .into_iter()
@@ -463,7 +463,7 @@ async fn a_repeated_action_publishes_no_second_hook_event() {
 
 /// How many envelopes of `held` named `event_name` are about the hook `hook_id` — COUNTED, since
 /// what a repeat must not do is publish a SECOND report of the same move.
-fn announced_for(held: &[Value], event_name: &str, hook_id: &str) -> usize {
+pub(crate) fn announced_for(held: &[Value], event_name: &str, hook_id: &str) -> usize {
     named(held, event_name)
         .iter()
         .filter(|envelope| envelope["detail"]["hookId"] == json!(hook_id))
