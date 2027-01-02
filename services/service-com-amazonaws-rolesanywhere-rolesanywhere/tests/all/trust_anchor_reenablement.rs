@@ -286,7 +286,7 @@ struct Prior {
 
 /// Each way an anchor can be sitting before the flag is set: created disabled, created
 /// enabled, created enabled and then disabled, and created with no `enabled` member at
-/// all (which creates a usable anchor).
+/// all (which creates an anchor nothing trusts yet).
 const PRIORS: [Prior; 4] = [
     Prior {
         name: "created-disabled",
@@ -360,7 +360,7 @@ async fn enabling_a_trust_anchor_sets_enabled_from_every_prior_state() {
             };
             assert_eq!(
                 enabled_of(case, &before),
-                prior.created_enabled.unwrap_or(true) && !prior.then_disabled,
+                prior.created_enabled.unwrap_or(false) && !prior.then_disabled,
                 "case {case:?}: the stored anchor must hold the flag this row set up, got \
                  {before:?}"
             );
@@ -570,7 +570,7 @@ async fn deleting_a_trust_anchor_reports_the_flag_the_last_write_left() {
         let expected = writes
             .last()
             .copied()
-            .unwrap_or_else(|| created_enabled.unwrap_or(true));
+            .unwrap_or_else(|| created_enabled.unwrap_or(false));
 
         // What the read reports a moment before the delete is what the delete must echo.
         let before = anchor_of(case, 200, &client.get_trust_anchor(&id).await);

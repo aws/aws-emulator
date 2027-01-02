@@ -20,6 +20,10 @@
 //!   `PutNotificationSettings` and `ResetNotificationSettings` write is what every later
 //!   read, list projection and delete echo reports, and the instant the anchor was last
 //!   updated moves with it while the instant it was created does not.
+//! * A `threshold` is the lead time of a setting that is IN FORCE — "This value is
+//!   required for a notification setting that is enabled" — so a setting read back as not
+//!   enabled is reported without one, while the write that submitted that setting echoes
+//!   the threshold it was handed.
 //!
 //! Each test therefore spans a TABLE of inputs — which keys are customized, which are
 //! reset, which members an update carries — rather than one recorded request.
@@ -225,6 +229,15 @@ fn anchor_of(case: &str, expected_status: u16, answer: &Answer) -> Value {
 /// customized with those submitted values.
 type Expected = Option<(bool, Option<i64>)>;
 
+/// The same set as a READ of the anchor reports it: a threshold is the lead time of a
+/// setting that is in force — "This value is required for a notification setting that is
+/// enabled" (`smithy_query(query="doc", shape="NotificationSetting",
+/// member="threshold")`) — so a setting read back as not enabled reports none, while the
+/// write that submitted that setting still echoes the threshold it was handed.
+fn read_back(echoed: &[Expected; 2]) -> [Expected; 2] {
+    echoed.map(|entry| entry.map(|(enabled, threshold)| (enabled, threshold.filter(|_| enabled))))
+}
+
 /// Assert the per-key rule over a projected trust anchor: exactly one setting per
 /// modelled event, in the model's order, each on every channel, each either this
 /// service's own default or the submitted values stamped with the caller's account.
@@ -374,12 +387,13 @@ async fn a_trust_anchor_reports_one_notification_setting_per_modelled_event() {
 
     let client = Client::new();
     for (case, body, expected) in cases {
+        let read_expected = read_back(&expected);
         let created = anchor_of(case, 201, &client.create_trust_anchor(body).await);
         let id = id_of(case, &created);
         assert_settings(&format!("{case}/CreateTrustAnchor"), &created, &expected);
 
         let fetched = anchor_of(case, 200, &client.get_trust_anchor(&id).await);
-        assert_settings(&format!("{case}/GetTrustAnchor"), &fetched, &expected);
+        assert_settings(&format!("{case}/GetTrustAnchor"), &fetched, &read_expected);
 
         let page = client.list_trust_anchors().await;
         assert_eq!(
@@ -387,10 +401,10 @@ async fn a_trust_anchor_reports_one_notification_setting_per_modelled_event() {
             "case {case:?}: expected ListTrustAnchors 200, got {page:?}"
         );
         let element = listed(case, &page.body, &id);
-        assert_settings(&format!("{case}/ListTrustAnchors"), &element, &expected);
+        assert_settings(&format!("{case}/ListTrustAnchors"), &element, &read_expected);
 
         let deleted = anchor_of(case, 200, &client.delete_trust_anchor(&id).await);
-        assert_settings(&format!("{case}/DeleteTrustAnchor"), &deleted, &expected);
+        assert_settings(&format!("{case}/DeleteTrustAnchor"), &deleted, &read_expected);
     }
 }
 
@@ -473,7 +487,8 @@ async fn every_trust_anchor_projection_reports_crl_dp_revocation() {
 /// `PutNotificationSettings` is read-after-write and `ResetNotificationSettings` undoes
 /// exactly the keys it names: the rows walk a trust anchor through a sequence of writes
 /// and read the whole set back after each one, through the read, the list projection and
-/// the write's own echo.
+/// the write's own echo — which reports the threshold it was handed even for the key it
+/// was asked to turn off, where the read reports none.
 #[tokio::test]
 async fn customizing_and_resetting_notification_settings_is_read_after_write() {
     let [ca, end_entity] = NOTIFICATION_EVENTS;
@@ -542,6 +557,7 @@ async fn customizing_and_resetting_notification_settings_is_read_after_write() {
     ];
 
     for (case, write, expected) in steps {
+        let read_expected = read_back(&expected);
         let echoed = match write {
             Write::Put(settings) => anchor_of(
                 case,
@@ -557,7 +573,7 @@ async fn customizing_and_resetting_notification_settings_is_read_after_write() {
         assert_settings(&format!("{case}/echo"), &echoed, &expected);
 
         let fetched = anchor_of(case, 200, &client.get_trust_anchor(&id).await);
-        assert_settings(&format!("{case}/GetTrustAnchor"), &fetched, &expected);
+        assert_settings(&format!("{case}/GetTrustAnchor"), &fetched, &read_expected);
 
         let page = client.list_trust_anchors().await;
         assert_eq!(
@@ -567,7 +583,7 @@ async fn customizing_and_resetting_notification_settings_is_read_after_write() {
         assert_settings(
             &format!("{case}/ListTrustAnchors"),
             &listed(case, &page.body, &id),
-            &expected,
+            &read_expected,
         );
     }
 

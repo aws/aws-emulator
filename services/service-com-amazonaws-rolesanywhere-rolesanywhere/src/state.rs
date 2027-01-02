@@ -212,13 +212,23 @@ pub struct TrustAnchorRecord {
 }
 
 impl TrustAnchorRecord {
-    /// The `TrustAnchorDetail` every trust-anchor operation returns.
+    /// The `TrustAnchorDetail` a READ of this trust anchor reports — the projection
+    /// `GetTrustAnchor`, `ListTrustAnchors` and every response that reports the anchor
+    /// without having been handed notification settings is built from.
     ///
     /// `previousAliasName` is left off: it belongs to the response of an update that
     /// changed or removed an alias, and is written there by the handler that performed
     /// the change (`smithy_query(query="doc", shape="TrustAnchorDetail",
     /// member="previousAliasName")`).
     pub fn to_detail(&self) -> TrustAnchorDetail {
+        self.to_detail_echoing(&[])
+    }
+
+    /// The `TrustAnchorDetail` the write that SUBMITTED the notification settings under
+    /// `echoed` reports: as [`Self::to_detail`], except that a setting whose key this
+    /// request carried reports the threshold it was submitted with, whether or not that
+    /// setting is enabled. See [`reported_notification_settings`].
+    pub fn to_detail_echoing(&self, echoed: &[NotificationKey]) -> TrustAnchorDetail {
         TrustAnchorDetail {
             trust_anchor_id: Some(self.trust_anchor_id.clone()),
             trust_anchor_arn: Some(self.trust_anchor_arn.clone()),
@@ -227,7 +237,10 @@ impl TrustAnchorRecord {
             enabled: Some(self.enabled),
             created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
             updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
-            notification_settings: Some(self.notification_settings.clone()),
+            notification_settings: Some(reported_notification_settings(
+                &self.notification_settings,
+                echoed,
+            )),
             crl_dp_revocation_enabled: Some(self.crl_dp_revocation_enabled),
             alias_name: self.alias_name.clone(),
             alias_arn: self.alias_arn(),
@@ -841,9 +854,12 @@ pub fn default_notification_details() -> Vec<NotificationSettingDetail> {
 
 /// The key one notification setting is held under: its event and its channel, the pair
 /// `NotificationSettingKey` is made of ("A notification setting key includes the event and
-/// the channel"), with an unnamed channel resolved to
+/// the channel").
+pub type NotificationKey = (String, String);
+
+/// The [`NotificationKey`] a setting belongs to, with an unnamed channel resolved to
 /// [`DEFAULT_NOTIFICATION_CHANNEL`].
-fn notification_key(event: &str, channel: Option<&str>) -> (String, String) {
+fn notification_key(event: &str, channel: Option<&str>) -> NotificationKey {
     (
         event.to_string(),
         channel.unwrap_or(DEFAULT_NOTIFICATION_CHANNEL).to_string(),
@@ -873,10 +889,21 @@ fn put_notification_detail(
 /// and stamped `configuredBy` with the caller's account, because "for customized
 /// notifications settings, it is the respective account ID"
 /// (`NotificationSettingDetail$configuredBy` doc).
+///
+/// A list that names the same key more than once is accepted and settles on the FIRST
+/// entry for that key: a setting this very request has already written is not replaced by
+/// a later entry of the same request, while a key the anchor held from an earlier call (a
+/// service default included) is replaced. A repeat is unavoidable at the modelled 50-entry
+/// cap of `NotificationSettings` against the two-value `NotificationEvent` enum, so which
+/// entry wins decides what the anchor is configured with.
+///
+/// Returns the keys this request wrote, in submission order and once each, for the echo
+/// the submitting write answers with ([`TrustAnchorRecord::to_detail_echoing`]).
 pub fn apply_notification_settings(
     held: &mut Vec<NotificationSettingDetail>,
     submitted: Vec<NotificationSetting>,
-) {
+) -> Vec<NotificationKey> {
+    let mut written: Vec<NotificationKey> = Vec::new();
     for setting in submitted {
         let detail = NotificationSettingDetail {
             enabled: setting.enabled,
@@ -889,8 +916,40 @@ pub fn apply_notification_settings(
             ),
             configured_by: Some(::engine::emulator_account_id().to_string()),
         };
+        let key = notification_key(&detail.event, detail.channel.as_deref());
+        if written.contains(&key) {
+            continue;
+        }
+        written.push(key);
         put_notification_detail(held, detail);
     }
+    written
+}
+
+/// The notification settings a response reports, given the keys the request it answers
+/// SUBMITTED settings for (none, for a request that submitted none).
+///
+/// A threshold is the lead time of a setting that is in force — "This value is required
+/// for a notification setting that is enabled"
+/// (`smithy_query(query="doc", shape="NotificationSetting", member="threshold")`) — so a
+/// setting read back as not enabled is reported without one. The write that submitted a
+/// setting still echoes the threshold it was handed for that key, which is how the
+/// response of such a write is RECORDED to report a setting it was asked to turn off.
+fn reported_notification_settings(
+    held: &[NotificationSettingDetail],
+    echoed: &[NotificationKey],
+) -> Vec<NotificationSettingDetail> {
+    held.iter()
+        .map(|setting| {
+            let mut reported = setting.clone();
+            let echoed_here =
+                echoed.contains(&notification_key(&setting.event, setting.channel.as_deref()));
+            if !reported.enabled && !echoed_here {
+                reported.threshold = None;
+            }
+            reported
+        })
+        .collect()
 }
 
 /// Return the keys a request named to the setting this service configures for them —

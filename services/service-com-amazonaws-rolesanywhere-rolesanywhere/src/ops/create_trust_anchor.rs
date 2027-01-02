@@ -243,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request carried are applied on top, so an event the caller said nothing about
         // is still monitored.
         let mut notification_settings = crate::state::default_notification_details();
-        crate::state::apply_notification_settings(
+        let submitted_settings = crate::state::apply_notification_settings(
             &mut notification_settings,
             input.notification_settings.unwrap_or_default(),
         );
@@ -252,10 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             trust_anchor_id: trust_anchor_id.clone(),
             name: input.name,
             source: input.source,
-            // A request that says nothing about `enabled` creates a usable trust
-            // anchor: the member is optional, and `DisableTrustAnchor` is the way to
-            // turn one off afterwards.
-            enabled: input.enabled.unwrap_or(true),
+            // A request that says nothing about `enabled` creates an INERT trust
+            // anchor: the member is optional and the model publishes no default for it,
+            // so nothing trusts the certificate authority until `EnableTrustAnchor`
+            // says so — the same absent-means-off reading `CreateProfile` and
+            // `ImportCrl` give their own `enabled`.
+            enabled: input.enabled.unwrap_or(false),
             // "Specifies whether the trust anchor checks certificate revocation status
             // against CRL distribution points"
             // (`smithy_query(query="shape", shape="TrustAnchorDetail")`, member
@@ -270,7 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags,
         };
         alias.apply(&mut record.alias_name);
-        let trust_anchor = record.to_detail();
+        let trust_anchor = record.to_detail_echoing(&submitted_settings);
         store.trust_anchors.insert(trust_anchor_id, record);
 
         Ok(CreateTrustAnchorOutput { trust_anchor })

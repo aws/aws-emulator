@@ -177,15 +177,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        crate::state::apply_notification_settings(
+        let submitted_settings = crate::state::apply_notification_settings(
             &mut record.notification_settings,
             input.notification_settings,
         );
         // The anchor changed, so the instant it was last updated changes with it.
         record.updated_at = ::std::time::SystemTime::now();
 
+        // The write that submitted the settings answers with what it was handed for the
+        // keys it carried, thresholds included; every later READ of the anchor reports a
+        // threshold only for a setting that is in force.
         Ok(PutNotificationSettingsOutput {
-            trust_anchor: record.to_detail(),
+            trust_anchor: record.to_detail_echoing(&submitted_settings),
         })
     }
 }

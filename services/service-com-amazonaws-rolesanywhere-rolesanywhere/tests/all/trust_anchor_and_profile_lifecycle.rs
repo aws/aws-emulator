@@ -207,7 +207,7 @@ async fn created_trust_anchor_round_trips_through_get_trust_anchor() {
     // the one the model ties no `SourceData` member to and this service therefore refuses;
     // `NotificationEvent` / `NotificationChannel` values from their own shapes.
     let cases: Vec<(&str, Value, bool)> = vec![
-        ("minimal-certificate-bundle", minimal_trust_anchor("demo-anchor"), true),
+        ("minimal-certificate-bundle", minimal_trust_anchor("demo-anchor"), false),
         (
             "acm-pca-disabled",
             json!({
@@ -244,8 +244,8 @@ async fn created_trust_anchor_round_trips_through_get_trust_anchor() {
             true,
         ),
         // `ResourceName` is `@length(1, 255)`: both published bounds.
-        ("shortest-name", minimal_trust_anchor("a"), true),
-        ("longest-name", minimal_trust_anchor(&"n".repeat(255)), true),
+        ("shortest-name", minimal_trust_anchor("a"), false),
+        ("longest-name", minimal_trust_anchor(&"n".repeat(255)), false),
     ];
 
     let client = Client::new();
