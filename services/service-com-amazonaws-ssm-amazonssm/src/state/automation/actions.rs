@@ -311,6 +311,10 @@ pub struct ClaimedAction {
     /// identity its call is signed as and its script's own calls are made as; `None` where
     /// the runbook declares none.
     pub assume_role: Option<String>,
+    /// The principal the execution was STARTED by (`AutomationExecution$ExecutedBy`), which is
+    /// the identity its steps act as where it declares no assume role of its own
+    /// ([`sdk_access`]).
+    pub started_by: String,
     /// The instant the step's own `timeoutSeconds` window closes at, for a step that
     /// declares one: what is LEFT of it is all the time this run is given
     /// ([`within`]), because a step is not run past the window the runbook gave
@@ -543,22 +547,33 @@ async fn run_action<Eng: Send + Sync + 'static>(
 /// [`assume_role_session_name`] — so a write the step makes is attributed to the EXECUTION
 /// that made it rather than to the role alone.
 ///
-/// An automation whose runbook declares no `AutomationAssumeRole` has no role of its own, so
-/// its calls are signed with the credential the framework hands this emulator's handlers, as
-/// every other in-process call between two emulated services is. `None` where there is no
-/// seam at all, which is a step that reports the call it could not make.
+/// An automation whose runbook declares no `AutomationAssumeRole` runs as the principal that
+/// STARTED it: the role is "(Optional) The ARN of the role that allows Automation to perform
+/// the actions on your behalf", as every published runbook's own parameter description has it
+/// ([`crate::state::published_automation_runbooks`]), and Automation documents that an execution
+/// naming none runs with the permissions of whoever started it. So where the start was made as a
+/// ROLE of this account — another service's dispatch acting as the role it runs work under, a
+/// maintenance window's own task dispatch among them — the step acts as a session of that role,
+/// opened under the same name ([`assume_role_session_name`]); a start made by an identity that
+/// is no role of this account has none to open, and its calls are signed with the credential the
+/// framework hands this emulator's handlers, as every other in-process call between two emulated
+/// services is. `None` where there is no seam at all, which is a step that reports the call it
+/// could not make.
 fn sdk_access<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     claimed: &ClaimedAction,
 ) -> Option<AwsAccess> {
-    match claimed.assume_role.as_deref() {
+    let acting_as = claimed.assume_role.clone().or_else(|| {
+        crate::state::identity_authorization::role_behind(engine, &claimed.started_by)
+    });
+    match acting_as {
         Some(role) => function_sdk_access(
             engine,
             ctx,
             region,
-            role,
+            &role,
             &assume_role_session_name(&claimed.execution_id),
         ),
         None => AwsAccess::new(ctx.callback().clone(), region)

@@ -10,6 +10,21 @@
 //!
 //! ## Which requests are refused, and with which modelled error
 //!
+//! WHO MAY HAND Systems Manager a role to run the automation as is decided FIRST, before
+//! anything the start names is resolved and with no store guard held, the way AWS settles a
+//! signed call at the IAM layer ahead of the service's own code: a start whose
+//! `AutomationAssumeRole` parameter names a role — "(Optional) The ARN of the role that allows
+//! Automation to perform the actions on your behalf", as every published runbook's own
+//! description of it has it — performs `iam:PassRole` on THAT role beside this operation's own
+//! action, so a caller whose identity-based policies do not allow the pass is refused
+//! `AccessDeniedException` and no execution is created
+//! ([`crate::state::identity_authorization::pass_role_refusal`]). The decision is about the value
+//! the REQUEST carried, before the runbook is resolved: a role the document's own parameter
+//! DEFAULTS to was handed over by whoever wrote that document rather than by this caller, so it is
+//! not a pass this call performs. An execution that names no such role runs with the permissions
+//! of whoever started it
+//! ([`crate::state::automation::actions`]), so it hands no role over and asks for no such grant.
+//!
 //! The execution's INPUTS are judged before anything is resolved, and a fault in them is
 //! `InvalidAutomationExecutionParametersException` ("the supplied parameters for invoking the
 //! specified Automation runbook are incorrect"): parameters that are not the ones the runbook
@@ -139,6 +154,9 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 400, widened in from the service's own errors) — The
+//!   requester doesn't have permissions to perform the requested operation: what a caller IAM
+//!   does not allow to pass the role the start hands over is refused with.
 //! * `AutomationDefinitionNotFoundException` (HTTP 400) — An Automation runbook with the
 //!   specified name couldn't be found.
 //! * `AutomationDefinitionVersionNotFoundException` (HTTP 400) — An Automation runbook with
@@ -170,9 +188,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ssm-amazonssm.json");
 // here — hence the `StartAutomationExecutionError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ssm#StartAutomationExecution")]
+// `AccessDeniedException` is widened in through `extra_errors`: this SERVICE models it ("the
+// requester doesn't have permissions to perform the requested operation") and this operation's
+// own `errors` list omits it, so the refusal a caller holding no `iam:PassRole` grant on the
+// role it hands over gets is that shape rather than some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.ssm#StartAutomationExecution",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum StartAutomationExecutionErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     AutomationDefinitionNotFoundException(AutomationDefinitionNotFoundException),
     AutomationDefinitionVersionNotFoundException(AutomationDefinitionVersionNotFoundException),
     AutomationExecutionLimitExceededException(AutomationExecutionLimitExceededException),
@@ -252,6 +278,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an EventBridge rule's automation target — speaks for the SESSION of that role, which
         // is what such a run is attributed to.
         let executed_by = crate::state::identity_authorization::caller_arn(&*self.engine, ctx);
+        // The parameters the start supplied, read here — before this service's store is locked —
+        // because the role one of them hands over is decided at the IAM layer first (below).
+        let supplied: crate::state::automation::ParameterMap = input
+            .parameters
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        // "(Optional) The ARN of the role that allows Automation to perform the actions on your
+        // behalf" (`AutomationAssumeRole`, the parameter every published runbook declares): a
+        // start that states one HANDS Systems Manager that role to run the automation as, which
+        // is the IAM action `iam:PassRole` on the ROLE rather than any action this service
+        // publishes. Asked with no guard held and about the value the REQUEST carried, before
+        // anything is resolved, so a caller IAM does not allow to pass the role is refused
+        // whatever else the start names and no execution is created for it.
+        if let Some(role_arn) = supplied
+            .get(crate::state::automation::ASSUME_ROLE_PARAMETER)
+            .and_then(|values| values.first())
+            .filter(|role| !role.is_empty())
+        {
+            if let Some(message) = crate::state::identity_authorization::pass_role_refusal(
+                &*self.engine,
+                ctx,
+                role_arn,
+            ) {
+                return Err(StartAutomationExecutionErrorModeled::AccessDeniedException(
+                    AccessDeniedException { message },
+                )
+                .into());
+            }
+        }
         // And what the CloudWatch alarms this start's own `AlarmConfiguration` names read as,
         // polled BEFORE this service's store is locked for the same reason: the alarm's state
         // belongs to CloudWatch, and that store is never reached while this one's guard is held
@@ -305,17 +362,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The parameters the start supplied, held to the ones the runbook declares: "The
-        // supplied parameters for invoking the specified Automation runbook are incorrect.
-        // For example, they may not match the set of parameters permitted for the
-        // specified Automation document" (`InvalidAutomationExecutionParametersException`).
-        // The same reading every document-running operation of this service applies.
-        let supplied: crate::state::automation::ParameterMap = input
-            .parameters
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        // The parameters the start supplied (read above, before the lock) are held to the ones
+        // the runbook declares: "The supplied parameters for invoking the specified Automation
+        // runbook are incorrect. For example, they may not match the set of parameters permitted
+        // for the specified Automation document"
+        // (`InvalidAutomationExecutionParametersException`). The same reading every
+        // document-running operation of this service applies.
         let invalid_parameters = |why: String| {
             StartAutomationExecutionErrorModeled::InvalidAutomationExecutionParametersException(
                 InvalidAutomationExecutionParametersException { message: Some(why) },

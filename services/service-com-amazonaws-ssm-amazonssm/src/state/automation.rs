@@ -2790,6 +2790,7 @@ impl AutomationExecutionRecord {
         let execution_id = self.execution_id.clone();
         let region = self.region.clone();
         let assume_role = self.assume_role();
+        let started_by = self.executed_by.clone();
         let step = self.steps.get_mut(index)?;
         let definition = step.definition.clone();
         let closes_at = step.timeout_at;
@@ -2811,6 +2812,7 @@ impl AutomationExecutionRecord {
             inputs: pending.inputs.clone(),
             outputs: definition.outputs,
             assume_role,
+            started_by,
             closes_at,
         })
     }

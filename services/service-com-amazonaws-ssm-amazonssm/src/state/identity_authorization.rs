@@ -517,6 +517,46 @@ pub fn caller_arn<Eng: Send + Sync + 'static>(
     }
 }
 
+/// The ARN of the IAM ROLE behind the principal `principal_arn` names, as this account's IAM
+/// holds it — the role an assumed-role session's permissions are those of, and the role itself
+/// for a value that names one.
+///
+/// `None` for a principal that is no role of this account: an IAM user's own ARN, the account's
+/// ambient identity, a session of a role IAM holds no record for. Such a principal has no role
+/// for another identity to be opened on.
+///
+/// The role is addressed by the ARN the ACCOUNT holds it under, which carries its PATH where a
+/// session ARN does not — the same resolution an authorization decision about a session takes
+/// ([`held_role_arn`], which both take). Asked with NO store guard of this service held: it takes
+/// IAM's lock.
+#[must_use]
+pub fn role_behind<Eng: Send + Sync + 'static>(engine: &Eng, principal_arn: &str) -> Option<String> {
+    let iam = iam_store::service_state(engine)?;
+    let store = iam.lock();
+    held_role_arn(&store, principal_arn)
+}
+
+/// The ARN `store` holds the IAM role behind `principal_arn` under — the ONE resolution of a
+/// principal ARN to the role whose documents are in force on it, which [`role_behind`] and the
+/// caller resolution below both take.
+///
+/// The role behind an assumed-role session is the one the session's name carries, and a value
+/// that names a role is that role; both are read through the tree's shared readings of a
+/// principal ARN (`::service_common::iam_role`), and the answer is the ARN the ACCOUNT holds the
+/// role under — which carries its PATH, the spelling a statement names the role by, where a
+/// session ARN does not. `None` for a principal that is no role of this account.
+fn held_role_arn(
+    store: &iam_store::ComAmazonawsIamAwsidentitymanagementv20100508State,
+    principal_arn: &str,
+) -> Option<String> {
+    let role_name = ::service_common::iam_role::assumed_role_session_role_name(principal_arn)
+        .or_else(|| ::service_common::iam_role::role_name(principal_arn))?;
+    store
+        .roles
+        .get(&iam_store::name_key(role_name))
+        .map(|held| held.arn.clone())
+}
+
 /// The principal a request speaks for, and everything the decision is made from.
 #[derive(Debug, Clone, Default)]
 struct Caller {
@@ -704,22 +744,14 @@ fn caller<Eng: Send + Sync + 'static>(
         }
     }
     // Which IAM identity the principal's policies are held under is read through the tree's
-    // shared readings of a principal ARN.
-    if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)
-    {
+    // shared readings of a principal ARN, by the one resolution of a principal to the role
+    // behind it ([`held_role_arn`]).
+    if let Some(role_arn) = held_role_arn(&store, &caller.arn) {
         // An assumed-role session's permissions are the ROLE's, and the role is addressed by
         // the ARN the account holds it under — which carries its PATH, where the session ARN
-        // does not.
-        if let Some(role_arn) = store
-            .roles
-            .get(&iam_store::name_key(role_name))
-            .map(|held| held.arn.clone())
-        {
-            // The ARN the ACCOUNT holds the role under carries its path, which is the
-            // spelling a statement names the role by.
-            caller.principals.push(role_arn.clone());
-            caller.read_policies_of(&store, &role_arn);
-        }
+        // does not, and which is the spelling a statement names the role by.
+        caller.principals.push(role_arn.clone());
+        caller.read_policies_of(&store, &role_arn);
     } else if ::service_common::iam_role::user_name(&caller.arn).is_some() {
         // An IAM user's permissions are its own, under the ARN it was resolved by.
         let user_arn = caller.arn.clone();
