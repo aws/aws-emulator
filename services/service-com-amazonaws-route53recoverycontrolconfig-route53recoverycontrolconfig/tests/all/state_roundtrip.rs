@@ -16,7 +16,18 @@
 //! this service's server-fault class — `InternalServerException` (500) — by every
 //! operation alike, and the engine this emulator does mount reaches the store in every one
 //! of them.
+//!
+//! Which operations have to be WIDENED into that class is a fact about the shipped model,
+//! not about this file, so it is read off the model rather than restated in prose:
+//! `the_server_fault_shape_is_widened_into_exactly_the_operations_the_model_omits_it_from`
+//! and `no_handler_widens_in_an_error_shape_its_operation_already_declares` compare each
+//! operation's modelled `errors` list against its handler's `extra_errors` list, and
+//! `the_store_reach_table_covers_every_operation_the_model_binds` holds the table to the
+//! whole bound surface.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -75,8 +86,15 @@ fn storeless_router() -> MultiServiceRouter {
 }
 
 /// The error code a store-less engine earns: this service's server-fault shape, which the
-/// service models (`smithy_query(query="shape",shape="InternalServerException")`) and 23
-/// of its 25 operations declare.
+/// service models (`smithy_query(query="shape",shape="InternalServerException")`) and 24
+/// of its 25 operations declare — all but `DescribeSafetyRule`, whose own error list omits
+/// it and whose handler widens it back in through `extra_errors`, so this refusal is one
+/// class across the whole surface.
+///
+/// Both numbers, and which operation the second one leaves out, are read off the shipped
+/// model by
+/// `the_server_fault_shape_is_widened_into_exactly_the_operations_the_model_omits_it_from`
+/// rather than taken on trust from this sentence.
 const UNAVAILABLE_CODE: &str = "InternalServerException";
 
 /// The HTTP status that shape's own `smithy.api#httpError` declares, restated here so a
@@ -93,6 +111,256 @@ const UNAVAILABLE_MESSAGE: &str =
 /// own account (another account's would be refused by the authorization check ahead of
 /// the store reach).
 const ARN_PREFIX: &str = "arn:aws:route53-recovery-control::000000000000:";
+
+/// How many operations the shipped model binds to this service, and how many of those
+/// declare the server-fault shape in their own `errors` list: the split `UNAVAILABLE_CODE`'s
+/// doc states, restated here so the model — not that sentence — is what settles it.
+const BOUND_OPERATIONS: usize = 25;
+const OPERATIONS_DECLARING_THE_SERVER_FAULT_SHAPE: usize = 24;
+
+/// The shipped model of this service, parsed: the same file this crate's `smithy_model!`
+/// invocations read, so the error lists it declares are the ones the generated code and the
+/// wire agree on.
+fn shipped_model() -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("smithy-model")
+        .join("com-amazonaws-route53recoverycontrolconfig-route53recoverycontrolconfig.json");
+    let text = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("parsing {}: {error}", path.display()))
+}
+
+/// The last segment of a Smithy shape id: the name an operation's `errors` list, a
+/// handler's `extra_errors` list and the wire error code all spell a shape with.
+fn short_name(shape_id: &str) -> &str {
+    shape_id.split('#').next_back().unwrap_or(shape_id)
+}
+
+/// Every operation the shipped model binds to this service, each paired with the error
+/// shapes its own `errors` list declares.
+///
+/// The binding read is the service shape's own `operations` list, which is how this model
+/// binds all of them; a model that ever bound one through a resource lifecycle instead
+/// would come up short against `BOUND_OPERATIONS` rather than pass quietly.
+fn modeled_operation_errors(model: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    let shapes = model["shapes"]
+        .as_object()
+        .expect("the shipped model holds a `shapes` object");
+    let service = shapes
+        .values()
+        .find(|shape| shape["type"] == "service")
+        .expect("the shipped model declares a service shape");
+    let mut bound = BTreeMap::new();
+    for operation in service["operations"]
+        .as_array()
+        .expect("the service shape binds its operations")
+    {
+        let target = operation["target"]
+            .as_str()
+            .expect("a bound operation names its target");
+        let shape = shapes
+            .get(target)
+            .unwrap_or_else(|| panic!("the model holds the bound operation {target}"));
+        let errors = shape["errors"]
+            .as_array()
+            .map(|declared| {
+                declared
+                    .iter()
+                    .map(|error| {
+                        let id = error["target"]
+                            .as_str()
+                            .expect("a declared error names its target");
+                        short_name(id).to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        bound.insert(short_name(target).to_string(), errors);
+    }
+    bound
+}
+
+/// Every shape this service models as an error, whichever operation declares it.
+fn modeled_error_shapes(model: &Value) -> BTreeSet<String> {
+    model["shapes"]
+        .as_object()
+        .expect("the shipped model holds a `shapes` object")
+        .iter()
+        .filter(|(_, shape)| !shape["traits"]["smithy.api#error"].is_null())
+        .map(|(id, _)| short_name(id).to_string())
+        .collect()
+}
+
+/// Every handler module of this service: one file per operation under `src/ops/`, which is
+/// where that operation's `#[operation_error]` attribute lives.
+fn handler_modules() -> Vec<PathBuf> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("ops");
+    let mut modules: Vec<PathBuf> = fs::read_dir(&directory)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", directory.display()))
+        .map(|entry| entry.expect("a readable entry of src/ops/").path())
+        .filter(|path| {
+            path.extension().is_some_and(|extension| extension == "rs")
+                && path.file_name().is_some_and(|name| name != "mod.rs")
+        })
+        .collect();
+    modules.sort();
+    modules
+}
+
+/// Every double-quoted literal of `text`, in the order written.
+fn quoted(text: &str) -> Vec<&str> {
+    text.split('"').skip(1).step_by(2).collect()
+}
+
+/// What one handler module's `#[operation_error]` attribute states: the operation it names,
+/// and the error shapes its `extra_errors` list widens into that operation's channel.
+fn operation_error_attribute(source: &str) -> Option<(String, BTreeSet<String>)> {
+    const ATTRIBUTE: &str = "#[smithy_macros::operation_error(";
+    let opened = source.find(ATTRIBUTE)? + ATTRIBUTE.len();
+    let rest = &source[opened..];
+    let body = &rest[..rest.find(")]")?];
+    let (names, widens) = match body.find("extra_errors") {
+        Some(at) => body.split_at(at),
+        None => (body, ""),
+    };
+    let operation = short_name(quoted(names).first()?).to_string();
+    let widened = quoted(widens).into_iter().map(str::to_string).collect();
+    Some((operation, widened))
+}
+
+/// Every operation as its handler declares it: the operation the `#[operation_error]`
+/// attribute names, paired with the shapes that attribute widens in.
+fn widened_operation_errors() -> BTreeMap<String, BTreeSet<String>> {
+    let mut widened = BTreeMap::new();
+    for module in handler_modules() {
+        let source = fs::read_to_string(&module)
+            .unwrap_or_else(|error| panic!("reading {}: {error}", module.display()));
+        let (operation, extra) = operation_error_attribute(&source).unwrap_or_else(|| {
+            panic!(
+                "{} must carry an #[operation_error] attribute",
+                module.display()
+            )
+        });
+        widened.insert(operation, extra);
+    }
+    widened
+}
+
+/// The server-fault shape is widened into exactly the operations the model omits it from.
+///
+/// The rows are every operation the shipped model binds, read from the model rather than
+/// listed here, so the numbers `UNAVAILABLE_CODE`'s doc states and the one operation that
+/// has to widen the shape in are checked against the model on every run.
+#[test]
+fn the_server_fault_shape_is_widened_into_exactly_the_operations_the_model_omits_it_from() {
+    let model = shipped_model();
+    let modeled = modeled_operation_errors(&model);
+    assert_eq!(
+        modeled.len(),
+        BOUND_OPERATIONS,
+        "case bound operations: expected {BOUND_OPERATIONS}, got {} ({:?})",
+        modeled.len(),
+        modeled.keys().collect::<Vec<_>>()
+    );
+
+    let declaring: BTreeSet<&str> = modeled
+        .iter()
+        .filter(|(_, errors)| errors.contains(UNAVAILABLE_CODE))
+        .map(|(operation, _)| operation.as_str())
+        .collect();
+    let omitting: BTreeSet<&str> = modeled
+        .keys()
+        .map(String::as_str)
+        .filter(|operation| !declaring.contains(operation))
+        .collect();
+    assert_eq!(
+        declaring.len(),
+        OPERATIONS_DECLARING_THE_SERVER_FAULT_SHAPE,
+        "case declaring operations: expected {OPERATIONS_DECLARING_THE_SERVER_FAULT_SHAPE} of \
+         {BOUND_OPERATIONS} to declare {UNAVAILABLE_CODE}, got {} (omitted by {omitting:?})",
+        declaring.len()
+    );
+
+    let handlers = widened_operation_errors();
+    let widening: BTreeSet<&str> = handlers
+        .iter()
+        .filter(|(_, extra)| extra.contains(UNAVAILABLE_CODE))
+        .map(|(operation, _)| operation.as_str())
+        .collect();
+    assert_eq!(
+        widening, omitting,
+        "case widened operations: the handlers widening {UNAVAILABLE_CODE} in must be exactly \
+         the operations whose modelled errors omit it ({omitting:?}), got {widening:?}"
+    );
+}
+
+/// A handler widens in only shapes its operation's own error list lacks.
+///
+/// The rows are again every bound operation, so each `extra_errors` list of the crate — the
+/// ones naming the server-fault shape and the ones naming any other — is held to naming a
+/// shape this SERVICE models and this OPERATION does not already declare. A name the model
+/// already declares for the operation says a widening is needed where none is.
+#[test]
+fn no_handler_widens_in_an_error_shape_its_operation_already_declares() {
+    let model = shipped_model();
+    let modeled = modeled_operation_errors(&model);
+    let error_shapes = modeled_error_shapes(&model);
+    let handlers = widened_operation_errors();
+
+    let handled: Vec<&str> = handlers.keys().map(String::as_str).collect();
+    let bound: Vec<&str> = modeled.keys().map(String::as_str).collect();
+    assert_eq!(
+        handled, bound,
+        "case handler modules: every bound operation has one module under src/ops/ and no \
+         module names an unbound operation, got {handled:?} against {bound:?}"
+    );
+
+    for (operation, extra) in &handlers {
+        let declared = &modeled[operation];
+        let redundant: Vec<&str> = extra
+            .iter()
+            .map(String::as_str)
+            .filter(|shape| declared.contains(*shape))
+            .collect();
+        assert!(
+            redundant.is_empty(),
+            "case {operation:?}: extra_errors may widen in only a shape this operation's own \
+             errors omit, it names {redundant:?}, which the model declares ({declared:?})"
+        );
+        let unmodeled: Vec<&str> = extra
+            .iter()
+            .map(String::as_str)
+            .filter(|shape| !error_shapes.contains(*shape))
+            .collect();
+        assert!(
+            unmodeled.is_empty(),
+            "case {operation:?}: extra_errors may widen in only a shape this SERVICE models, \
+             it names {unmodeled:?}"
+        );
+    }
+}
+
+/// The store-reach table drives every operation the shipped model binds.
+///
+/// What the two tables state — that this refusal is ONE class across the whole surface —
+/// holds only while the table is the whole surface, so its labels are compared against the
+/// operations the model binds rather than counted by hand.
+#[test]
+fn the_store_reach_table_covers_every_operation_the_model_binds() {
+    let model = shipped_model();
+    let modeled = modeled_operation_errors(&model);
+    let bound: Vec<&str> = modeled.keys().map(String::as_str).collect();
+    let mut covered: Vec<&str> = store_reaching_requests()
+        .iter()
+        .map(|case| case.label)
+        .collect();
+    covered.sort_unstable();
+    assert_eq!(
+        covered, bound,
+        "case store-reach table: expected a row per bound operation {bound:?}, got {covered:?}"
+    );
+}
 
 /// One request that reaches this service's store, as the operation it drives.
 struct StoreReaching {
