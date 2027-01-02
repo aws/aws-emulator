@@ -9,9 +9,8 @@
 //! refuses the write with `InvalidParameterValueException` (HTTP 400, `x-amzn-errortype`
 //! naming the modelled shape, `message` carrying Lambda's fixed sentence for the class),
 //! persisting nothing, when IAM answers that the role it HOLDS under that name withholds this
-//! service's principal. A name IAM holds no role under establishes nothing about the role the
-//! ARN names — an execution role is routinely provisioned out of band — so that write is
-//! served, whatever path the ARN writes in front of the name.
+//! service's principal, and when it answers that this account holds no role under that name at
+//! all — whatever path the ARN writes in front of the name.
 //!
 //! What this suite adds to its siblings: `execution_role_name_resolution.rs` builds every one
 //! of its ARNs "at the account root", so a resolution that read the path and the name together
@@ -109,7 +108,7 @@ const ROWS: &[Row] = &[
         case: "a name this account's IAM holds no role under, written under a path",
         path: "/service-role/",
         admits: None,
-        served: true,
+        served: false,
     },
 ];
 
@@ -167,9 +166,9 @@ fn assert_not_assumable(case: &str, answer: &Answer) {
 }
 
 /// RULE (above): a function whose execution role IAM holds under a PATH is created and runs as
-/// the role the ARN names, a path in front of a role withholding this service's principal is
-/// refused with the modelled envelope and leaves no function behind, and a path in front of a
-/// name IAM holds nothing under is served like any other role provisioned out of band.
+/// the role the ARN names, while a path in front of a role withholding this service's principal,
+/// and a path in front of a name IAM holds nothing under, are each refused with the modelled
+/// envelope and leave no function behind.
 #[tokio::test]
 async fn create_function_resolves_an_execution_role_held_under_a_path() {
     let (router, _engine) = router_with_iam();

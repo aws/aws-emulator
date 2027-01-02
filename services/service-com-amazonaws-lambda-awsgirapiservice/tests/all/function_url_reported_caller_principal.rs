@@ -44,8 +44,18 @@ const REGION: &str = "us-east-1";
 /// Where `CreateFunction` and the configuration read are bound.
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern.
+/// A well-formed execution role ARN, satisfying the model's `RoleArn` pattern. The role it
+/// names is provisioned through IAM's own `CreateRole` by [`given_execution_role`], because
+/// `CreateFunction` resolves the execution role against this account's IAM before it stores a
+/// function.
 const ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+
+/// The path and the name IAM holds [`ROLE`] under, which that ARN writes.
+const ROLE_PATH: &str = "/service-role/";
+const ROLE_NAME: &str = "lambda-exec";
+
+/// The service principal a function's execution role has to admit for Lambda to assume it.
+const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// The runtime the function below is created with, and the handler its package exposes.
 const RUNTIME: &str = "python3.12";
@@ -205,6 +215,7 @@ fn router_with_identity_services(engine: &Arc<engine::InMemoryEngine>) -> MultiS
 /// Create the function every row reaches, running the echoing handler every function-URL suite
 /// of this target runs, and wait until Lambda reports it invocable.
 async fn given_running_function(router: &MultiServiceRouter, name: &str) {
+    given_execution_role(router).await;
     let created = control(
         router,
         "POST",
@@ -310,6 +321,40 @@ async fn given_user(router: &MultiServiceRouter, user_name: &str) -> Presented {
         user_arn: element(&created, "Arn"),
         user_id: element(&created, "UserId"),
     }
+}
+
+/// The EXECUTION role [`ROLE`] names, provisioned through IAM's own `CreateRole` under the
+/// path and the name that ARN writes, with a trust policy that lets this service assume it:
+/// `CreateFunction` resolves the execution role against this account's IAM records before it
+/// stores anything, so a function this suite creates needs the role to be there.
+async fn given_execution_role(router: &MultiServiceRouter) {
+    let created = query(
+        router,
+        "iam",
+        "CreateRole",
+        format!(
+            "Action=CreateRole&Version={IAM_API_VERSION}&RoleName={ROLE_NAME}\
+             &Path={ROLE_PATH}&AssumeRolePolicyDocument={}",
+            lambda_trust_policy()
+        ),
+    )
+    .await;
+    let arn = element(&created, "Arn");
+    assert_eq!(
+        arn, ROLE,
+        "setup: IAM must hold the execution role at {ROLE}, got {arn:?} from {created}"
+    );
+}
+
+/// A role trust policy admitting this service to assume the role, written without the
+/// characters that are significant in an `application/x-www-form-urlencoded` body (`&`, `=`,
+/// `+`, `%`, space), so it needs no encoding.
+fn lambda_trust_policy() -> String {
+    format!(
+        "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"Allow\",\
+         \"Principal\":{{\"Service\":\"{LAMBDA_PRINCIPAL}\"}},\
+         \"Action\":\"sts:AssumeRole\"}}]}}"
+    )
 }
 
 /// An IAM role the account's own principals may assume, answering its ARN.

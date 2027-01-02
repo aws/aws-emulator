@@ -26,15 +26,15 @@
 //!   than run with anything else — above all never with the credential the framework hands this
 //!   emulator's own handlers, which would be access AWS has withdrawn.
 //!
-//! What this emulator may ground that on is what IAM ANSWERS about the role. Absence
-//! alone is not an answer about the role: an execution role is routinely provisioned outside
-//! the client that creates the function, so a name this account's IAM holds no record of says
-//! something about this store and nothing about the role (which is why
-//! [`crate::state::execution_role_is_unassumable`] serves such a create). WITHDRAWAL is an
-//! answer: IAM keeps the record of an entity it no longer holds at an ARN it once did
-//! (`DeleteRole` records the role's own unique id under the ARN it took it from, and an entity
-//! created at that ARN again takes the record back), so a role this account's IAM HELD and
-//! holds no longer is a role this emulator knows has been deleted.
+//! What this emulator may ground that on is what IAM ANSWERS about the role. A role the write
+//! that named it was resolved against ([`crate::state::execution_role_is_unassumable`]) may be
+//! taken away afterwards, and IAM keeps the record of an entity it no longer holds at an ARN it
+//! once did (`DeleteRole` records the role's own unique id under the ARN it took it from, and an
+//! entity created at that ARN again takes the record back), so a role this account's IAM HELD
+//! and holds no longer is a role this emulator knows has been WITHDRAWN rather than one it was
+//! never told about. That record is what this reading rests on: an ARN this account has no
+//! record of having held a role at establishes nothing here, because the run is judged on what
+//! was taken away since the configuration was stored.
 //!
 //! The reading is the same for every path that RUNS a function as its execution role — a
 //! synchronous invocation, an event delivered off the response path, a response-streaming

@@ -55,8 +55,11 @@ const RUNTIME: &str = "python3.12";
 const HANDLER: &str = "lambda_function.lambda_handler";
 const FUNCTION_TIMEOUT: u64 = 20;
 
-/// The function's own execution role, satisfying the model's `RoleArn` pattern.
+/// The function's own execution role, satisfying the model's `RoleArn` pattern, and the path
+/// and name IAM holds it under ([`Emulator::create_execution_role`] provisions it).
 const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/service-role/lambda-exec";
+const EXECUTION_ROLE_PATH: &str = "/service-role/";
+const EXECUTION_ROLE_NAME: &str = "lambda-exec";
 
 /// The record every row puts first, which its function places.
 const CONTROL: &str = "control-record";
@@ -471,6 +474,31 @@ impl Aws {
         )
     }
 
+    /// Create the EXECUTION role [`EXECUTION_ROLE`] names, under the path and the name that ARN
+    /// writes, with a trust policy that lets Lambda assume it: `CreateFunction` resolves a
+    /// function's execution role against this account's IAM records before it stores one, so
+    /// every row's transform function needs that record to exist first.
+    async fn create_execution_role(&self) {
+        let trust = json!({
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Principal": {"Service": "lambda.amazonaws.com"},
+                "Action": "sts:AssumeRole",
+            }],
+        })
+        .to_string();
+        self.iam(
+            "CreateRole",
+            &[
+                ("RoleName", EXECUTION_ROLE_NAME.to_string()),
+                ("Path", EXECUTION_ROLE_PATH.to_string()),
+                ("AssumeRolePolicyDocument", trust),
+            ],
+        )
+        .await;
+    }
+
     /// Create `row`'s transform function, wait until Lambda reports it `Active` and answer the
     /// ARN Lambda minted for it.
     async fn create_function(&self, row: &Row) -> String {
@@ -635,6 +663,7 @@ async fn a_transformed_delivery_under_its_role_lands_and_routes_what_it_refused(
     let aws = Aws::new();
     aws.create_bucket().await;
     let role_arn = aws.create_role().await;
+    aws.create_execution_role().await;
 
     let mut legs: Vec<(&Row, String)> = Vec::new();
     for row in ROWS {
@@ -724,6 +753,7 @@ fn a_destination_read_hands_over_the_transformed_delivery_with_no_pump() {
     putting.block_on(async {
         aws.create_bucket().await;
         let role_arn = aws.create_role().await;
+        aws.create_execution_role().await;
         let function_arn = aws.create_function(row).await;
         aws.create_stream(row, &role_arn, &function_arn).await;
         // The record is put LAST, so nothing of it is due while this runtime — and the pump the

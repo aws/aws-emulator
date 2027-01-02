@@ -6,7 +6,8 @@
 //! first, then the EXECUTION ROLE the function would run as, and only then the DEPLOYMENT
 //! PACKAGE the request points at — so a request that fails two of those at once is refused
 //! for the EARLIEST one, and nothing is created. A role this account's IAM answers cannot be
-//! assumed — one it HOLDS whose trust policy withholds this service — is therefore reported as
+//! assumed — one it holds no record of, and one it HOLDS whose trust policy withholds this
+//! service — is therefore reported as
 //! `InvalidParameterValueException` "The role defined for the function cannot be assumed by
 //! Lambda." even when the package reference the same request carries resolves to nothing, and
 //! a member outside its own constraint is reported before either.
@@ -327,14 +328,92 @@ async fn a_member_outside_its_constraint_is_refused_before_the_role() {
     }
 }
 
+/// RULE (the cause this suite was extended for): a create whose execution role this account's
+/// IAM holds NO record of is refused for the ROLE, with Lambda's fixed sentence and nothing
+/// stored, even though the deployment package the same request names resolves to nothing — an
+/// account that holds no role under the name the ARN carries is an account this service can
+/// open no session of that role in, so the function could never run. The member the request's
+/// own shape bounds is still answered first, so the same request one character past that bound
+/// draws the member's clause instead.
+///
+/// The rows cross what the rule generalises over: the FORM of an ARN naming a role no record is
+/// held for (at the account root, under a path, over every character class the model's
+/// `RoleArn` pattern admits in a name) with the LENGTH of the bounded member (well inside the
+/// published maximum, exactly at it, and one past it).
+#[tokio::test]
+async fn an_absent_execution_role_is_refused_before_the_package_it_names() {
+    let (router, _engine) = emulator();
+    let absent_image = image_uri(REGION, "precondition-order-absent-role", UNPUSHED_DIGEST);
+
+    // (case, an ARN of THIS account that IAM holds no role for)
+    let roles: Vec<(&str, String)> = vec![
+        (
+            "a name this account's IAM holds no role under",
+            format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-absent-role"),
+        ),
+        (
+            "an unheld role under a path",
+            format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-absent-role"),
+        ),
+        (
+            // Every character class the model's `RoleArn` pattern admits in a role name
+            // (`smithy_query(query="shape", shape="RoleArn")`).
+            "an unheld role name holding every admitted character class",
+            format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
+        ),
+    ];
+
+    // (case, how long the working directory is, whether the constraint admits that length)
+    let lengths: &[(&str, usize, bool)] = &[
+        ("well inside the bound", 64, true),
+        ("at the bound", WORKING_DIRECTORY_MAX, true),
+        ("one past the bound", WORKING_DIRECTORY_MAX + 1, false),
+    ];
+
+    for (role_index, (role_case, role)) in roles.iter().enumerate() {
+        for (length_index, (length_case, length, admitted)) in lengths.iter().enumerate() {
+            let case = format!("{role_case} with a working directory {length_case}");
+            // An absolute path, as the member names one.
+            let directory = format!("/{}", "a".repeat(length.saturating_sub(1)));
+            let name = format!("precondition-order-absent-{role_index}-{length_index}");
+            let answer = create_function(
+                &router,
+                &create_body(
+                    &name,
+                    role,
+                    &json!({
+                        "PackageType": "Image",
+                        "ImageConfig": { "WorkingDirectory": directory },
+                        "Code": { "ImageUri": absent_image.clone() },
+                    }),
+                ),
+            )
+            .await;
+            let (code, expected) = if *admitted {
+                // The input is valid, so the next precondition decides: the role, not the image.
+                (INVALID_PARAMETER, NOT_ASSUMABLE.to_string())
+            } else {
+                (
+                    VALIDATION,
+                    format!(
+                        "1 validation error detected: Value '{directory}' at \
+                         'imageConfig.workingDirectory' failed to satisfy constraint: Member \
+                         must have length less than or equal to {WORKING_DIRECTORY_MAX}"
+                    ),
+                )
+            };
+            assert_refused(&router, &case, &name, &answer, code, &expected).await;
+        }
+    }
+}
+
 /// RULE (the role leg of that order, over the answers IAM can give about a role): the role a
 /// create names is resolved against THIS account's IAM, and the create is refused with
-/// Lambda's fixed sentence — storing nothing — exactly when IAM ANSWERS that a role it HOLDS
-/// cannot be assumed: it holds a role under the name the ARN carries whose trust policy
-/// withholds the principal. Every value IAM answers nothing of the kind about is served and
-/// stored as supplied: a name this account's IAM holds no role under, which is how an
-/// execution role provisioned out of band reads, and a role of ANOTHER account, which this
-/// emulator's IAM is not the one to ask about.
+/// Lambda's fixed sentence — storing nothing — exactly when IAM ANSWERS that the role cannot
+/// be assumed: this account holds no role under the name the ARN carries, or it holds one
+/// whose trust policy withholds the principal. Every value IAM answers nothing at all about is
+/// served and stored as supplied: a role of ANOTHER account, which this emulator's IAM is not
+/// the one to ask about.
 ///
 /// The rows differ along what IAM answers and along the form of the ARN: unheld at the
 /// account root, unheld under a path, unheld under a name holding every character class the
@@ -363,19 +442,19 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
         (
             "a name this account's IAM holds no role under",
             format!("arn:aws:iam::{ACCOUNT}:role/precondition-order-never-created"),
-            true,
+            false,
         ),
         (
             "an unheld role under a path",
             format!("arn:aws:iam::{ACCOUNT}:role/service-role/precondition-order-never-created"),
-            true,
+            false,
         ),
         (
             // Every character class the model's `RoleArn` pattern admits in a role name
             // (`smithy_query(query="shape", shape="RoleArn")`).
             "an unheld role name holding every admitted character class",
             format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            true,
+            false,
         ),
         (
             "a role this account's IAM holds, trusting another service",
@@ -412,8 +491,8 @@ async fn a_role_iam_answers_cannot_be_assumed_is_refused_and_stores_nothing() {
             assert_eq!(
                 answer.status,
                 201,
-                "case {case:?}: a role IAM withholds nothing about must create the function, \
-                 got {} {}",
+                "case {case:?}: a role IAM answers this service may assume must create the \
+                 function, got {} {}",
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
             );

@@ -27,7 +27,13 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{member, xml_texts, REGION};
-use crate::stack_lifecycle::{acknowledging_iam, call, create_stack, settled_stack, xml_text};
+use crate::stack_lifecycle::{
+    acknowledging_iam, call, create_stack, lambda_execution_role, settled_stack, xml_text,
+};
+
+/// The name IAM holds the execution role every function here runs as under, which the `Role`
+/// each create names is the ARN of.
+const EXECUTION_ROLE_NAME: &str = "handler";
 
 /// How long a case waits for a condition the emulator's clock owes (a stack status, a function
 /// reaching `Active`, a deployment reaching a terminal status), and how often it looks again.
@@ -146,6 +152,9 @@ fn refusal(payload: &Value) -> (String, String) {
 /// configuration and code match the last one, so a distinct description is what makes each call
 /// its own snapshot with its own number.
 async fn given_function(router: &MultiServiceRouter, case: &str, function: &str, versions: usize) {
+    // `CreateFunction` resolves the execution role against this account's IAM records before it
+    // stores a function, so the role the create names is held first.
+    lambda_execution_role(router, case, EXECUTION_ROLE_NAME).await;
     let created = crate::hotswapped_function_code::lambda(
         router,
         "POST",

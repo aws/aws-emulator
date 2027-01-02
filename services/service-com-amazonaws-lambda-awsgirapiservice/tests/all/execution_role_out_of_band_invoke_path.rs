@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WHOLE PATH a create opens when the execution role it names was provisioned OUT OF BAND:
-//! a role this emulator's IAM holds no record of, beside a mounted IAM that answers so.
+//! The WHOLE PATH a create opens once the execution role it names RESOLVES, beside a mounted
+//! IAM that answers about it.
 //!
-//! RULE: an operation that STORES the execution role a function runs as refuses the write only
-//! on what IAM ANSWERED about a role it HOLDS — a stored trust policy that does not let
-//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it. A name this account's IAM holds NO
-//! role under is not such an answer: an execution role is routinely provisioned outside the
-//! client that creates the function, so an absent record is evidence about this emulator's
-//! store and not about the role the request named. Such a create is therefore served, and
+//! RULE: an operation that STORES the execution role a function runs as resolves that role
+//! against this account's IAM records and serves the write when IAM answers that the role can
+//! be assumed — it holds a role under the name the ARN carries whose trust policy lets
+//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it — or when no answer about the role can
+//! be had at all, which is what a role of ANOTHER account is. Such a create is served, and
 //! every operation that then addresses the function it created — a synchronous `Invoke` (200
 //! carrying the handler's own payload), an `Event` `Invoke` (202 with no payload member), the
 //! legacy `InvokeAsync` (202, likewise) and `DeleteFunction` (204, likewise) — is served too,
@@ -20,26 +19,33 @@
 //! resolution that served the create while some later step still resolved the function against
 //! IAM would fail here and pass there.
 //!
-//! The rows differ along what the rule generalises over — the form of the ARN naming a role no
-//! record is held for: at the account root, under a one-segment path, under a nested path,
-//! over every character class a role name admits, in another partition, and of ANOTHER account
-//! (the case nothing is known about for a second reason). The negative control is the one
-//! answer that IS a refusal: a role this account's IAM HOLDS whose trust policy names another
-//! service, created through IAM's own `CreateRole`, which must refuse the create and leave
-//! nothing behind.
+//! The rows differ along what the rule generalises over — the form of the ARN the create names
+//! for a role the resolution can answer for: at the account root, under a one-segment path,
+//! under a nested path, over every character class a role name admits, in another partition
+//! (IAM being partition-global, so the field changes no record), and of ANOTHER account, the
+//! one case no answer can be had about. The negative controls are the two answers that ARE
+//! refusals: a role this account's IAM HOLDS whose trust policy names another service, and a
+//! name this account's IAM holds no role under — each must refuse the create and leave nothing
+//! behind.
 //!
 //! IAM is mounted BESIDE Lambda on ONE engine, exactly as `core/router/src/lib.rs` mounts them,
-//! so every row's role is resolved against the records IAM itself holds — which, for the rows
-//! above, is no record at all.
+//! and every held role is created through IAM's own `CreateRole`, so every row's role is
+//! resolved against the records IAM itself holds.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::capacity_provider_operator_role::{given_role, router_with_iam, trust};
+use crate::capacity_provider_operator_role::{
+    given_role, given_role_under_path, router_with_iam, trust, ACCOUNT_ROOT_PATH,
+};
 use crate::function_lifecycle::{
     create_function, json_call, make_activation_due, send, zip_file, Answer, ACCOUNT,
 };
 use crate::synchronous_invoke_run::package;
+
+/// The service principal a function's execution role has to admit for this service to assume
+/// it.
+const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// A principal that is not this service, so the role the control row names withholds the
 /// assume this service makes.
@@ -65,46 +71,60 @@ const HANDLER: &str = "lambda_function.lambda_handler";
 const SOURCE: &str = "def lambda_handler(event, context):\n    \
                       return {'statusCode': 200, 'body': event['say']}\n";
 
-/// One row: the ARN form a create names, and what the row says it is.
+/// One row: where IAM holds the role this row's create names, if anywhere, the ARN the create
+/// carries, and what the row says.
 struct Row {
     case: &'static str,
+    /// The path and the name IAM is asked to hold the role under, or `None` for a row whose
+    /// ARN names a role of another account, which no record of this account answers for.
+    held_at: Option<(&'static str, &'static str)>,
+    /// The ARN the create names, which for the partition row is not the ARN IAM minted.
     role_arn: String,
     /// What this row's invocations send, which is what the handler must answer back.
     say: &'static str,
 }
 
-/// The table: the forms of an ARN naming a role this emulator's IAM holds no record of.
+/// The table: the forms of an ARN a create names for a role the resolution can answer for.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "a role of this account at the account root, held nowhere",
-            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/invoke-path-out-of-band"),
+            case: "a role of this account held at the account root",
+            held_at: Some((ACCOUNT_ROOT_PATH, "invoke-path-root")),
+            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/invoke-path-root"),
             say: "root",
         },
         Row {
-            case: "a role under the path a console-created execution role is filed at",
-            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/service-role/invoke-path-out-of-band"),
+            case: "a role held under the path a console-created execution role is filed at",
+            held_at: Some(("/service-role/", "invoke-path-service-role")),
+            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/service-role/invoke-path-service-role"),
             say: "service-role",
         },
         Row {
-            case: "a role under a nested path",
-            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/team/platform/invoke-path-out-of-band"),
+            case: "a role held under a nested path",
+            held_at: Some(("/team/platform/", "invoke-path-nested")),
+            role_arn: format!("arn:aws:iam::{ACCOUNT}:role/team/platform/invoke-path-nested"),
             say: "nested",
         },
         Row {
             // Every character class the model's `RoleArn` pattern admits in a role name
-            // (`smithy_query(query="shape", shape="RoleArn")`).
+            // (`smithy_query(query="shape", shape="RoleArn")`), which is also every class IAM
+            // admits in one.
             case: "a role name holding every admitted character class",
+            held_at: Some((ACCOUNT_ROOT_PATH, "a_b-1+2=3,4.5@6")),
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
             say: "punctuated",
         },
         Row {
-            case: "a role of this account in another partition",
-            role_arn: format!("arn:aws-us-gov:iam::{ACCOUNT}:role/invoke-path-out-of-band"),
+            // IAM is partition-global and this emulator holds one account's records, so the
+            // partition field names no other store: the name resolves to the same held role.
+            case: "a role of this account named in another partition",
+            held_at: Some((ACCOUNT_ROOT_PATH, "invoke-path-partition")),
+            role_arn: format!("arn:aws-us-gov:iam::{ACCOUNT}:role/invoke-path-partition"),
             say: "partition",
         },
         Row {
             case: "another account's role, which this emulator's IAM is not the one to ask about",
+            held_at: None,
             role_arn: "arn:aws:iam::123456789012:role/remote-exec".to_string(),
             say: "cross-account",
         },
@@ -173,15 +193,79 @@ fn assert_no_body_members(case: &str, answer: &Answer) {
     );
 }
 
+/// Assert that `answer` is the modelled refusal of a role this service cannot assume, and that
+/// the create left no function behind.
+async fn assert_refused_and_nothing_created(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    answer: &Answer,
+) {
+    let body = String::from_utf8_lossy(&answer.body).to_string();
+    assert_eq!(
+        answer.status, REFUSAL_STATUS,
+        "case {case:?}: expected HTTP {REFUSAL_STATUS}, got {} {body}",
+        answer.status
+    );
+    let code = answer.error_code();
+    assert_eq!(
+        code, INVALID_PARAMETER,
+        "case {case:?}: expected the error code {INVALID_PARAMETER:?}, got {code:?}: {body}"
+    );
+    let message = answer.string("message").or_else(|| answer.string("Message"));
+    assert_eq!(
+        message.as_deref(),
+        Some(NOT_ASSUMABLE),
+        "case {case:?}: expected {NOT_ASSUMABLE:?}, got {message:?}"
+    );
+
+    let gone = read_configuration(router, name).await;
+    assert_eq!(
+        gone.status,
+        404,
+        "case {case:?}: a refused create must leave no function behind, got {} {}",
+        gone.status,
+        String::from_utf8_lossy(&gone.body)
+    );
+
+    // And nothing to invoke: the function the refused create would have made is not there.
+    let invoked = invoke(
+        router,
+        name,
+        &json!({ "say": "withheld" }),
+        &[(INVOCATION_TYPE_HEADER, "RequestResponse".to_string())],
+    )
+    .await;
+    assert_eq!(
+        invoked.status,
+        404,
+        "case {case:?}: expected the invoke of a function that was never created to be refused, \
+         got {} {}",
+        invoked.status,
+        String::from_utf8_lossy(&invoked.body)
+    );
+}
+
 /// RULE (above): every row's create is served, and the function it created serves the
 /// synchronous invoke, both asynchronous entry points and the teardown delete, after which it
 /// is gone.
 #[tokio::test]
-async fn a_function_created_under_an_out_of_band_role_serves_its_whole_path() {
+async fn a_function_created_under_a_resolved_role_serves_its_whole_path() {
     let (router, engine) = router_with_iam();
 
     for (index, row) in rows().iter().enumerate() {
-        let name = format!("invoke-path-out-of-band-{index}");
+        if let Some((path, role_name)) = row.held_at {
+            given_role_under_path(
+                &router,
+                row.case,
+                path,
+                role_name,
+                &trust("Allow", LAMBDA_PRINCIPAL),
+            )
+            .await;
+        }
+
+        let name = format!("invoke-path-resolved-{index}");
         let created = create_function(&router, &create_body(&name, &row.role_arn)).await;
         assert_eq!(
             created.status,
@@ -303,11 +387,11 @@ async fn a_function_created_under_an_out_of_band_role_serves_its_whole_path() {
     }
 }
 
-/// RULE (the negative control): the one answer that IS a refusal still refuses the very same
-/// create — a role this account's IAM HOLDS whose trust policy names another service — and
-/// leaves no function to invoke or delete.
+/// RULE (the negative controls): each answer that IS a refusal still refuses the very same
+/// create — a role this account's IAM HOLDS whose trust policy names another service, and a
+/// name this account's IAM holds no role under — and leaves no function to invoke or delete.
 #[tokio::test]
-async fn a_held_role_that_withholds_this_service_refuses_the_same_create() {
+async fn an_unassumable_role_refuses_the_same_create() {
     let (router, _engine) = router_with_iam();
     let withholding = given_role(
         &router,
@@ -317,53 +401,22 @@ async fn a_held_role_that_withholds_this_service_refuses_the_same_create() {
     )
     .await;
 
-    let name = "invoke-path-withheld";
-    let refused = create_function(&router, &create_body(name, &withholding)).await;
-    let body = String::from_utf8_lossy(&refused.body).to_string();
-    assert_eq!(
-        refused.status, REFUSAL_STATUS,
-        "case \"a held role withholding this service\": expected HTTP {REFUSAL_STATUS}, got {} \
-         {body}",
-        refused.status
-    );
-    let code = refused.error_code();
-    assert_eq!(
-        code, INVALID_PARAMETER,
-        "case \"a held role withholding this service\": expected the error code \
-         {INVALID_PARAMETER:?}, got {code:?}: {body}"
-    );
-    let message = refused.string("message").or_else(|| refused.string("Message"));
-    assert_eq!(
-        message.as_deref(),
-        Some(NOT_ASSUMABLE),
-        "case \"a held role withholding this service\": expected {NOT_ASSUMABLE:?}, got \
-         {message:?}"
-    );
+    // (case, the role the create names, the function it would have created)
+    let rows = [
+        (
+            "a held role withholding this service",
+            withholding,
+            "invoke-path-withheld",
+        ),
+        (
+            "a name this account's IAM holds no role under",
+            format!("arn:aws:iam::{ACCOUNT}:role/invoke-path-never-created"),
+            "invoke-path-absent",
+        ),
+    ];
 
-    let gone = read_configuration(&router, name).await;
-    assert_eq!(
-        gone.status,
-        404,
-        "case \"a held role withholding this service\": a refused create must leave no function \
-         behind, got {} {}",
-        gone.status,
-        String::from_utf8_lossy(&gone.body)
-    );
-
-    // And nothing to invoke: the function the refused create would have made is not there.
-    let invoked = invoke(
-        &router,
-        name,
-        &json!({ "say": "withheld" }),
-        &[(INVOCATION_TYPE_HEADER, "RequestResponse".to_string())],
-    )
-    .await;
-    assert_eq!(
-        invoked.status,
-        404,
-        "case \"a held role withholding this service\": expected the invoke of a function that \
-         was never created to be refused, got {} {}",
-        invoked.status,
-        String::from_utf8_lossy(&invoked.body)
-    );
+    for (case, role_arn, name) in rows {
+        let refused = create_function(&router, &create_body(name, &role_arn)).await;
+        assert_refused_and_nothing_created(&router, case, name, &refused).await;
+    }
 }

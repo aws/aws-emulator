@@ -43,10 +43,10 @@
 //!   principal is read from speaks for a credential nothing can present any more, and is
 //!   pruned at its own expiry.
 //!
-//! Where nothing can be SHOWN about the role — this emulator holds no IAM record of it (an
-//! execution role is normally provisioned outside the client that creates the function,
-//! which is why `crate::state::execution_role_is_unassumable` serves such a create), or
-//! there is no token service to mint a session with — no session is minted and the call is
+//! Where nothing can be SHOWN about the role — this emulator holds no IAM record of it (a
+//! role of another account, which this emulator's IAM is not the one to answer about, or a
+//! store that was never asked), or there is no token service to mint a session with — no
+//! session is minted and the call is
 //! signed with the credential the framework hands this emulator's handlers, which is what
 //! every other in-process call between two emulated services presents. Refusing on a role
 //! this emulator knows nothing about would deny calls AWS permits. A role this account's IAM

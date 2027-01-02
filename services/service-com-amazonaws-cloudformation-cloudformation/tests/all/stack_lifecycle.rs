@@ -156,6 +156,45 @@ pub(crate) async fn iam(
     (status, body)
 }
 
+/// Hold the EXECUTION role a Lambda function this crate's suites create RUNS AS, through IAM's
+/// own `CreateRole`, with a trust policy that lets Lambda assume it.
+///
+/// The ONE place a suite of this crate provisions that role: AWS Lambda's `CreateFunction`
+/// resolves a function's execution role against this account's IAM records before it stores a
+/// function, so every suite that creates one beside a mounted IAM needs the record to exist
+/// first, and they state that one call here rather than each writing its own. `case` names the
+/// row for the assertion. A suite that creates several functions under one role calls this once
+/// per function, and the calls after the first are answered `EntityAlreadyExists`, which is the
+/// role already being there rather than a setup failure.
+pub(crate) async fn lambda_execution_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    role_name: &str,
+) {
+    let trust = serde_json::json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "lambda.amazonaws.com" },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let (code, body) = iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", role_name),
+            ("AssumeRolePolicyDocument", &trust),
+        ],
+    )
+    .await;
+    assert!(
+        code == 200 || body.contains("EntityAlreadyExists"),
+        "case {case:?}: IAM must hold the execution role {role_name:?}, got {code} {body}"
+    );
+}
+
 /// Create an IAM user carrying `document` as its one inline policy, and answer the access key
 /// id a request of that user signs with ([`crate::harness::call_as`]).
 ///

@@ -1472,13 +1472,13 @@ const MAX_IAM_ROLE_PATH_LEN: usize = 512;
 /// Whether `role_arn` names a role NO account can hold, so that there is nothing for this
 /// service to assume whoever provisioned what.
 ///
-/// An execution role is routinely provisioned OUTSIDE the client that creates the function, so
-/// a role this emulator's IAM holds no record of is served rather than refused
-/// ([`execution_role_is_unassumable`] answers only for a role IAM HOLDS). That reading is about
-/// what this emulator KNOWS; it is not a reason to serve a value that names no role AT ALL: the
-/// name and the path inside an IAM role ARN are bounded by IAM's own published quotas
-/// ([`MAX_IAM_ROLE_NAME_LEN`], [`MAX_IAM_ROLE_PATH_LEN`]), so a longer one is a role no account
-/// could ever hold — out of band or otherwise — and a function cannot run as it.
+/// A role of THIS account is resolved against this account's IAM records before the write
+/// ([`execution_role_is_unassumable`]); a value naming no role of this account is a role no
+/// record this emulator holds could answer for. That is not a reason to serve a value that names
+/// no role AT ALL: the name and the path inside an IAM role ARN are bounded by IAM's own
+/// published quotas ([`MAX_IAM_ROLE_NAME_LEN`], [`MAX_IAM_ROLE_PATH_LEN`]), so a longer one is a
+/// role no account could ever hold — whoever provisioned what — and a function cannot run as
+/// it.
 ///
 /// The refusal is therefore the one every unassumable role gets
 /// ([`ROLE_NOT_ASSUMABLE_MESSAGE`]): a role that cannot exist cannot be assumed, and Lambda
@@ -1515,33 +1515,28 @@ const IAM_ARN_NAMESPACE: &str = "iam";
 /// The resource TYPE an IAM role's ARN names, which the path and the name follow.
 const IAM_ROLE_RESOURCE_TYPE: &str = "role";
 
-/// Whether IAM ANSWERED that `role_arn` is a role it HOLDS and this service could not
-/// assume: this account's IAM holds a role under the name the ARN carries, and the trust
-/// policy that STORED role carries does not let [`EXECUTION_ROLE_PRINCIPAL`] assume it.
+/// Whether IAM ANSWERED that `role_arn` is a role this service could not assume: this
+/// account's IAM holds no role under the name the ARN carries, or it holds one whose trust
+/// policy does not let [`EXECUTION_ROLE_PRINCIPAL`] assume it.
 ///
 /// A function RUNS AS the role the caller names, and this service ASSUMES that role to run
 /// it, so every operation that STORES a function's execution role resolves it against this
-/// account's IAM before it writes: a stored trust document that withholds this principal is
-/// the operation's modelled 400 ([`ROLE_NOT_ASSUMABLE_MESSAGE`]) with nothing persisted. IAM
-/// is reached the way any emulated service reaches another: through the in-process callback
+/// account's IAM before it writes: an account holding no such role, and a stored trust
+/// document that withholds this principal, are both roles there is no session of to run the
+/// function under, and both are the operation's modelled 400
+/// ([`ROLE_NOT_ASSUMABLE_MESSAGE`]) with nothing persisted. IAM is reached the way any
+/// emulated service reaches another: through the in-process callback
 /// ([`smithy_server_runtime::OperationContext::callback`]), so this crate names no other
 /// service crate.
 ///
-/// `false` — do not refuse — wherever nothing is KNOWN about the role, including the answer
-/// that this account's IAM holds NO role under that name. An execution role is routinely
-/// provisioned outside the client that creates the function — a client's ordinary
-/// create-then-invoke sequence names a role it never created HERE — so an absent record is
-/// evidence about this emulator's store rather than about the role the request named, and
-/// refusing on it would make the whole create surface unreachable for such a client. The
-/// other silent answers are a value that names no IAM role of this account (another
-/// account's IAM is not this emulator's to ask), an emulator with no IAM mounted to ask at
-/// all, and an answer this emulator could not read: a refusal has to be grounded in what IAM
-/// answered about a role it holds, never in a hop that failed.
+/// `false` — do not refuse — wherever nothing is KNOWN about the role: a value that names no
+/// IAM role of this account (another account's IAM is not this emulator's to ask), an
+/// emulator with no IAM mounted to ask at all, and an answer this emulator could not read. A
+/// refusal has to be grounded in what IAM answered, never in a hop that failed.
 ///
-/// A surface whose recorded behaviour REFUSES a role that does not exist reads the other
-/// half of the shared question instead — the operator role of a capacity provider does
-/// ([`capacity_provider::operator_role_is_unassumable`]) — which is why the choice between
-/// the two readings is made per surface and not here.
+/// This is the same reading the operator role of a capacity provider takes
+/// ([`capacity_provider::operator_role_is_unassumable`]), so every role this crate stores and
+/// later assumes is resolved the one way.
 ///
 /// The whole question — which role of this account the value names, what IAM answers
 /// about it, and whether the trust policy it carries admits a service principal — is
@@ -1553,13 +1548,8 @@ pub async fn execution_role_is_unassumable(
     region: &str,
     role_arn: &str,
 ) -> bool {
-    ::service_common::iam_role::held_role_is_unassumable(
-        ctx,
-        region,
-        role_arn,
-        EXECUTION_ROLE_PRINCIPAL,
-    )
-    .await
+    ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, EXECUTION_ROLE_PRINCIPAL)
+        .await
 }
 
 /// One layer a function's execution environment holds.

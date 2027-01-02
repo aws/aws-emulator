@@ -47,11 +47,20 @@ const REGION: &str = "us-east-1";
 const STAGE: &str = "prod";
 
 /// The function every method here is integrated with, and the role the created function names.
-/// No IAM role record is needed for it: the create carries the value, and nothing in this suite
-/// assumes that role.
+/// That role is provisioned through IAM's own `CreateRole` below, because `CreateFunction`
+/// resolves a function's execution role against this account's IAM records before it stores
+/// one; nothing in this suite assumes that role.
 const FUNCTION: &str = "caller-passthrough-orders";
 const EXECUTION_ROLE: &str = "arn:aws:iam::000000000000:role/lambda-exec";
+const EXECUTION_ROLE_NAME: &str = "lambda-exec";
 const HANDLER: &str = "lambda_function.lambda_handler";
+
+/// The trust policy that execution role carries, written without the characters that are
+/// significant in an `application/x-www-form-urlencoded` body (`&`, `=`, `+`, `%`, space),
+/// which is how this suite spells its IAM calls.
+const LAMBDA_TRUST_POLICY: &str = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\
+     \"Allow\",\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\
+     \"sts:AssumeRole\"}]}";
 
 /// The `credentials` spelling that asks for the caller's own identity to be passed through, as
 /// `Integration$credentials` documents it.
@@ -316,6 +325,17 @@ fn invocation_uri(function_arn: &str) -> String {
 /// it `Active` — "the function is ready to be invoked" (`FunctionConfiguration$State`) — so an
 /// answer a row reads later is the integration's and never the lifecycle's.
 async fn active_function(router: &MultiServiceRouter) -> String {
+    // `CreateFunction` resolves the execution role against this account's IAM records before it
+    // stores a function, so the role the create names is held first.
+    iam(
+        router,
+        "CreateRole",
+        &[
+            ("RoleName", EXECUTION_ROLE_NAME),
+            ("AssumeRolePolicyDocument", LAMBDA_TRUST_POLICY),
+        ],
+    )
+    .await;
     let (status, created) = lambda(
         router,
         "POST",

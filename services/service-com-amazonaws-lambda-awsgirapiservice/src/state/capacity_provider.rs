@@ -420,11 +420,9 @@ pub const OPERATOR_ROLE_INVALID_MESSAGE: &str =
 /// pins over its table of operator roles: the role a provider manages compute as is part of
 /// what the client provisions in this account, so "this account's IAM holds no role under
 /// that name" IS an answer about the role the request named. A function's EXECUTION role is
-/// resolved by the OTHER reading of that question
-/// ([`super::execution_role_is_unassumable`]), which refuses only what a role IAM HOLDS
-/// withholds, because such a role is routinely provisioned out of band; the two surfaces are
-/// recorded answering an absent role differently, and each takes the reading its own
-/// recording shows. They differ beside that in the sentence each refusal carries and in the
+/// resolved by the SAME reading of that question
+/// ([`super::execution_role_is_unassumable`]), since a role nothing holds is a role neither
+/// surface can assume. They differ in the sentence each refusal carries and in the
 /// cross-account arm ([`operator_role_is_of_another_account`]). Neither reading restates
 /// which role of this account an ARN names, how IAM is asked, or how a trust document is
 /// read.

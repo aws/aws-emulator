@@ -308,8 +308,42 @@ where
     }
 }
 
+/// Hold the EXECUTION role [`SERVICE_ROLE_ARN`] names through IAM's own `CreateRole`, under
+/// the path and the name that ARN writes and with a trust policy that lets Lambda assume it:
+/// `CreateFunction` resolves the execution role against this account's IAM records before it
+/// stores a function, so the role has to be there first.
+async fn given_execution_role(router: &MultiServiceRouter) {
+    let document = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "lambda.amazonaws.com" },
+            "Action": "sts:AssumeRole",
+        }],
+    })
+    .to_string();
+    let created = served_query(
+        router,
+        "iam",
+        IAM_VERSION,
+        "CreateRole",
+        &[
+            ("RoleName", "gateway-exec"),
+            ("Path", "/service-role/"),
+            ("AssumeRolePolicyDocument", &document),
+        ],
+    )
+    .await;
+    let arn = element(&created, "Arn");
+    assert_eq!(
+        arn, SERVICE_ROLE_ARN,
+        "setup: IAM must hold the execution role at {SERVICE_ROLE_ARN}, got {arn:?}"
+    );
+}
+
 /// Create the function every target here is backed by, and answer its ARN.
 async fn create_function(router: &MultiServiceRouter, name: &str) -> String {
+    given_execution_role(router).await;
     let (status, created) = call(
         router,
         "lambda",

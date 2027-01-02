@@ -550,7 +550,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A value past IAM's own bounds for a role's name or path names a role NO account
             // can hold, so there is nothing to assume and the configuration is left as it was
             // — the refusal every unassumable role gets
-            // ([`crate::state::names_no_holdable_role`], the one reading creation applies).
+            // ([`crate::state::names_no_holdable_role`], the one reading creation applies,
+            // beside the resolution against this account's IAM records creation also makes).
             if crate::state::names_no_holdable_role(role)
                 || crate::state::execution_role_is_unassumable(ctx, &region, role).await
             {

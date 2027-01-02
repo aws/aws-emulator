@@ -5,18 +5,16 @@
 //!
 //! RULE: an operation that STORES the execution role a function runs as resolves that role
 //! against this account's IAM BEFORE it persists anything, and refuses the write whole when
-//! IAM answers that a role it HOLDS cannot be assumed — this account's IAM holds a role under
-//! the name the ARN carries whose trust policy does not let `lambda.amazonaws.com` perform
-//! `sts:AssumeRole` on it: HTTP 400 with the modelled
+//! IAM answers that the role cannot be assumed — this account's IAM holds no role under the
+//! name the ARN carries, or it holds one whose trust policy does not let
+//! `lambda.amazonaws.com` perform `sts:AssumeRole` on it: HTTP 400 with the modelled
 //! `InvalidParameterValueException` (`errorKind` client, `httpError` 400, members `Type` and
 //! `message`: `smithy_query(query="shape", shape="InvalidParameterValueException")`), the
 //! shape named in the `x-amzn-errortype` header the protocol carries an error code in, `Type`
 //! naming the class of a caller-caused failure, and `message` carrying Lambda's fixed sentence
 //! for this error class — fixed text that names nothing of the request. A value this account's
-//! IAM answers nothing of the kind about — a role of ANOTHER account, which this emulator's
-//! IAM is not the one to ask about, and a name this account's IAM holds no role under, which
-//! is how an execution role provisioned out of band reads here — is served and stored as
-//! supplied.
+//! IAM answers nothing at all about — a role of ANOTHER account, which this emulator's IAM is
+//! not the one to ask about — is served and stored as supplied.
 //!
 //! What this suite adds to its siblings: `create_function_precondition_order.rs` pins WHEN the
 //! role is screened and WHICH sentence is answered, `execution_role_resolution.rs` pins what
@@ -132,14 +130,14 @@ async fn rows(router: &MultiServiceRouter) -> Vec<Row> {
         Row {
             case: "a name this account's IAM holds no role under",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/refusal-envelope-never-created"),
-            served: true,
+            served: false,
         },
         Row {
             case: "an unheld role under a path",
             role_arn: format!(
                 "arn:aws:iam::{ACCOUNT}:role/service-role/refusal-envelope-never-created"
             ),
-            served: true,
+            served: false,
         },
         Row {
             // Every character class the model's `RoleArn` pattern admits in a role name
@@ -147,7 +145,7 @@ async fn rows(router: &MultiServiceRouter) -> Vec<Row> {
             // created under.
             case: "an unheld role name holding every admitted character class",
             role_arn: format!("arn:aws:iam::{ACCOUNT}:role/a_b-1+2=3,4.5@6"),
-            served: true,
+            served: false,
         },
         Row {
             case: "a held role whose trust policy names another service",
@@ -238,7 +236,7 @@ fn assert_not_assumable(case: &str, answer: &Answer) {
 
 /// RULE (above), on the create path: a role IAM answers this service cannot assume refuses
 /// `CreateFunction` with the whole modelled envelope and leaves no function behind, while a
-/// role it withholds nothing about is stored as supplied.
+/// role IAM answers it may assume, and one no answer can be had about, are stored as supplied.
 #[tokio::test]
 async fn create_function_refusal_carries_the_whole_modelled_envelope() {
     let (router, _engine) = router_with_iam();
@@ -250,7 +248,8 @@ async fn create_function_refusal_carries_the_whole_modelled_envelope() {
             assert_eq!(
                 answer.status,
                 201,
-                "case {:?}: a role IAM withholds nothing about must be created, got {} {}",
+                "case {:?}: a role IAM answers this service may assume must be created, got {} \
+                 {}",
                 row.case,
                 answer.status,
                 String::from_utf8_lossy(&answer.body)
@@ -326,7 +325,8 @@ async fn update_function_configuration_refusal_carries_the_whole_modelled_envelo
             assert_eq!(
                 answer.status,
                 200,
-                "case {:?}: a role IAM withholds nothing about must be stored, got {} {}",
+                "case {:?}: a role IAM answers this service may assume must be stored, got {} \
+                 {}",
                 row.case,
                 answer.status,
                 String::from_utf8_lossy(&answer.body)

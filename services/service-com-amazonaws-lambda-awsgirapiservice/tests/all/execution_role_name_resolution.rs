@@ -5,19 +5,19 @@
 //!
 //! RULE: an operation that STORES the execution role a function runs as resolves that role
 //! against the role this account's IAM holds under the name the ARN carries, and no other: the
-//! write is refused with `InvalidParameterValueException` (HTTP 400, `x-amzn-errortype` naming
-//! the modelled shape, `message` carrying Lambda's fixed sentence for the class), persisting
-//! nothing, exactly when the role held under THAT name carries a trust policy withholding this
-//! service. A name that is a NEAR MISS of a role the account does hold — one character off, a
-//! strict prefix of it, that name with something appended or prepended — is a different name,
-//! so the withholding document IAM holds says nothing about it and the write is served exactly
-//! as any other name this account's IAM holds no role under is.
+//! write is served only when the role held under THAT name carries a trust policy admitting
+//! this service, and is otherwise refused with `InvalidParameterValueException` (HTTP 400,
+//! `x-amzn-errortype` naming the modelled shape, `message` carrying Lambda's fixed sentence for
+//! the class), persisting nothing. A name that is a NEAR MISS of a role the account does hold —
+//! one character off, a strict prefix of it, that name with something appended or prepended —
+//! is a different name, so the admitting document IAM holds says nothing about it and the write
+//! is refused exactly as any other name this account's IAM holds no role under is.
 //!
 //! What this suite adds to its siblings: `execution_role_refusal_envelope.rs`,
 //! `execution_role_provisioned_out_of_band.rs` and `create_function_precondition_order.rs`
-//! drive unheld names that share no stem with any role in the account's IAM, so a resolution
-//! that answered "unassumable" for any name merely RELATED to a held one — matched by prefix,
-//! by substring, or by "this account holds some role" — would still pass them. Every near-miss
+//! drive names that share no stem with any role in the account's IAM, so a resolution that
+//! answered "assumable" for any name merely RELATED to a held one — matched by prefix, by
+//! substring, or by "this account holds some role" — would still pass them. Every near-miss
 //! row here is built out of the name of a role created in IAM in the same test, on BOTH write
 //! paths that store the member (`CreateFunction` and `UpdateFunctionConfiguration`), which is
 //! what keeps a client's MISSPELLED execution role from inheriting another role's trust
@@ -35,10 +35,8 @@ use crate::function_lifecycle::{
     create_function, json_call, make_update_due, package_bytes, zip_file, Answer, ACCOUNT,
 };
 
-/// The service principal a function's execution role has to admit, and another service's,
-/// which grants this service no assume at all.
+/// The service principal a function's execution role has to admit.
 const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
-const OTHER_PRINCIPAL: &str = "ec2.amazonaws.com";
 
 /// AWS's refusal of an execution role Lambda cannot assume: fixed text for this error class,
 /// carrying nothing of the request or of the state.
@@ -53,8 +51,8 @@ const REFUSAL_STATUS: u16 = 400;
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 
 /// The name the role this account's IAM holds is created under, with a trust policy that
-/// WITHHOLDS this service. Every near-miss row below is built out of this name, so each of
-/// them names a role one typo away from the only refused one.
+/// ADMITS this service. Every near-miss row below is built out of this name, so each of
+/// them names a role one typo away from the only served one.
 const HELD_NAME: &str = "exec-name-resolution-role";
 
 /// One row: the role NAME a write carries, and whether IAM's answer about it lets the write
@@ -72,34 +70,34 @@ struct Row {
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            case: "the name this account's IAM holds the withholding role under",
+            case: "the name this account's IAM holds the admitting role under",
             role_name: HELD_NAME.to_string(),
-            served: false,
+            served: true,
         },
         Row {
             case: "the held name with its last character dropped",
             role_name: HELD_NAME[..HELD_NAME.len() - 1].to_string(),
-            served: true,
+            served: false,
         },
         Row {
             case: "the held name with one character changed",
             role_name: HELD_NAME.replacen("resolution", "resolutiun", 1),
-            served: true,
+            served: false,
         },
         Row {
             case: "a strict prefix of the held name",
             role_name: "exec-name".to_string(),
-            served: true,
+            served: false,
         },
         Row {
             case: "the held name with a suffix appended",
             role_name: format!("{HELD_NAME}-2"),
-            served: true,
+            served: false,
         },
         Row {
             case: "the held name with a segment prepended",
             role_name: format!("pipeline-{HELD_NAME}"),
-            served: true,
+            served: false,
         },
     ]
 }
@@ -156,9 +154,9 @@ fn assert_not_assumable(case: &str, answer: &Answer) {
     );
 }
 
-/// RULE (above), on the create path: the name IAM holds the withholding role under is the only
-/// one refused, with the modelled envelope and no function behind it, and every near miss of it
-/// resolves to no record at all and is served.
+/// RULE (above), on the create path: the name IAM holds the admitting role under is the only
+/// one served, and every near miss of it resolves to no record at all and is refused with the
+/// modelled envelope and no function behind it.
 #[tokio::test]
 async fn create_function_resolves_the_role_held_under_the_name_the_arn_carries() {
     let (router, _engine) = router_with_iam();
@@ -166,7 +164,7 @@ async fn create_function_resolves_the_role_held_under_the_name_the_arn_carries()
         &router,
         "the role this account's IAM holds",
         HELD_NAME,
-        &trust("Allow", OTHER_PRINCIPAL),
+        &trust("Allow", LAMBDA_PRINCIPAL),
     )
     .await;
     assert_eq!(
@@ -225,7 +223,7 @@ async fn update_function_configuration_resolves_the_role_held_under_the_name_the
         &router,
         "the role this account's IAM holds",
         HELD_NAME,
-        &trust("Allow", OTHER_PRINCIPAL),
+        &trust("Allow", LAMBDA_PRINCIPAL),
     )
     .await;
 

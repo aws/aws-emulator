@@ -609,9 +609,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "To create a function, you need a deployment package and an execution role."
         // The function RUNS AS the role the request names, so that role is resolved
         // BEFORE the deployment package the request points at is followed: a role this
-        // account's IAM HOLDS whose trust policy withholds this service's principal is the
-        // modelled 400 and no function is stored, while a name IAM holds no record under
-        // says nothing about a role provisioned out of band and is served (see
+        // account's IAM holds no record of, and one it holds whose trust policy withholds
+        // this service's principal, are both roles there is no session of to run the
+        // function under, so each is the modelled 400 and no function is stored (see
         // [`crate::state::execution_role_is_unassumable`]).
         //
         // The ORDER matters to a caller: the role is a precondition of the function
