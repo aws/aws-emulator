@@ -165,11 +165,35 @@ impl Spelling {
     }
 }
 
+/// The source location the source rows are created INSIDE. A source is addressed THROUGH the
+/// container that holds it, so a row that writes one needs that container to exist first.
+const SOURCE_CONTAINER: &str = "tagging-container";
+
+/// The body `CreateSourceLocation` needs beside its tags: the origin its sources' relative
+/// paths are resolved against.
+fn source_location_body() -> Value {
+    json!({ "HttpConfiguration": { "BaseUrl": "https://origin.example.com" } })
+}
+
+/// The body a source create needs beside its tags: one HTTP package the source's content is
+/// fetched through. `Type`'s values are the model's own ("Supported values are HLS and DASH",
+/// `smithy_query(query="shape",shape="HttpPackageConfiguration")`).
+fn source_body() -> Value {
+    json!({
+        "HttpPackageConfigurations": [
+            { "Path": "/index.m3u8", "SourceGroup": "default", "Type": "HLS" },
+        ],
+    })
+}
+
 /// One operation that carries the renamed member, as a request this suite can send: how to
 /// address it, the body it needs beside its tags, and the ARN the resource it writes holds.
 struct TaggingWrite {
     operation: &'static str,
     method: &'static str,
+    /// Whether [`SOURCE_CONTAINER`] has to be created before this row's own write: true of a
+    /// resource that is addressed through a source location.
+    needs_container: bool,
     /// The request target, given the name the row creates the resource under.
     uri: fn(&str) -> String,
     /// The body beside the renamed member, given that name.
@@ -178,16 +202,20 @@ struct TaggingWrite {
     arn: fn(&str) -> String,
 }
 
-/// The IMPLEMENTED operations whose input declares the renamed `Tags` member. The others the
-/// model declares it on (`CreateLiveSource`, `CreatePrefetchSchedule`, `CreateProgram`,
-/// `CreateSourceLocation`, `CreateVodSource`, `PutFunction`) are still 501 stubs, so they
-/// have no stored resource to read a tag back from; the rule is applied to them by the same
-/// one code path, which reads the rename off each operation's own input schema.
+/// The IMPLEMENTED operations whose input declares the renamed `Tags` member and mint a
+/// resource whose tags a later read can address.
+///
+/// Of the others the model declares it on, `CreatePrefetchSchedule` and `CreateProgram` are
+/// still 501 stubs, so they have no stored resource to read a tag back from, and `PutFunction`
+/// REPLACES the function's tag set rather than minting a resource with one, which is not the
+/// create this table states. The rule reaches all of them through the same one code path,
+/// which reads the rename off each operation's own input schema.
 fn tagging_writes() -> Vec<TaggingWrite> {
     vec![
         TaggingWrite {
             operation: "CreateChannel",
             method: "POST",
+            needs_container: false,
             uri: |name| format!("/channel/{}", encode(name)),
             body: |_| {
                 json!({
@@ -204,10 +232,53 @@ fn tagging_writes() -> Vec<TaggingWrite> {
         TaggingWrite {
             operation: "PutPlaybackConfiguration",
             method: "PUT",
+            needs_container: false,
             uri: |_| "/playbackConfiguration".to_string(),
             body: |name| json!({ "Name": name }),
             arn: |name| {
                 format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:playbackConfiguration/{name}")
+            },
+        },
+        TaggingWrite {
+            operation: "CreateSourceLocation",
+            method: "POST",
+            needs_container: false,
+            uri: |name| format!("/sourceLocation/{}", encode(name)),
+            body: |_| source_location_body(),
+            arn: |name| format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:sourceLocation/{name}"),
+        },
+        TaggingWrite {
+            operation: "CreateVodSource",
+            method: "POST",
+            needs_container: true,
+            uri: |name| {
+                format!(
+                    "/sourceLocation/{}/vodSource/{}",
+                    encode(SOURCE_CONTAINER),
+                    encode(name)
+                )
+            },
+            body: |_| source_body(),
+            arn: |name| {
+                format!("arn:aws:mediatailor:{REGION}:{ACCOUNT}:vodSource/{SOURCE_CONTAINER}/{name}")
+            },
+        },
+        TaggingWrite {
+            operation: "CreateLiveSource",
+            method: "POST",
+            needs_container: true,
+            uri: |name| {
+                format!(
+                    "/sourceLocation/{}/liveSource/{}",
+                    encode(SOURCE_CONTAINER),
+                    encode(name)
+                )
+            },
+            body: |_| source_body(),
+            arn: |name| {
+                format!(
+                    "arn:aws:mediatailor:{REGION}:{ACCOUNT}:liveSource/{SOURCE_CONTAINER}/{name}"
+                )
             },
         },
     ]
@@ -241,6 +312,21 @@ async fn a_create_stores_its_tags_under_either_spelling() {
                         Spelling::MemberName => "member",
                     }
                 );
+                if write.needs_container {
+                    let container = emulator
+                        .request(
+                            "POST",
+                            &format!("/sourceLocation/{}", encode(SOURCE_CONTAINER)),
+                            Some(source_location_body()),
+                        )
+                        .await;
+                    assert_eq!(
+                        container.status, 200,
+                        "case {case:?}: expected the container of the resource to be created, \
+                         got {} {}",
+                        container.status, container.error_code
+                    );
+                }
                 let tags = tag_set(count);
                 let created = emulator
                     .request(
