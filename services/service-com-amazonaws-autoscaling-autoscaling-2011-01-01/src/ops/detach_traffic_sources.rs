@@ -270,8 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .cloned()
                 .collect();
+            // And the legacy spelling of a CLASSIC LOAD BALANCER's attachment the same way: an
+            // `elb` traffic source the group reports is the load balancer its own
+            // `LoadBalancerNames` carries ([`crate::state::elbv2_targets::traffic_source_views`]),
+            // so detaching the traffic source detaches that one attachment.
+            let kept_load_balancers: Vec<String> = group
+                .attached_load_balancers()
+                .iter()
+                .filter(|name| {
+                    !requested
+                        .iter()
+                        .any(|source| &source.identifier == *name)
+                })
+                .cloned()
+                .collect();
             group.traffic_sources = Some(remaining);
             group.target_group_arns = Some(kept_target_groups);
+            group.load_balancer_names = Some(kept_load_balancers);
             // The create's attachment of each of these has ENDED, so a later `Attach*` of the
             // same traffic source is that call's attachment rather than the create's
             // ([`crate::state::StoredGroup::attached_at_create`]).

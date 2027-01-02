@@ -418,10 +418,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no colon); a recorded create accepts a name outside that set, so the prose is advice
         // about the names to choose rather than the rule the service applies, and the half of
         // it that singles the colon out is not applied on its own either.
+        // A placement is stated in ONE spelling: the two zone members are two spellings of the
+        // same zones, so a request carrying both is refused with the service's own sentence for
+        // that mutual exclusion, shared with every other operation that takes a placement
+        // ([`crate::state::group_configuration::BOTH_ZONE_FORMS_MESSAGE`]).
         if input.availability_zones.is_some() && input.availability_zone_ids.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                "You cannot specify both AvailabilityZones and AvailabilityZoneIds in the same \
-                 request",
+                crate::state::group_configuration::BOTH_ZONE_FORMS_MESSAGE,
             ));
         }
         // The tags the group would carry are the CALLER's tags, so none of them may be named
@@ -492,13 +495,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
         }
+        // The unit a group counts its capacity in is one of the three the service counts in,
+        // and a value outside them names no unit at all: refused with the service's own
+        // sentence for that class, which offers the units it does count in
+        // ([`crate::state::invalid_desired_capacity_type_message`]).
         if let Some(capacity_type) = input.desired_capacity_type.as_deref() {
             if !crate::state::DESIRED_CAPACITY_TYPES.contains(&capacity_type) {
-                return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                    "The DesiredCapacityType value {capacity_type} is not valid: it must be one \
-                     of {:?}",
-                    crate::state::DESIRED_CAPACITY_TYPES
-                )));
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::invalid_desired_capacity_type_message(capacity_type),
+                ));
             }
         }
         // The group's own size bounds are checked BEFORE the request is checked for a
@@ -622,7 +627,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored verbatim — so what is held to the ceiling is the capacity this request
         // asks the group to hold, checked before anything is allocated or the store is
         // locked.
-        if let Some(size) = crate::state::size_past_ceiling(&[desired_capacity]) {
+        //
+        // And what the ceiling counts is INSTANCES, while a `DesiredCapacity` is stated in the
+        // unit the group counts capacity in: a group counted in an instance attribute or in
+        // weights asks for many units of a few instances, so the figure weighed here is the
+        // number of instances the capacity resolves to at what one launch of this group's own
+        // launch source is worth ([`crate::state::capacity_past_ceiling`]).
+        let launch_units = crate::state::instance_requirements::launch_units(
+            input.desired_capacity_type.as_deref(),
+            input.mixed_instances_policy.as_ref(),
+            crate::state::instance_requirements::launch_override(
+                input.mixed_instances_policy.as_ref(),
+            )
+            .and_then(crate::state::instance_requirements::override_instance_type)
+            .as_deref(),
+        );
+        if let Some(size) = crate::state::capacity_past_ceiling(&[desired_capacity], launch_units) {
             return Err(CreateAutoScalingGroupErrorModeled::LimitExceededFault(
                 LimitExceededFault {
                     message: Some(format!(

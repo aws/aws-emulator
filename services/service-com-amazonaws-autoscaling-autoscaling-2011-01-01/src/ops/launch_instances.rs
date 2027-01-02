@@ -206,8 +206,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You cannot specify both AvailabilityZones and AvailabilityZoneIds"
         // (`LaunchInstancesRequest$AvailabilityZoneIds`): the two are two spellings of ONE
-        // placement, so a request states at most one of them — the same rule, and the same
-        // sentence, as the create and the update of a group state it with.
+        // placement, so a request states at most one of them. The sentence is this
+        // operation's own, from the member's own documentation; the create and the update of
+        // a group state the same rule in the sentence the service words THAT refusal with
+        // ([`crate::state::group_configuration::BOTH_ZONE_FORMS_MESSAGE`]).
         if input.availability_zones.is_some() && input.availability_zone_ids.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 "You cannot specify both AvailabilityZones and AvailabilityZoneIds in the same \

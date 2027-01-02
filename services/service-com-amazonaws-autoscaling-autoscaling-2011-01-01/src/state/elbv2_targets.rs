@@ -265,18 +265,33 @@ pub fn attached_arns(group: &StoredGroup) -> Vec<&str> {
 /// traffic sources. Nothing is stored for the projection — it is DERIVED from the group's own
 /// attachments every time it is asked for, so the two views can never disagree.
 ///
-/// A traffic source of any other kind (a Classic Load Balancer's name, a VPC Lattice target
-/// group) is reported exactly as the client attached it: this is the one projection the
-/// Elastic Load Balancing v2 association owes, and nothing is invented for a traffic source
-/// whose other spelling this service holds no collection for.
+/// A CLASSIC LOAD BALANCER is the same: `LoadBalancerNames` on the group's own create and
+/// `AttachLoadBalancers` name the one association `AttachTrafficSources` names with an `elb`
+/// traffic source, so the projection reports an `elb` entry per load balancer the group is
+/// attached to ([`crate::state::elb_classic_instances::attached_names`]), whichever member the
+/// client wrote it in — one attachment is reported under one identifier, and a client reading
+/// a group's attachments through the modern API sees the load balancers a client reading them
+/// through the legacy one sees.
+///
+/// A traffic source of any other kind (a VPC Lattice target group) is reported exactly as the
+/// client attached it: nothing is invented for a traffic source whose other spelling this
+/// service holds no collection for.
 pub fn traffic_source_views(group: &StoredGroup) -> Vec<crate::ops::types::TrafficSourceIdentifier> {
     let mut held: Vec<crate::ops::types::TrafficSourceIdentifier> =
         group.traffic_sources.clone().unwrap_or_default();
-    for arn in attached_arns(group) {
-        if !held.iter().any(|source| source.identifier == arn) {
+    let projected = attached_arns(group)
+        .into_iter()
+        .map(|arn| (arn, TRAFFIC_SOURCE_TYPE_ELBV2))
+        .chain(
+            crate::state::elb_classic_instances::attached_names(group)
+                .into_iter()
+                .map(|name| (name, crate::state::elb_classic_instances::TRAFFIC_SOURCE_TYPE_ELB)),
+        );
+    for (identifier, kind) in projected {
+        if !held.iter().any(|source| source.identifier == identifier) {
             held.push(crate::ops::types::TrafficSourceIdentifier {
-                identifier: arn.to_string(),
-                r#type: Some(TRAFFIC_SOURCE_TYPE_ELBV2.to_string()),
+                identifier: identifier.to_string(),
+                r#type: Some(kind.to_string()),
             });
         }
     }

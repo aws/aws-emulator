@@ -276,6 +276,22 @@ pub fn illegal_availability_zone_id_message(zone_id: &str) -> String {
     format!("The availability zone ID [{zone_id}] is not legal")
 }
 
+/// The refusal for a request that states its placement in BOTH spellings at once.
+///
+/// `AvailabilityZones` names a zone by its NAME and `AvailabilityZoneIds` by its ID
+/// ([`super::availability_zone_ids`]), so the two members are two spellings of ONE placement
+/// and a request states at most one of them — "you cannot specify both AvailabilityZones and
+/// AvailabilityZoneIds in the same request"
+/// (`smithy_query(query="doc",shape="CreateAutoScalingGroupType",member="AvailabilityZoneIds")`).
+///
+/// Entirely fixed text: the sentence states the pair and the way back to a request the
+/// service accepts, and carries no value of the request — neither the zones it named nor
+/// which member carried them. THE ONE wording of that refusal for a group's own create and
+/// update, which state one rule and answer it with one sentence.
+pub const BOTH_ZONE_FORMS_MESSAGE: &str =
+    "AvailabilityZones and AvailabilityZoneIds can't be used together. Specify only one of \
+     these parameters.";
+
 /// The refusal for a request whose group would be placed in a zone its Region does not have,
 /// or `None` when every zone it names is one of the Region's own.
 ///

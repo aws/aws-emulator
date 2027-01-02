@@ -64,6 +64,10 @@ const TARGET_TYPE_INSTANCE: &str = "instance";
 /// target group ARN (`smithy_query(query="doc",shape="TrafficSourceIdentifier",member="Type")`).
 const TRAFFIC_SOURCE_TYPE_ELBV2: &str = "elbv2";
 
+/// The value of that same member whose `Identifier` is the NAME of a Classic Load Balancer:
+/// "`elb` if `Identifier` is the name of a Classic Load Balancer".
+const TRAFFIC_SOURCE_TYPE_ELB: &str = "elb";
+
 /// The `ResourceType` a tag of an Auto Scaling group is written and deleted under
 /// (`smithy_query(query="doc",shape="Tag",member="ResourceType")`: "the only supported value
 /// is `auto-scaling-group`").
@@ -419,10 +423,11 @@ async fn every_list_member_of_a_described_group_is_a_list() {
             "case {case:?}: expected {} instance(s), got {instances:?}",
             holds.instances
         );
-        // The group named no traffic source of its own, but a target group it is attached to
-        // IS a traffic source — the same association under its modern spelling — so the
-        // member carries one `elbv2` entry per target group the group holds, and the empty
-        // list is what a group attached to nothing reports.
+        // The group named no traffic source of its own, but a load balancer or a target group
+        // it is attached to IS a traffic source — the same association under its modern
+        // spelling — so the member carries one `elbv2` entry per target group and one `elb`
+        // entry per Classic Load Balancer the group holds, and the empty list is what a group
+        // attached to nothing reports.
         let reported_sources: Vec<String> = list_member(case, &body, "TrafficSources")
             .iter()
             .map(|member| {
@@ -436,7 +441,13 @@ async fn every_list_member_of_a_described_group_is_a_list() {
         let expected_sources: Vec<String> = holds
             .target_group_arns
             .iter()
-            .map(|arn| format!("{arn}/elbv2"))
+            .map(|arn| format!("{arn}/{TRAFFIC_SOURCE_TYPE_ELBV2}"))
+            .chain(
+                holds
+                    .load_balancer_names
+                    .iter()
+                    .map(|name| format!("{name}/{TRAFFIC_SOURCE_TYPE_ELB}")),
+            )
             .collect();
         assert_eq!(
             sorted(reported_sources),

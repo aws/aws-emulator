@@ -345,10 +345,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             return Err(refusal);
         }
+        // A placement is stated in ONE spelling, on the update exactly as on the create: the
+        // two zone members are two spellings of the same zones, so a request carrying both is
+        // refused with the service's own sentence for that mutual exclusion — and the group is
+        // left exactly as it was
+        // ([`crate::state::group_configuration::BOTH_ZONE_FORMS_MESSAGE`]).
         if input.availability_zones.is_some() && input.availability_zone_ids.is_some() {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                "You cannot specify both AvailabilityZones and AvailabilityZoneIds in the same \
-                 request",
+                crate::state::group_configuration::BOTH_ZONE_FORMS_MESSAGE,
             ));
         }
         // WHICH launch source this update designates for the group, decided from the request's
@@ -529,13 +533,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation_error(refusal));
         }
+        // The unit a group counts its capacity in, taken exactly as the create takes it: a
+        // value outside the three the service counts in names no unit at all
+        // ([`crate::state::invalid_desired_capacity_type_message`]).
         if let Some(capacity_type) = input.desired_capacity_type.as_deref() {
             if !crate::state::DESIRED_CAPACITY_TYPES.contains(&capacity_type) {
-                return Err(crate::scaffolded::Scaffolded::validation_error(format!(
-                    "The DesiredCapacityType value {capacity_type} is not valid: it must be one \
-                     of {:?}",
-                    crate::state::DESIRED_CAPACITY_TYPES
-                )));
+                return Err(crate::scaffolded::Scaffolded::validation_error(
+                    crate::state::invalid_desired_capacity_type_message(capacity_type),
+                ));
             }
         }
         // A launch source the request REPLACES names a launch template of the account, resolved
@@ -861,7 +866,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // any instance allocated — beside the one number a BOUND does materialise, the
         // instances a warm pool following the group's maximum would prepare, held to the same
         // ceiling just below.
-        if let Some(size) = crate::state::size_past_ceiling(&[desired_capacity]) {
+        //
+        // The ceiling counts INSTANCES, and a capacity is stated in the unit the group counts
+        // capacity in, so the figure weighed here is the number of instances that capacity
+        // resolves to — at what one launch of the launch source this update LEAVES the group
+        // with is worth, a member the request omits keeping the value the group already has
+        // ([`crate::state::capacity_past_ceiling`]).
+        let updated_capacity_type = input
+            .desired_capacity_type
+            .as_deref()
+            .or(group.desired_capacity_type.as_deref());
+        let updated_policy = input
+            .mixed_instances_policy
+            .as_ref()
+            .or(group.mixed_instances_policy.as_ref());
+        let launch_units = crate::state::instance_requirements::launch_units(
+            updated_capacity_type,
+            updated_policy,
+            crate::state::instance_requirements::launch_override(updated_policy)
+                .and_then(crate::state::instance_requirements::override_instance_type)
+                .as_deref(),
+        );
+        if let Some(size) = crate::state::capacity_past_ceiling(&[desired_capacity], launch_units) {
             return Err(crate::scaffolded::Scaffolded::validation_error(format!(
                 "The group size {size} exceeds the limit of {} instances per Auto Scaling group",
                 crate::state::MAX_GROUP_CAPACITY

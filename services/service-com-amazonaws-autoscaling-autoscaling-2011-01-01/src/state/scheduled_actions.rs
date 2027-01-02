@@ -260,13 +260,17 @@ impl ScheduledActionPut {
         // capacity this action would have the group RUN is stored instances, so THAT is
         // what is held to the same ceiling every writer of a group's sizes holds a
         // capacity to — the bounds the action states are stored verbatim and hold no
-        // instance of their own.
+        // instance of their own. And what the ceiling counts is INSTANCES, while the capacity
+        // is stated in the unit the group counts capacity in, so what is weighed is the number
+        // of instances it resolves to ([`super::capacity_past_ceiling`]).
         let capacity_after_run = super::capacity_within_bounds(
             self.desired_capacity.unwrap_or(group.desired_capacity),
             min_size,
             max_size,
         );
-        if let Some(size) = super::size_past_ceiling(&[capacity_after_run]) {
+        if let Some(size) =
+            super::capacity_past_ceiling(&[capacity_after_run], group.launch_capacity_units())
+        {
             return Err(ScheduledActionRefusal::SizePastCeiling(size));
         }
         Ok(())

@@ -269,3 +269,31 @@ pub const DESIRED_CAPACITY_TYPES: &[&str] = &[
     instance_requirements::CAPACITY_TYPE_VCPU,
     instance_requirements::CAPACITY_TYPE_MEMORY_MIB,
 ];
+
+/// The same units in the order the service OFFERS them when it refuses a value outside the
+/// set: the two attribute units first and the instance unit last.
+///
+/// The catalog above is the set a value is weighed against, which is a question of membership
+/// and has no order; this is the order the offer in the refusal below is written in, so the
+/// two cannot be confused for each other.
+const OFFERED_DESIRED_CAPACITY_TYPES: &[&str] = &[
+    instance_requirements::CAPACITY_TYPE_VCPU,
+    instance_requirements::CAPACITY_TYPE_MEMORY_MIB,
+    instance_requirements::CAPACITY_TYPE_UNITS,
+];
+
+/// What Amazon EC2 Auto Scaling answers a request naming a `DesiredCapacityType` outside the
+/// units it counts capacity in.
+///
+/// The submitted value is the one part taken from the request, single-quoted, and the units
+/// the service offers instead follow bare and comma-separated in the order it offers them
+/// ([`OFFERED_DESIRED_CAPACITY_TYPES`]); everything else is fixed text. THE ONE wording of
+/// that refusal in this crate, so the create and the update of a group offer the same units
+/// in the same form.
+#[must_use]
+pub fn invalid_desired_capacity_type_message(desired_capacity_type: &str) -> String {
+    format!(
+        "Invalid DesiredCapacityType value '{desired_capacity_type}', it should be one of {}",
+        OFFERED_DESIRED_CAPACITY_TYPES.join(", ")
+    )
+}

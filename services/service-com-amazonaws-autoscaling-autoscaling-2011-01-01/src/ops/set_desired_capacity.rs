@@ -243,8 +243,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         // The check above is against the group's own stored maximum, so it is
         // relative: the absolute ceiling is what bounds the instances this call
-        // materialises, and it is checked before anything is allocated.
-        if let Some(size) = crate::state::size_past_ceiling(&[desired_capacity]) {
+        // materialises, and it is checked before anything is allocated. The ceiling counts
+        // INSTANCES and this capacity is stated in the unit the group counts capacity in, so
+        // what is weighed is the number of instances the capacity resolves to at what one
+        // launch of the group is worth ([`crate::state::capacity_past_ceiling`]).
+        if let Some(size) = crate::state::capacity_past_ceiling(
+            &[desired_capacity],
+            group.launch_capacity_units(),
+        ) {
             return Err(crate::scaffolded::Scaffolded::validation_error(format!(
                 "New SetDesiredCapacity value {size} exceeds the limit of {} instances per Auto \
                  Scaling group",

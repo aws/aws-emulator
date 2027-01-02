@@ -1684,16 +1684,25 @@ impl StoredGroup {
                 .next()
                 .and_then(|instance| instance.instance_type.clone())
         });
-        if let Some(units) = instance_requirements::capacity_units(
+        instance_requirements::launch_units(
             self.desired_capacity_type.as_deref(),
+            self.mixed_instances_policy.as_ref(),
             launch_instance_type.as_deref(),
-        ) {
-            return units;
-        }
-        instance_requirements::launch_override(self.mixed_instances_policy.as_ref())
-            .and_then(|entry| entry.weighted_capacity.as_deref())
-            .and_then(weighted_capacity_units)
-            .unwrap_or(UNWEIGHTED_CAPACITY_UNITS)
+        )
+    }
+
+    /// The most capacity, IN THIS GROUP'S OWN UNITS, it can be asked to hold: what
+    /// [`MAX_GROUP_CAPACITY`] instances of its launch source provide
+    /// ([`Self::launch_capacity_units`]).
+    ///
+    /// The ceiling bounds the INSTANCES this process stores, and a group counted in an
+    /// instance attribute or in weights states its capacity in those units rather than in
+    /// instances, so the figure the ceiling admits is that many instances' worth of them: a
+    /// group counted in mebibytes of memory asks for thousands of them and holds a handful of
+    /// instances.
+    pub fn capacity_ceiling(&self) -> i32 {
+        MAX_GROUP_CAPACITY
+            .saturating_mul(self.launch_capacity_units().max(UNWEIGHTED_CAPACITY_UNITS))
     }
 
     /// Whether the group is inside the cooldown that followed its last capacity
@@ -1762,8 +1771,7 @@ impl StoredGroup {
         if shortfall <= 0 {
             return 0;
         }
-        let units = self.launch_capacity_units().max(UNWEIGHTED_CAPACITY_UNITS);
-        shortfall.saturating_add(units - 1) / units
+        instances_for_capacity(shortfall, self.launch_capacity_units())
     }
 
     /// The capacity units this group holds ABOVE `desired_capacity`, which is what a
@@ -2671,9 +2679,11 @@ impl AutoScalingState {
     /// into service under its own id and the pool's depth falls by the number taken, so a
     /// cold launch is made only for the capacity the pool could not cover.
     ///
-    /// Does nothing when `group_name` names no group. The capacity is clamped to
-    /// [`MAX_GROUP_CAPACITY`] here as well as refused by the handlers, so the
-    /// allocation below is bounded however it is reached.
+    /// Does nothing when `group_name` names no group. The capacity is clamped to what
+    /// [`MAX_GROUP_CAPACITY`] instances of the group provide ([`StoredGroup::capacity_ceiling`])
+    /// here as well as refused by the handlers, so the allocation below is bounded however it
+    /// is reached — and a group counted in an instance attribute or in weights keeps the
+    /// capacity it was asked for, which is many units of a few instances.
     pub fn apply_capacity<Eng: Send + Sync + 'static>(
         &mut self,
         engine: &Eng,
@@ -2682,10 +2692,10 @@ impl AutoScalingState {
         cause: &str,
         now: SystemTime,
     ) {
-        let desired_capacity = desired_capacity.clamp(0, MAX_GROUP_CAPACITY);
         let Some(group) = self.groups.get(group_name) else {
             return;
         };
+        let desired_capacity = desired_capacity.clamp(0, group.capacity_ceiling());
         let arn = group.arn.clone();
         let zoneless = group.availability_zones.is_empty();
         let cooldown = group.default_cooldown.max(0);
@@ -3978,6 +3988,39 @@ pub fn desired_capacity_out_of_bounds_message(
 /// refusal can name the offending value.
 pub fn size_past_ceiling(sizes: &[i32]) -> Option<i32> {
     sizes.iter().copied().find(|size| *size > MAX_GROUP_CAPACITY)
+}
+
+/// How many INSTANCES a capacity of `capacity` units takes, for a launch source one instance
+/// of which provides `units_per_instance` of them.
+///
+/// "Amazon EC2 Auto Scaling launches instances until the desired capacity is totally
+/// fulfilled, even if this results in an overage" (`LaunchTemplateOverrides$WeightedCapacity`),
+/// so the figure is ROUNDED UP — the same arithmetic the convergence of a group does
+/// ([`StoredGroup::launches_needed`]), which is why a request is held to the same count the
+/// group would then launch. A capacity of zero or less takes no instance at all.
+pub fn instances_for_capacity(capacity: i32, units_per_instance: i32) -> i32 {
+    let units = units_per_instance.max(UNWEIGHTED_CAPACITY_UNITS);
+    capacity.max(0).saturating_add(units - 1) / units
+}
+
+/// The INSTANCE COUNT of the first of `capacities` whose instances would not fit under
+/// [`MAX_GROUP_CAPACITY`], if any.
+///
+/// The ceiling bounds the instances this process stores for one group, and a `DesiredCapacity`
+/// is stated in the group's own units — "the unit of measurement for the value specified for
+/// desired capacity" (`CreateAutoScalingGroupType$DesiredCapacityType`) — so what is weighed
+/// against it is the number of instances that capacity RESOLVES to
+/// ([`instances_for_capacity`]), not the unit figure: a group counted in an instance attribute
+/// or in weights asks for many units of a few instances, and a group counted in instances asks
+/// for one unit each, where this answers exactly what [`size_past_ceiling`] answers. The count
+/// is what comes back, because that is the figure the ceiling is stated in and the one the
+/// refusal names.
+pub fn capacity_past_ceiling(capacities: &[i32], units_per_instance: i32) -> Option<i32> {
+    capacities
+        .iter()
+        .copied()
+        .map(|capacity| instances_for_capacity(capacity, units_per_instance))
+        .find(|instances| *instances > MAX_GROUP_CAPACITY)
 }
 
 /// The first of `counts` past [`MAX_TARGET_GROUPS_PER_GROUP`], if any.

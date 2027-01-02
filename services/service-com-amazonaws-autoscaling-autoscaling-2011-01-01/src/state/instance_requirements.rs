@@ -125,6 +125,31 @@ pub fn capacity_units(
     Some(units.max(1))
 }
 
+/// The capacity units ONE instance of `instance_type`, launched from `policy`, contributes to
+/// a group whose capacity is counted in `desired_capacity_type`.
+///
+/// The attribute the group counts capacity in ([`capacity_units`]) when it counts one, else
+/// the weight the policy states for the type the launch is made from
+/// (`LaunchTemplateOverrides$WeightedCapacity`), else the single unit an unweighted instance
+/// contributes. THE ONE reading of "what one launch is worth" in this crate — a group's own
+/// ([`super::StoredGroup::launch_capacity_units`]) and the one a request not yet stored would
+/// have are the same reading, so what a create is held to and what the group then counts
+/// cannot disagree.
+#[must_use]
+pub fn launch_units(
+    desired_capacity_type: Option<&str>,
+    policy: Option<&MixedInstancesPolicy>,
+    instance_type: Option<&str>,
+) -> i32 {
+    if let Some(units) = capacity_units(desired_capacity_type, instance_type) {
+        return units;
+    }
+    launch_override(policy)
+        .and_then(|entry| entry.weighted_capacity.as_deref())
+        .and_then(super::weighted_capacity_units)
+        .unwrap_or(super::UNWEIGHTED_CAPACITY_UNITS)
+}
+
 /// The instance type ONE override of a mixed instances policy launches: the type it names,
 /// or the type attribute-based selection makes of the requirements it states instead.
 ///
