@@ -488,11 +488,19 @@ fn is_sensitive(path: &str) -> bool {
 ///   stored value IS that summary is held back, so a clause echoing something else about
 ///   the same member (a duplicate element) is restored like any other scalar.
 ///
-/// The ceiling on ONE restored value is the shared walk's own (16 KiB): every member this
-/// service models declares a `@length` maximum under it — 10000 on `nextToken`, the
-/// largest — so a value inside its modelled maximum is always echoed whole, and a value
-/// past that ceiling keeps the framework's shortened rendering rather than sizing one
-/// clause by the request.
+/// The ceiling on ONE restored value is the shared walk's own (16 KiB), and what it is
+/// stated over is the members whose values can REACH a clause: only a member carrying a
+/// constraint trait can fail one, so only such a member's value is ever restored here. A
+/// member the model leaves unconstrained — `regionCode`, the plain `String` both resource
+/// lists filter on, carries no `@length` and no `@pattern`
+/// (`smithy_query(query="shape", shape="ListRecommendationResourcesRequest")`) — raises no
+/// [`Violation`] at all, and [`crate::state::encode_token`] says the same about the same
+/// member. Every value a constrained member's own constraint ADMITS is inside this
+/// ceiling: the largest `@length` maximum among them is 10000 (`nextToken`), and an enum
+/// member admits only its value set. So a value the model allows on the member it travels
+/// on is always echoed whole, while a value past the ceiling — one already outside what
+/// its member admits, whether by length or by value set — keeps the framework's shortened
+/// rendering rather than sizing one clause by the request.
 pub(super) fn with_submitted_values(
     violations: Vec<Violation>,
     input: &dyn SerializableStruct,
