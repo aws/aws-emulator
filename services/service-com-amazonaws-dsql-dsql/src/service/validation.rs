@@ -34,14 +34,20 @@
 //! entry is therefore one report however many entries carry it, and the report tells the
 //! caller the whole rule the text has to satisfy.
 //!
-//! # The refusal that is NOT a `ValidationException`
+//! # The refusals that are NOT a `ValidationException`
 //!
-//! One class of bad request BODY is not a member-level constraint failure, and Aurora
-//! DSQL answers it [`BAD_REQUEST_CODE`] — an error its REST frontend answers before any
+//! Two classes of bad request BODY are not member-level constraint failures, and Aurora
+//! DSQL answers both [`BAD_REQUEST_CODE`] — an error its REST frontend answers before any
 //! operation's own errors are reachable, so there is no modelled shape to serialize: a
-//! tag map carrying more entries than `TagMap` admits ([`BAD_REQUEST_MESSAGE`]).
-//! [`refusal_for`] declines it and the framework's refusal path, worded by `super`'s
-//! `override_refusal` from these same helpers, answers it.
+//! tag map carrying more entries than `TagMap` admits ([`BAD_REQUEST_MESSAGE`]), which
+//! [`refusal_for`] declines so that the framework's refusal path, worded by `super`'s
+//! `override_refusal` from these same helpers, answers it; and caller-supplied tag TEXT
+//! carrying a character the tag character set excludes, which the ARN-addressed TAGGING
+//! frontend ([`TAGGING_FRONTEND_OPERATIONS`]) — and only that frontend — states with one
+//! fixed sentence naming the characters a tag may carry ([`TAG_CHARACTER_SET_MESSAGE`]).
+//! An operation that takes caller tags in its OWN request body reports that same text as
+//! the member-level constraint failure it is, so the surface the request reached is what
+//! chooses between the two.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::serde::SerdeError;
@@ -69,6 +75,35 @@ const TAG_MAP_MEMBER: &str = "tags";
 pub(super) const BAD_REQUEST_CODE: &str = crate::state::BAD_REQUEST_CODE;
 /// See [`BAD_REQUEST_CODE`].
 const BAD_REQUEST_MESSAGE: &str = "Invalid request body";
+
+/// The sentence the ARN-addressed tagging frontend refuses caller-supplied tag TEXT
+/// carrying a character outside the tag character set with.
+///
+/// Fixed text for the whole class: it names no member, echoes no key, no value and no
+/// limit, and ends by enumerating the special characters `TagKey` and `TagValue`'s
+/// pattern admits beside letters, digits and the space
+/// (`smithy_query(query="shape", shape="TagKey,TagValue")`:
+/// `@pattern("^[a-zA-Z0-9_.:/=+\\-@ ]*$")`), so nothing of the request appears in it.
+pub(crate) const TAG_CHARACTER_SET_MESSAGE: &str = "Tags can only contain letters, numbers, \
+     spaces, and the following special characters: _ . : / = + - @";
+
+/// The operations the ARN-addressed tagging surface serves: the ones the model binds to
+/// `/tags/{resourceArn}` (`smithy_query(query="digest")`: `ListTagsForResource` GET,
+/// `TagResource` POST, `UntagResource` DELETE).
+///
+/// Caller-supplied tag text reaches this service through two surfaces — these, and the
+/// `tags` member of an operation that creates a resource (`CreateCluster`,
+/// `CreateStream`) — and they refuse text outside the tag character set differently:
+/// this one with [`TAG_CHARACTER_SET_MESSAGE`] under [`BAD_REQUEST_CODE`], a create with
+/// the modelled constraint report, which is what each surface's recorded reply carries.
+const TAGGING_FRONTEND_OPERATIONS: [&str; 3] =
+    ["ListTagsForResource", "TagResource", "UntagResource"];
+
+/// Whether `operation` is served by the ARN-addressed tagging surface. See
+/// [`TAGGING_FRONTEND_OPERATIONS`].
+pub(crate) fn is_tagging_frontend(operation: &str) -> bool {
+    TAGGING_FRONTEND_OPERATIONS.contains(&operation)
+}
 
 /// The wire error code of `com.amazonaws.dsql#ValidationException` — the shape name,
 /// which is what an SDK matches a restJson1 error on.
@@ -100,7 +135,10 @@ const REASON_CANNOT_PARSE: &str = "cannotParse";
 /// This is the CODE-and-sentence half of a refusal, which is all the framework's own
 /// renderer can carry. The body a modelled `ValidationException` owes besides the
 /// sentence is built by [`refusal_for`], and the two are worded from these same
-/// helpers so the paths cannot disagree.
+/// helpers so the paths cannot disagree. The tagging frontend's refusal of text
+/// outside the tag character set is not stated here: a [`Refusal`] names no operation,
+/// and that class belongs to one surface, so [`refusal_for`] — which knows the
+/// operation — answers it and this path is never reached for it.
 pub(super) fn refused_for(violations: &[Violation]) -> Refused {
     if violations.iter().any(is_tag_map_overflow) {
         return Refused {
@@ -159,6 +197,16 @@ fn tag_text_violation(violation: &Violation) -> Option<(&str, TagText)> {
     }
 }
 
+/// Whether `violation` is caller-supplied tag TEXT carrying a character the tag
+/// character set excludes.
+///
+/// The tag shapes declare that character set as their `@pattern` and declare no other
+/// pattern, so a pattern violation of the text inside one of the two tag collections is
+/// exactly this class, whichever half of an entry or which element carried it.
+fn is_outside_the_tag_character_set(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::Pattern(_)) && tag_text_violation(violation).is_some()
+}
+
 /// How a bundled report frames the constraints of the text inside a collection: a
 /// map's keys and its values are named apart, and a list names its element.
 fn report_frame(text: TagText) -> &'static str {
@@ -199,8 +247,61 @@ fn bundled_requirement(text: TagText) -> String {
     format!("{}: [{}]", report_frame(text), requirements.join(", "))
 }
 
-/// The modelled `ValidationException` for caller-supplied tag text that left the
-/// constraints its shape declares, or `None` when none of it did.
+/// How this service refuses caller-supplied tag text it cannot hold, for the handlers
+/// that check that text themselves.
+///
+/// One refusal, carrying the modelled body every surface of this service can state it
+/// with, plus which SURFACE the request reached: only the ARN-addressed tagging
+/// frontend words text outside the tag character set with its own fixed sentence
+/// ([`TAG_CHARACTER_SET_MESSAGE`]), so the handler picks its own wording with
+/// [`TagTextRefusal::into_tagging_frontend_error`] or
+/// [`TagTextRefusal::into_modeled_error`].
+#[derive(Debug)]
+pub(crate) struct TagTextRefusal {
+    /// The member-level constraint failure the text is, reported as the bundled
+    /// constraint report for each half that failed.
+    modeled: ValidationException,
+    /// Whether any of the text carried a character the tag character set excludes.
+    outside_the_character_set: bool,
+}
+
+impl TagTextRefusal {
+    /// This refusal as an operation that takes caller tags in its OWN request body
+    /// states it: every half is the member-level constraint failure it is, so the
+    /// operation's modelled `ValidationException` — whose variant `modeled` names —
+    /// with the bundled constraint report, whichever constraint the text left.
+    pub(crate) fn into_modeled_error<E>(
+        self,
+        modeled: impl FnOnce(ValidationException) -> E,
+    ) -> crate::scaffolded::Scaffolded<E> {
+        crate::scaffolded::Scaffolded::Modeled(modeled(self.modeled))
+    }
+
+    /// This refusal as the ARN-addressed tagging frontend states it: text carrying a
+    /// character the tag character set excludes is that frontend's own refusal, with
+    /// its code and its one fixed sentence, while text that merely left a declared
+    /// length bound is the modelled report [`Self::into_modeled_error`] states.
+    pub(crate) fn into_tagging_frontend_error<E>(
+        self,
+        modeled: impl FnOnce(ValidationException) -> E,
+    ) -> crate::scaffolded::Scaffolded<E> {
+        if self.outside_the_character_set {
+            return crate::scaffolded::Scaffolded::bad_request(TAG_CHARACTER_SET_MESSAGE);
+        }
+        self.into_modeled_error(modeled)
+    }
+}
+
+/// The refusal for caller-supplied tag text that left the constraints its shape
+/// declares, or `None` when none of it did.
+///
+/// `failed` names the halves of an entry whose text left ANY constraint its shape
+/// declares, which is what the bundled constraint report is built from, and
+/// `outside_the_character_set` whether any of that text left the character set in
+/// particular — the one class a surface may word differently. The character set is
+/// decided over the whole request rather than per half, because the sentence for that
+/// class says nothing about a member; the walk states it the same way, reporting every
+/// violation of one value together.
 ///
 /// Reachable from the rest of the crate because the walk does not reach a map's KEYS:
 /// the handlers that accept tags check them and word the refusal from here, so a
@@ -209,7 +310,8 @@ fn bundled_requirement(text: TagText) -> String {
 pub(crate) fn tags_outside_their_constraints(
     member: &str,
     failed: &[TagText],
-) -> Option<ValidationException> {
+    outside_the_character_set: bool,
+) -> Option<TagTextRefusal> {
     if failed.is_empty() {
         return None;
     }
@@ -217,18 +319,21 @@ pub(crate) fn tags_outside_their_constraints(
         .iter()
         .map(|text| tag_text_clause(member, *text))
         .collect();
-    Some(ValidationException {
-        message: envelope(&clauses),
-        reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
-        field_list: Some(
-            failed
-                .iter()
-                .map(|text| ValidationExceptionField {
-                    name: member.to_string(),
-                    message: bundled_requirement(*text),
-                })
-                .collect(),
-        ),
+    Some(TagTextRefusal {
+        modeled: ValidationException {
+            message: envelope(&clauses),
+            reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+            field_list: Some(
+                failed
+                    .iter()
+                    .map(|text| ValidationExceptionField {
+                        name: member.to_string(),
+                        message: bundled_requirement(*text),
+                    })
+                    .collect(),
+            ),
+        },
+        outside_the_character_set,
     })
 }
 
@@ -330,27 +435,52 @@ fn unanchored(pattern: &str) -> &str {
 /// The response this service answers a request it refuses before `O`'s handler runs,
 /// or `None` when the request reaches that handler.
 ///
-/// `None` also when the refusal is not this shape's to state (a tag map over its
-/// modelled maximum) or when the modelled error cannot be serialized: both leave the
-/// framework's own refusal path to answer, worded by `super`'s `override_refusal` from
-/// the same helpers, rather than answering a 400 with nothing in it.
+/// Two refusals are stated here, each in the body its own error class owes: the
+/// modelled `ValidationException` for a member that did not validate, and — on the
+/// ARN-addressed tagging surface alone ([`is_tagging_frontend`]) — that frontend's own
+/// [`BAD_REQUEST_CODE`] with [`TAG_CHARACTER_SET_MESSAGE`] for caller-supplied tag text
+/// carrying a character the tag character set excludes, which is not a modelled shape
+/// and so carries the sentence alone.
+///
+/// `None` when the refusal is not either of those to state (a tag map over its modelled
+/// maximum) or when the error cannot be serialized: both leave the framework's own
+/// refusal path to answer, worded by `super`'s `override_refusal` from the same helpers,
+/// rather than answering a 400 with nothing in it.
 pub(super) fn modeled_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
 ) -> Option<RtResponse> {
-    let refused = refusal_for::<O>(protocol, req)?;
-    protocol
-        .serialize_error(
-            &refused,
-            &SCHEMA_VALIDATION_EXCEPTION,
-            VALIDATION_EXCEPTION_CODE,
-            VALIDATION_EXCEPTION_STATUS,
-        )
-        .ok()
+    match refusal_for::<O>(protocol, req)? {
+        PreDispatchRefusal::Modeled(refused) => protocol
+            .serialize_error(
+                &refused,
+                &SCHEMA_VALIDATION_EXCEPTION,
+                VALIDATION_EXCEPTION_CODE,
+                VALIDATION_EXCEPTION_STATUS,
+            )
+            .ok(),
+        PreDispatchRefusal::OutsideTheTagCharacterSet => protocol
+            .serialize_error(
+                &crate::scaffolded::BadRequestException::new(TAG_CHARACTER_SET_MESSAGE),
+                &crate::scaffolded::BAD_REQUEST_EXCEPTION_SCHEMA,
+                BAD_REQUEST_CODE,
+                crate::state::BAD_REQUEST_STATUS,
+            )
+            .ok(),
+    }
 }
 
-/// The modelled `ValidationException` that refuses `req` before `O`'s handler runs, or
-/// `None` when nothing does.
+/// What refuses a request before its handler runs: the modelled `ValidationException`,
+/// or the tagging frontend's own refusal of tag text outside the tag character set,
+/// which no shape of this model declares.
+enum PreDispatchRefusal {
+    /// See [`fields_that_did_not_validate`].
+    Modeled(ValidationException),
+    /// See [`TAG_CHARACTER_SET_MESSAGE`].
+    OutsideTheTagCharacterSet,
+}
+
+/// What refuses `req` before `O`'s handler runs, or `None` when nothing does.
 ///
 /// The three classes, in the order a request meets them:
 ///
@@ -366,32 +496,45 @@ pub(super) fn modeled_refusal<O: Operation>(
 /// input) over the same input schema, so this cannot find a different refusal from the
 /// walk that runs behind it. A body the codec cannot OPEN at all is not a refusal of a
 /// value and is left to the framework's own rendering.
+///
+/// The one class this decides by OPERATION is tag text outside the tag character set:
+/// the tagging frontend words it itself, so on one of its operations that class is
+/// answered here rather than as a member-level constraint report.
 fn refusal_for<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
-) -> Option<ValidationException> {
+) -> Option<PreDispatchRefusal> {
     let mut deserializer = protocol.deserialize_input(req, O::INPUT_SCHEMA).ok()?;
     let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
     drop(deserializer);
     match read {
-        Ok(input) => fields_that_did_not_validate(&constraints::validate(&input, O::INPUT_SCHEMA)),
-        Err(SerdeError::MissingMember { member_name }) => {
-            fields_that_did_not_validate(&[Violation {
+        Ok(input) => {
+            let violations = constraints::validate(&input, O::INPUT_SCHEMA);
+            if is_tagging_frontend(O::NAME)
+                && violations.iter().any(is_outside_the_tag_character_set)
+            {
+                return Some(PreDispatchRefusal::OutsideTheTagCharacterSet);
+            }
+            fields_that_did_not_validate(&violations).map(PreDispatchRefusal::Modeled)
+        }
+        Err(SerdeError::MissingMember { member_name }) => fields_that_did_not_validate(&[
+            Violation {
                 path: member_name,
                 kind: ViolationKind::MissingRequiredMember,
                 value: None,
                 sensitive: false,
-            }])
-        }
+            },
+        ])
+        .map(PreDispatchRefusal::Modeled),
         // The body was open and read as this protocol, but a value would not go into
         // the member it is bound to. A catch-all because `SerdeError` is
         // `#[non_exhaustive]`: a codec failure this service does not name must still
         // carry a reason rather than fall through to a body without one.
-        Err(unreadable) => Some(ValidationException {
+        Err(unreadable) => Some(PreDispatchRefusal::Modeled(ValidationException {
             message: unreadable.to_string(),
             reason: REASON_CANNOT_PARSE.to_string(),
             field_list: None,
-        }),
+        })),
     }
 }
 
@@ -527,24 +670,47 @@ mod tests {
         );
     }
 
-    /// Tag text that left its shape's constraints is the modelled
+    /// Tag text that left a constraint its shape declares is the modelled
     /// `ValidationException`, stated as the bundled report for the collection it
-    /// arrived in — wherever inside the two tag members the walk reports it, and
-    /// without the bundling reaching another member's pattern.
+    /// arrived in — wherever inside the two tag members the walk reports it, whichever
+    /// constraint it left, and without the bundling reaching another member's pattern.
     #[test]
     fn tag_text_outside_its_constraints_is_the_bundled_constraint_report() {
-        let pattern = ViolationKind::Pattern("^[a-zA-Z0-9_.:/=+\\-@ ]*$".to_string());
+        let pattern = ViolationKind::Pattern(crate::state::TAG_TEXT_PATTERN.to_string());
         let cases = [
-            ("tags.bad!key", "tags", "Map value must satisfy constraint:"),
-            ("tags.", "tags", "Map value must satisfy constraint:"),
+            (
+                "tags.bad!key",
+                pattern.clone(),
+                "tags",
+                "Map value must satisfy constraint:",
+            ),
+            (
+                "tags.",
+                pattern.clone(),
+                "tags",
+                "Map value must satisfy constraint:",
+            ),
+            (
+                "tags.a-very-long-value",
+                ViolationKind::MaxLength(crate::state::TAG_VALUE_MAX_LENGTH as i64),
+                "tags",
+                "Map value must satisfy constraint:",
+            ),
             (
                 "tagKeys.1.member",
+                pattern.clone(),
+                "tagKeys",
+                "Member must satisfy constraint:",
+            ),
+            (
+                "tagKeys.1.member",
+                ViolationKind::MaxLength(crate::state::TAG_KEY_MAX_LENGTH as i64),
                 "tagKeys",
                 "Member must satisfy constraint:",
             ),
         ];
-        for (path, member, frame) in cases {
-            let outside = violation(path, pattern.clone());
+        for (path, kind, member, frame) in cases {
+            let outside = violation(path, kind);
             let refused = refused_for(std::slice::from_ref(&outside));
             assert_eq!(
                 refused.code, VALIDATION_EXCEPTION_CODE,
@@ -577,6 +743,7 @@ mod tests {
                 "case {path:?}: fieldList must name the collection member, got {fields:?}"
             );
         }
+        // The bundling does not reach another member's pattern.
         let elsewhere = violation("identifier", pattern);
         let refused = refused_for(std::slice::from_ref(&elsewhere));
         assert!(
@@ -588,12 +755,104 @@ mod tests {
         );
     }
 
+    /// Caller-supplied tag TEXT carrying a character the tag character set excludes is
+    /// the tagging frontend's own refusal — its code and the one fixed sentence for the
+    /// class — on the surface the model binds to `/tags/{resourceArn}` and on that
+    /// surface alone: an operation that takes tags in its own request BODY reports that
+    /// same text as the member-level constraint failure it is, which is what each
+    /// surface's recorded reply carries.
+    #[test]
+    fn only_the_tagging_frontend_words_text_outside_the_character_set_itself() {
+        // Which operations that surface serves, and which carry tags in their own body.
+        for operation in ["TagResource", "UntagResource", "ListTagsForResource"] {
+            assert!(
+                is_tagging_frontend(operation),
+                "case {operation:?}: the model binds it to /tags/{{resourceArn}}"
+            );
+        }
+        for operation in ["CreateCluster", "CreateStream", "UpdateCluster"] {
+            assert!(
+                !is_tagging_frontend(operation),
+                "case {operation:?}: it is not bound to /tags/{{resourceArn}}"
+            );
+        }
+
+        // The handler's two wordings of one refusal, for the text of either collection
+        // and either half of an entry. The character set decides on the tagging surface
+        // even where a length bound was left as well, because the sentence for that
+        // class says nothing about a member.
+        let halves = [
+            ("a map's keys", TAG_MAP_MEMBER, TagText::MapKey),
+            ("a map's values", TAG_MAP_MEMBER, TagText::MapValue),
+            (
+                "a key list's elements",
+                crate::state::TAG_KEYS_MEMBER,
+                TagText::ListElement,
+            ),
+        ];
+        for (case, member, half) in halves {
+            let outside_the_set = || {
+                tags_outside_their_constraints(member, &[half], true)
+                    .unwrap_or_else(|| panic!("case {case:?}: must be a refusal"))
+            };
+            match outside_the_set().into_tagging_frontend_error(|invalid| invalid) {
+                crate::scaffolded::Scaffolded::BadRequestException(refused) => assert_eq!(
+                    refused.message, TAG_CHARACTER_SET_MESSAGE,
+                    "case {case:?}: expected {TAG_CHARACTER_SET_MESSAGE:?}, got {:?}",
+                    refused.message
+                ),
+                other => panic!(
+                    "case {case:?}: the tagging surface answers the frontend's own \
+                     refusal, got {other:?}"
+                ),
+            }
+            match outside_the_set().into_modeled_error(|invalid| invalid) {
+                crate::scaffolded::Scaffolded::Modeled(invalid) => assert_eq!(
+                    invalid.message,
+                    format!("1 validation error detected: {}", tag_text_clause(member, half)),
+                    "case {case:?}: a create reports the bundled constraint report, got {:?}",
+                    invalid.message
+                ),
+                other => panic!(
+                    "case {case:?}: a create answers the modelled ValidationException, \
+                     got {other:?}"
+                ),
+            }
+        }
+
+        // Text that merely left a length bound is the modelled report on BOTH surfaces.
+        let too_long = tags_outside_their_constraints(TAG_MAP_MEMBER, &[TagText::MapKey], false)
+            .expect("a key outside its length bounds is a refusal");
+        match too_long.into_tagging_frontend_error(|invalid| invalid) {
+            crate::scaffolded::Scaffolded::Modeled(invalid) => assert!(
+                invalid.message.contains("failed to satisfy constraint"),
+                "case a key past its maximum: expected the bundled report, got {:?}",
+                invalid.message
+            ),
+            other => panic!(
+                "case a key past its maximum: the length class stays modelled, got {other:?}"
+            ),
+        }
+
+        // And the walk's own path reports that class against the member, whichever
+        // operation the request named, because a `Refusal` names no operation: the
+        // tagging surface's own wording is stated by `refusal_for`, which knows it.
+        let outside = violation(
+            "tags.bad!key",
+            ViolationKind::Pattern(crate::state::TAG_TEXT_PATTERN.to_string()),
+        );
+        assert_eq!(
+            refused_for(std::slice::from_ref(&outside)).code,
+            VALIDATION_EXCEPTION_CODE,
+            "case the framework's own refusal path: expected the modelled code"
+        );
+    }
+
     /// A tag KEY the walk never reaches is refused in the very same words, with the
     /// key's own declared bounds, and two offending entries of one map are one report.
     #[test]
     fn a_tag_key_is_refused_with_the_report_for_its_own_shape() {
-        let refused = tags_outside_their_constraints(TAG_MAP_MEMBER, &[TagText::MapKey])
-            .expect("a key outside its constraints is a refusal");
+        let refused = length_report(TAG_MAP_MEMBER, &[TagText::MapKey]);
         assert_eq!(
             refused.message,
             "1 validation error detected: Value at 'tags' failed to satisfy constraint: \
@@ -610,19 +869,17 @@ mod tests {
             refused.reason
         );
 
-        let both =
-            tags_outside_their_constraints(TAG_MAP_MEMBER, &[TagText::MapKey, TagText::MapValue])
-                .expect("both halves outside their constraints is a refusal");
+        let both = length_report(TAG_MAP_MEMBER, &[TagText::MapKey, TagText::MapValue]);
         assert!(
             both.message.starts_with("2 validation errors detected: "),
             "expected both halves counted, got {:?}",
             both.message
         );
 
-        let pattern = ViolationKind::Pattern("^[a-zA-Z0-9_.:/=+\\-@ ]*$".to_string());
+        let too_long = ViolationKind::MaxLength(crate::state::TAG_VALUE_MAX_LENGTH as i64);
         let twice = [
-            violation("tags.one!", pattern.clone()),
-            violation("tags.two!", pattern),
+            violation("tags.one", too_long.clone()),
+            violation("tags.two", too_long),
         ];
         let refused = fields_that_did_not_validate(&twice).expect("two entries are a refusal");
         assert!(
@@ -637,9 +894,21 @@ mod tests {
         );
 
         assert!(
-            tags_outside_their_constraints(TAG_MAP_MEMBER, &[]).is_none(),
+            tags_outside_their_constraints(TAG_MAP_MEMBER, &[], false).is_none(),
             "tag text inside its constraints is not a refusal"
         );
+    }
+
+    /// The modelled `ValidationException` a refusal of `failed` on `member` states
+    /// where the text left a declared length bound, which every surface of this service
+    /// reports the same way.
+    fn length_report(member: &str, failed: &[TagText]) -> ValidationException {
+        let refusal = tags_outside_their_constraints(member, failed, false)
+            .unwrap_or_else(|| panic!("case {member:?} {failed:?}: expected a refusal"));
+        match refusal.into_modeled_error(|invalid| invalid) {
+            crate::scaffolded::Scaffolded::Modeled(invalid) => invalid,
+            other => panic!("case {member:?} {failed:?}: expected a length report, got {other:?}"),
+        }
     }
 
     /// Several violations are counted in one envelope and each names its member.

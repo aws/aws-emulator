@@ -342,7 +342,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // can hold, and a key under the prefix AWS reserves for its own tags is
             // not the caller's to write — so the request is refused before any
             // cluster is minted.
-            if let Err(invalid) = crate::state::validate_tag_map_constraints(
+            if let Err(refusal) = crate::state::validate_tag_map_constraints(
                 crate::state::TAGS_MEMBER,
                 input
                     .tags
@@ -350,7 +350,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .flat_map(|tags| tags.iter())
                     .map(|(key, value)| (key.as_str(), value.as_str())),
             ) {
-                return Err(CreateClusterErrorModeled::ValidationException(invalid).into());
+                return Err(
+                    refusal.into_modeled_error(CreateClusterErrorModeled::ValidationException),
+                );
             }
             if let Err(invalid) = crate::state::validate_tag_keys(
                 crate::state::TAGS_MEMBER,

@@ -192,15 +192,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A key outside the constraints `TagKey` declares names no tag this service
         // could be holding, so a request carrying one is refused in full on the same
-        // terms the writes are refused on, with the constraint report that class
-        // carries — ahead of the ARN read, exactly as `TagResource` refuses it, so one
-        // rule is one refusal on both operations. Checked here as well as in the
+        // terms the writes are refused on, with the refusal that class carries — ahead
+        // of the ARN read, exactly as `TagResource` refuses it, so one rule is one
+        // refusal on both operations of this tagging surface, the fixed sentence for
+        // text outside the tag character set included. Checked here as well as in the
         // boundary walk, which reports it for each element it reaches.
-        if let Err(invalid) = crate::state::validate_tag_key_list_constraints(
+        if let Err(refusal) = crate::state::validate_tag_key_list_constraints(
             crate::state::TAG_KEYS_MEMBER,
             input.tag_keys.iter().map(String::as_str),
         ) {
-            return Err(UntagResourceErrorModeled::ValidationException(invalid).into());
+            return Err(refusal.into_tagging_frontend_error(
+                UntagResourceErrorModeled::ValidationException,
+            ));
         }
 
         // The ARN is read BEFORE anything is looked up: `Arn`'s modelled pattern is

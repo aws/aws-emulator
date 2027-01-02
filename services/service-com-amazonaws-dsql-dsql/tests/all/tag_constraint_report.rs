@@ -3,18 +3,25 @@
 //! The refusal a caller-supplied tag earns when its TEXT leaves the constraints the
 //! model declares for it, over the wire.
 //!
-//! RULE under test: a tag key or value that violates the `@length` or the `@pattern`
-//! its shape declares is a boundary constraint violation, so every operation of this
-//! service that accepts caller-supplied tag text refuses the WHOLE request with the
-//! modelled `ValidationException` — HTTP 400, the wire code `ValidationException`,
-//! `reason` `fieldValidationFailed` and a `fieldList` naming the member — carrying the
+//! RULE under test: a tag key or value outside the `@length` bounds its shape declares
+//! is a boundary constraint violation, so every operation of this service that accepts
+//! caller-supplied tag text refuses the WHOLE request with the modelled
+//! `ValidationException` — HTTP 400, the wire code `ValidationException`,//! `reason` `fieldValidationFailed` and a `fieldList` naming the member — carrying the
 //! bundled constraint report for the collection the text arrived in: `Value at
 //! '<member>' failed to satisfy constraint: <frame>: [<every constraint that shape
 //! declares>]`. The report names the MEMBER and the half of the entry that failed
 //! (`Map keys` / `Map value` for a map, `Member` for a list element) and lists the
 //! bounds and the pattern the shape declares, so a caller learns the whole rule from
-//! the message; nothing of the refused request is echoed into it. An error code the
-//! service's model does not declare is never answered for this class.
+//! the message; nothing of the refused request is echoed into it.
+//!
+//! Text carrying a character the shapes' `@pattern` excludes is the OTHER half of the
+//! tag constraints: on the operations that carry tags in their own request BODY
+//! (`CreateCluster`, `CreateStream`) it is the same member-level constraint failure and
+//! earns the same bundled report, while the ARN-addressed tagging surface
+//! (`/tags/{resourceArn}`) answers it with that frontend's own code and one fixed
+//! sentence. The `reserved_tag_keys` suite owns that rule and spans the characters the
+//! pattern excludes; the rows here that leave the set assert both surfaces through that
+//! suite's assertion.
 //!
 //! Source for the constraints the reports state: `smithy_query(query="shape",
 //! shape="TagMap,TagKey,TagValue,TagKeyList")` — `TagKey` `@length(min: 1, max: 128)`,
@@ -25,12 +32,11 @@
 //! `smithy_query(query="digest")`, which binds it to every operation of this service.
 //!
 //! The tables span the class the rule generalises over: WHICH constraint was violated
-//! (the pattern, the minimum length, the maximum length), WHICH half of the entry
-//! carried the offending text (the key, the value, both at once), WHERE the text
-//! arrived (the `tags` map of a create and of `TagResource`, the `tagKeys` list of
-//! `UntagResource`) and, on the length rows, each published bound and one past it. The
-//! reported case — a `CreateCluster` whose tag key carries a character the pattern
-//! excludes — is one row.
+//! (the minimum length, the maximum length, and the pattern that belongs to the other
+//! class), WHICH half of the entry carried the offending text (the key, the value, both
+//! at once), WHERE the text arrived (the `tags` map of a create and of `TagResource`,
+//! the `tagKeys` list of `UntagResource`) and, on the length rows, each published bound
+//! and one past it.
 //!
 //! The client is the shared `Dsql` harness in `harness.rs`; `UntagResource`'s query
 //! encoding is the one the `resource_tags` suite already spells.
@@ -42,6 +48,7 @@ use serde_json::{json, Map, Value};
 use crate::harness::{
     expected_arn, Answer, Dsql, TAG_KEY_MAX, TAG_MUTATION_SUCCESS_STATUS, TAG_VALUE_MAX,
 };
+use crate::reserved_tag_keys::assert_character_set_refusal;
 use crate::resource_tags::untag;
 
 /// The `ValidationExceptionReason` a member that did not validate carries
@@ -143,8 +150,14 @@ pub fn assert_tag_constraint_refusal(case: &str, answer: &Answer, reports: &[&st
 enum Expected {
     /// Every constraint holds, so the pair is written and reads back.
     Served,
-    /// The pair is refused with these bundled reports, in this order.
+    /// The pair is refused with these bundled reports, in this order, on every
+    /// operation that carries tags.
     Refused(&'static [&'static str]),
+    /// The pair leaves the CHARACTER SET, so the operations that carry tags in their
+    /// own request body still state these bundled reports while the ARN-addressed
+    /// tagging surface states that class's own fixed sentence instead (the
+    /// `reserved_tag_keys` suite owns that rule and spans its characters).
+    RefusedOutsideTheCharacterSet(&'static [&'static str]),
 }
 
 /// One tag pair put to every operation that carries a `tags` map.
@@ -164,7 +177,7 @@ fn cases() -> Vec<Case> {
             name: "a character the key's pattern excludes".to_string(),
             key: "bad#key".to_string(),
             value: "ordinary".to_string(),
-            expected: Expected::Refused(&[MAP_KEY_REPORT]),
+            expected: Expected::RefusedOutsideTheCharacterSet(&[MAP_KEY_REPORT]),
         },
         Case {
             name: "a key one character past TagKey's maximum".to_string(),
@@ -182,7 +195,7 @@ fn cases() -> Vec<Case> {
             name: "a character the value's pattern excludes".to_string(),
             key: "env".to_string(),
             value: "bad%value".to_string(),
-            expected: Expected::Refused(&[MAP_VALUE_REPORT]),
+            expected: Expected::RefusedOutsideTheCharacterSet(&[MAP_VALUE_REPORT]),
         },
         Case {
             name: "a value one character past TagValue's maximum".to_string(),
@@ -191,13 +204,20 @@ fn cases() -> Vec<Case> {
             expected: Expected::Refused(&[MAP_VALUE_REPORT]),
         },
         Case {
-            // Both halves at once. The model's own constraint walk reaches a map's
-            // VALUES and answers before the handler that checks its KEYS, so such a
-            // request is refused for the value it reached — one real violation, stated
-            // as its own report.
-            name: "both halves outside their constraints".to_string(),
+            // Both halves at once, each leaving the character set. The model's own
+            // constraint walk reaches a map's VALUES and answers before the handler
+            // that checks its KEYS, so a create states the value's report.
+            name: "both halves outside their character set".to_string(),
             key: "a#b".to_string(),
             value: "c%d".to_string(),
+            expected: Expected::RefusedOutsideTheCharacterSet(&[MAP_VALUE_REPORT]),
+        },
+        Case {
+            // A key past its maximum beside a value past its own: the length class on
+            // both halves, counted as two reports.
+            name: "both halves past their maximum length".to_string(),
+            key: "k".repeat(TAG_KEY_MAX + 1),
+            value: "v".repeat(TAG_VALUE_MAX + 1),
             expected: Expected::Refused(&[MAP_VALUE_REPORT]),
         },
         Case {
@@ -261,7 +281,7 @@ fn kinesis_target(region: &str) -> Value {
     }})
 }
 
-/// RULE: every operation carrying a `tags` map refuses text outside the constraints
+/// RULE: every operation carrying a `tags` map refuses text outside the length bounds
 /// `TagKey` and `TagValue` declare with the bundled constraint report for the half that
 /// failed, and writes nothing — while text inside those constraints is written and
 /// reads back.
@@ -284,7 +304,9 @@ async fn tag_text_outside_its_constraints_is_the_bundled_constraint_report() {
             .create(json!({"deletionProtectionEnabled": false, "tags": tags.clone()}))
             .await;
         match case.expected {
-            Expected::Refused(reports) => {
+            // A create carries the tags in its own request body, so it states the
+            // bundled constraint report whichever constraint the text left.
+            Expected::Refused(reports) | Expected::RefusedOutsideTheCharacterSet(reports) => {
                 assert_tag_constraint_refusal(&name, &created, reports);
                 assert!(
                     created.str("identifier").is_empty(),
@@ -324,6 +346,17 @@ async fn tag_text_outside_its_constraints_is_the_bundled_constraint_report() {
                     listed.get("tags")
                 );
             }
+            Expected::RefusedOutsideTheCharacterSet(_) => {
+                // The ARN-addressed tagging surface words this class itself.
+                assert_character_set_refusal(&name, &tagged, &case.key, &case.value);
+                let listed = dsql.list_tags_for_resource(&target_arn).await;
+                assert_eq!(
+                    reported_tags(&listed),
+                    BTreeMap::new(),
+                    "case {name:?}: a refused write must leave the tags unchanged, got {:?}",
+                    listed.get("tags")
+                );
+            }
             Expected::Served => {
                 assert_eq!(
                     tagged.status, TAG_MUTATION_SUCCESS_STATUS,
@@ -349,7 +382,7 @@ async fn tag_text_outside_its_constraints_is_the_bundled_constraint_report() {
         // The other create that carries a tag map. Only the refusals are driven here:
         // a served stream needs the services its destination names, which the suites
         // that own `CreateStream` stand up.
-        if let Expected::Refused(reports) = case.expected {
+        if !matches!(case.expected, Expected::Served) {
             let name = format!("CreateStream with {}", case.name);
             let answer = dsql
                 .create_stream(
@@ -362,7 +395,12 @@ async fn tag_text_outside_its_constraints_is_the_bundled_constraint_report() {
                     }),
                 )
                 .await;
-            assert_tag_constraint_refusal(&name, &answer, reports);
+            match case.expected {
+                Expected::Refused(reports) | Expected::RefusedOutsideTheCharacterSet(reports) => {
+                    assert_tag_constraint_refusal(&name, &answer, reports)
+                }
+                Expected::Served => unreachable!("a served case is not driven here"),
+            }
             assert!(
                 answer.str("arn").is_empty(),
                 "case {name:?}: a refused create must hand back no stream, got {:?}",
@@ -387,16 +425,13 @@ async fn a_key_named_for_removal_is_held_to_the_same_constraints() {
         held.status, held.body
     );
 
-    // One row per constraint a key can violate. Only characters a `tagKeys` query
-    // value carries unencoded are driven here; the body rows above span the rest of
-    // the pattern's class.
-    let refused = [
-        ("a character the pattern excludes", "bad!key".to_string()),
-        (
-            "a key one character past TagKey's maximum",
-            "k".repeat(TAG_KEY_MAX + 1),
-        ),
-    ];
+    // One row per LENGTH bound a key can violate. A key carrying a character the
+    // pattern excludes is the other class and is driven by the `reserved_tag_keys`
+    // suite, which owns it.
+    let refused = [(
+        "a key one character past TagKey's maximum",
+        "k".repeat(TAG_KEY_MAX + 1),
+    )];
     for (name, key) in refused {
         let case = format!("UntagResource with {name}");
         let answer = untag(&dsql, &arn, std::slice::from_ref(&key)).await;

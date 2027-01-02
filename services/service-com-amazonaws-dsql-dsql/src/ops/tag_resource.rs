@@ -25,12 +25,14 @@
 //! status.
 //!
 //! A caller-supplied tag has two ways of being one this service cannot hold, and
-//! both refuse the request in full with the modelled 400 `ValidationException`,
-//! leaving the resource's tags unchanged: a key under the prefix AWS reserves for its
-//! own tags ([`crate::state::validate_tag_keys`]), and a key or value outside the
-//! length bounds and the character set `TagKey` and `TagValue` declare
-//! ([`crate::state::validate_tag_map_constraints`]), which is answered with the
-//! constraint report for the half of the entry that failed.
+//! both refuse the request in full, leaving the resource's tags unchanged: a key under
+//! the prefix AWS reserves for its own tags ([`crate::state::validate_tag_keys`]), which
+//! is the modelled 400 `ValidationException`, and a key or value outside the length
+//! bounds and the character set `TagKey` and `TagValue` declare
+//! ([`crate::state::validate_tag_map_constraints`]) — answered, on this ARN-addressed
+//! tagging surface, with the frontend's own fixed sentence for text carrying a character
+//! the tag character set excludes, and with the modelled constraint report for the half
+//! of the entry whose LENGTH left its bounds.
 //!
 //! ## Shape of an operation
 //!
@@ -207,16 +209,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is not a tag this service can hold: the whole request is refused, before
         // any resource is resolved or any pair applied. The boundary walk catches a
         // VALUE that leaves them (codegen captures a map's value constraints) and
-        // answers the same modelled refusal; a KEY it does not reach at all, so the
-        // pair is checked here, in the one place that words it.
-        if let Err(invalid) = crate::state::validate_tag_map_constraints(
+        // answers the same refusal; a KEY it does not reach at all, so the pair is
+        // checked here, in the one place that words it. This is the ARN-addressed
+        // tagging surface, which words text outside the tag character set with that
+        // frontend's own fixed sentence rather than as a constraint report.
+        if let Err(refusal) = crate::state::validate_tag_map_constraints(
             crate::state::TAGS_MEMBER,
             input
                 .tags
                 .iter()
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         ) {
-            return Err(TagResourceErrorModeled::ValidationException(invalid).into());
+            return Err(refusal.into_tagging_frontend_error(
+                TagResourceErrorModeled::ValidationException,
+            ));
         }
 
         // `Arn`'s modelled pattern is only `^arn:.+$`, so an ARN naming another

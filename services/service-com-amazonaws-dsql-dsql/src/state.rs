@@ -3051,10 +3051,12 @@ pub const TAG_VALUE_MAX_LENGTH: usize = 256;
 /// The wire error code a request BODY Aurora DSQL will not take is refused with,
 /// and the status it carries.
 ///
-/// Not a modelled shape: the service's REST frontend answers this class — a tag map
-/// over its modelled entry count — before any operation's own errors are reachable,
-/// so the body carries the sentence for the class and nothing else. The TEXT inside a
-/// tag map is a different class: it is a member-level constraint failure, answered
+/// Not a modelled shape: the service's REST frontend answers these classes — a tag map
+/// over its modelled entry count, and caller-supplied tag TEXT carrying a character the
+/// tag character set excludes when it reached the ARN-addressed tagging surface — before
+/// any operation's own errors are reachable, so the body carries the sentence for the
+/// class and nothing else. The same text in the `tags` member of an operation that
+/// CREATES a resource is a different class: a member-level constraint failure, answered
 /// with the modelled `ValidationException` ([`validate_tag_map_constraints`]).
 pub const BAD_REQUEST_CODE: &str = "BadRequestException";
 /// See [`BAD_REQUEST_CODE`].
@@ -3067,22 +3069,19 @@ pub fn is_within_the_tag_character_set(value: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || TAG_SPECIAL_CHARACTERS.contains(c))
 }
 
-/// Whether `key` satisfies every constraint `TagKey` declares: its length bounds and
-/// the character set its pattern admits.
+/// Whether `key` lies within the length bounds `TagKey` declares.
 ///
 /// A `@length` on a string counts the value's characters, so a key built from
 /// multi-byte characters is measured the way the model measures it rather than in
 /// bytes.
-fn satisfies_tag_key_constraints(key: &str) -> bool {
+fn within_tag_key_length(key: &str) -> bool {
     (TAG_KEY_MIN_LENGTH..=TAG_KEY_MAX_LENGTH).contains(&key.chars().count())
-        && is_within_the_tag_character_set(key)
 }
 
-/// Whether `value` satisfies every constraint `TagValue` declares. See
-/// [`satisfies_tag_key_constraints`].
-fn satisfies_tag_value_constraints(value: &str) -> bool {
+/// Whether `value` lies within the length bounds `TagValue` declares. See
+/// [`within_tag_key_length`].
+fn within_tag_value_length(value: &str) -> bool {
     (TAG_VALUE_MIN_LENGTH..=TAG_VALUE_MAX_LENGTH).contains(&value.chars().count())
-        && is_within_the_tag_character_set(value)
 }
 
 /// Check the tag MAP a request carries against the constraints `TagKey` and
@@ -3092,30 +3091,35 @@ fn satisfies_tag_value_constraints(value: &str) -> bool {
 /// that accepts caller-supplied tags runs this before it writes anything, so a
 /// refused call leaves the addressed resource exactly as it was and mints nothing.
 ///
-/// The refusal is the modelled `ValidationException`, reported as the constraint
-/// report for the half of the entry that failed — the same body, in the same words,
-/// that `crate::service`'s boundary walk answers for the tag VALUES it reaches
-/// itself, so one request cannot be refused two ways depending on which half of the
-/// pair failed. The walk does not reach a map's KEYS at all, which is why the pair is
-/// checked here.
+/// The refusal is the one `crate::service`'s boundary walk answers for the tag VALUES
+/// it reaches itself, in the same words — so one request cannot be refused two ways
+/// depending on which half of the pair failed: the bundled constraint report for the
+/// half that failed, in the modelled `ValidationException`, except on the ARN-addressed
+/// tagging surface, which words text outside the tag character set with its own fixed
+/// sentence (`crate::service::validation::TagTextRefusal`, from which the calling
+/// handler takes the wording its own surface answers). The walk does not
+/// reach a map's KEYS at all, which is why the pair is checked here.
 ///
 /// The walk reaches the VALUES before this runs and answers then, so over the wire
 /// this reports the key half: the value half here is the belt-and-braces path for a
 /// caller the walk did not see (and the reason a request whose two halves both fail
 /// states the walk's value report rather than both). Nothing is written either way.
-pub fn validate_tag_map_constraints<'a, I>(
+pub(crate) fn validate_tag_map_constraints<'a, I>(
     member: &str,
     pairs: I,
-) -> Result<(), ValidationException>
+) -> Result<(), crate::service::validation::TagTextRefusal>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
     use crate::service::validation::TagText;
 
-    let (mut key_outside, mut value_outside) = (false, false);
+    let (mut key_outside, mut value_outside, mut outside_the_character_set) = (false, false, false);
     for (key, value) in pairs {
-        key_outside |= !satisfies_tag_key_constraints(key);
-        value_outside |= !satisfies_tag_value_constraints(value);
+        let key_in_the_set = is_within_the_tag_character_set(key);
+        let value_in_the_set = is_within_the_tag_character_set(value);
+        outside_the_character_set |= !key_in_the_set || !value_in_the_set;
+        key_outside |= !key_in_the_set || !within_tag_key_length(key);
+        value_outside |= !value_in_the_set || !within_tag_value_length(value);
     }
     // The report names the member and the half, never the entry, so the halves are
     // stated in the order the map declares them however the entries arrived.
@@ -3126,8 +3130,12 @@ where
     if value_outside {
         failed.push(TagText::MapValue);
     }
-    match crate::service::validation::tags_outside_their_constraints(member, &failed) {
-        Some(invalid) => Err(invalid),
+    match crate::service::validation::tags_outside_their_constraints(
+        member,
+        &failed,
+        outside_the_character_set,
+    ) {
+        Some(refusal) => Err(refusal),
         None => Ok(()),
     }
 }
@@ -3139,25 +3147,32 @@ where
 /// outside those constraints names no tag this service could be holding, so the rule
 /// and its refusal are the ones the writes are held to
 /// ([`validate_tag_map_constraints`]), framed for the LIST the keys arrived in.
-pub fn validate_tag_key_list_constraints<'a, K>(
+pub(crate) fn validate_tag_key_list_constraints<'a, K>(
     member: &str,
     keys: K,
-) -> Result<(), ValidationException>
+) -> Result<(), crate::service::validation::TagTextRefusal>
 where
     K: IntoIterator<Item = &'a str>,
 {
     use crate::service::validation::TagText;
 
-    let outside = keys
-        .into_iter()
-        .any(|key| !satisfies_tag_key_constraints(key));
+    let (mut outside, mut outside_the_character_set) = (false, false);
+    for key in keys {
+        let in_the_set = is_within_the_tag_character_set(key);
+        outside_the_character_set |= !in_the_set;
+        outside |= !in_the_set || !within_tag_key_length(key);
+    }
     let failed: &[TagText] = if outside {
         &[TagText::ListElement]
     } else {
         &[]
     };
-    match crate::service::validation::tags_outside_their_constraints(member, failed) {
-        Some(invalid) => Err(invalid),
+    match crate::service::validation::tags_outside_their_constraints(
+        member,
+        failed,
+        outside_the_character_set,
+    ) {
+        Some(refusal) => Err(refusal),
         None => Ok(()),
     }
 }
