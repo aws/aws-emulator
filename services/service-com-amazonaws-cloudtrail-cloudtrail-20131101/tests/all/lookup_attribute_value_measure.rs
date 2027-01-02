@@ -165,8 +165,11 @@ async fn an_attribute_value_is_read_as_a_filter_whatever_its_length() {
             refused_with: None,
         });
         rows.push(Case {
+            // A free-text key: the rule under test is about the value's LENGTH, and a value of
+            // any length is one a free-text field could hold. The keys whose domain is a FORM
+            // are pinned by `tests/all/lookup_event_id_attribute_form.rs`.
             case: format!("one short of the published count, ending in {weighed:?}"),
-            key: "EventId",
+            key: "Username",
             value: format!("{}{weighed}", repeated('q', PUBLISHED_MAXIMUM - 1)),
             refused_with: None,
         });
@@ -243,12 +246,14 @@ async fn the_domain_of_a_key_is_what_judges_a_value_past_the_published_measure()
 
     let emulator = Emulator::new();
     // "ReadOnly" filters on a boolean, so a value outside `true`/`false` is outside its domain;
-    // every other key reads free text and the lookup is served.
+    // the free-text keys read whatever they are given and the lookup is served. "EventId" is
+    // left out: its domain is the UUID form, pinned by
+    // `tests/all/lookup_event_id_attribute_form.rs`.
     for (key, outside_the_domain) in [
         ("ReadOnly", Some(NOT_VALID)),
         ("EventName", None),
         ("ResourceType", None),
-        ("EventId", None),
+        ("AccessKeyId", None),
     ] {
         for (shape, value) in [
             (

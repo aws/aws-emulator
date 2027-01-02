@@ -17,6 +17,11 @@
 //! that way — is refused as an attribute the service cannot act on (see
 //! [`readable_attribute`]).
 //!
+//! What a value may SPELL is decided by the key carrying it: a key whose domain is a form
+//! rather than free text (the flag an event reports, the UUID one event is identified by)
+//! refuses a value that form cannot hold, each in the sentence CloudTrail states that domain
+//! with (see [`outside_the_domain_of`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -589,8 +594,9 @@ fn invalid_lookup_attributes(message: String) -> LookupEventsError {
 ///
 /// Every refusal is an `InvalidLookupAttributesException` one, each worded with the
 /// fixed sentence CloudTrail states that class with — the absent-key sentence for a key it
-/// cannot read, the absent-value sentence for a value it cannot read, the
-/// attribute-not-valid sentence for a value outside its key's domain.
+/// cannot read, the absent-value sentence for a value it cannot read, and for a value outside
+/// its key's domain the sentence that key's domain is stated with
+/// ([`outside_the_domain_of`]).
 ///
 /// The member's published CEILING (`AttributeValue` `@length` 1..2000, which the member's doc
 /// repeats together with the characters that count twice towards it) is a figure CloudTrail
@@ -612,14 +618,72 @@ fn readable_attribute(attribute: &LookupAttribute) -> Result<(), LookupEventsErr
             ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string(),
         ));
     }
-    if attribute.attribute_key == READ_ONLY_ATTRIBUTE_KEY
-        && !READ_ONLY_VALUES.contains(&attribute.attribute_value.as_str())
-    {
-        return Err(invalid_lookup_attributes(
-            INVALID_LOOKUP_ATTRIBUTE_MESSAGE.to_string(),
-        ));
+    if let Some(message) = outside_the_domain_of(attribute) {
+        return Err(invalid_lookup_attributes(message.to_string()));
     }
     Ok(())
+}
+
+/// The sentence a value outside the DOMAIN its key filters on is refused with, or `None`
+/// for a value that key can filter on.
+///
+/// A key whose domain is a FORM rather than free text is judged here, one arm per such key:
+/// the value a lookup filters by is compared against what the event reports under that name,
+/// so a value the field can never hold names no event and is not a narrower filter but an
+/// attribute the service cannot act on. The remaining keys filter on free text — an event
+/// name, a user name, an access key id — where every value is one the field could hold, so
+/// a lookup on one is served and answers the page that value selects.
+///
+/// Each refusal is worded with the fixed sentence CloudTrail states that class with: the
+/// attribute-not-valid sentence for a boolean key's domain, and the UUID sentence for the
+/// key that names one recorded event.
+fn outside_the_domain_of(attribute: &LookupAttribute) -> Option<&'static str> {
+    let value = attribute.attribute_value.as_str();
+    match attribute.attribute_key.as_str() {
+        // The flag an event reports, rendered as the two strings it is reported as.
+        READ_ONLY_ATTRIBUTE_KEY => {
+            (!READ_ONLY_VALUES.contains(&value)).then_some(INVALID_LOOKUP_ATTRIBUTE_MESSAGE)
+        }
+        // The identifier of one recorded event, which is a UUID.
+        EVENT_ID_ATTRIBUTE_KEY => {
+            (!is_hyphenated_uuid(value)).then_some(EVENT_ID_NOT_A_UUID_MESSAGE)
+        }
+        _ => None,
+    }
+}
+
+/// The `LookupAttributeKey` whose value names ONE recorded event by its identifier.
+const EVENT_ID_ATTRIBUTE_KEY: &str = "EventId";
+
+/// How CloudTrail words an `EventId` lookup value that is not a UUID: the fixed sentence for
+/// that error class, carrying no part of the request.
+///
+/// The recorded refusal of such a value is this one sentence. It names the attribute key
+/// whose domain the value fell outside — which is what tells a client WHICH attribute of its
+/// lookup was unreadable — and quotes neither the value that was sent nor the form it should
+/// have taken, so every spelling that is not a UUID is refused with the same words.
+const EVENT_ID_NOT_A_UUID_MESSAGE: &str = "EventId must be a valid UUID.";
+
+/// How many characters the hyphenated (8-4-4-4-12) rendering of a UUID is, which is the only
+/// rendering that measures 36: the simple form is 32, the braced one 38 and the URN one 45.
+const HYPHENATED_UUID_LENGTH: usize = 36;
+
+/// Whether `value` is a UUID written in the hyphenated form, the form an `eventID` is
+/// reported in.
+///
+/// The parse is the maintained `uuid` crate's, with the LENGTH fixed at the hyphenated
+/// rendering's: `Uuid::try_parse` reads the simple form too, and a UUID written with no
+/// hyphens, wrapped in braces, prefixed as a URN, padded with a space or cut short is not
+/// the form the identifier takes. Letter case is NOT part of the form — hex reads the same
+/// in either case, and an upper-cased spelling is a well-formed UUID — while MATCHING a
+/// record stays exact ([`matches_attribute`]), so such a spelling names no event rather than
+/// being refused.
+///
+/// Distinct from `crate::state::is_minted_uuid_id`, which asks whether a value is an id this
+/// service MINTED and so admits the canonical lower-case spelling alone: here the question is
+/// only whether the caller wrote a UUID.
+fn is_hyphenated_uuid(value: &str) -> bool {
+    value.len() == HYPHENATED_UUID_LENGTH && ::uuid::Uuid::try_parse(value).is_ok()
 }
 
 /// One lookup attribute with whatever reading of its VALUE the filter needs, taken once per
@@ -683,7 +747,7 @@ fn matches_attribute(
 ) -> bool {
     let value = attribute.attribute_value.as_str();
     match attribute.attribute_key.as_str() {
-        "EventId" => event.event_id == value,
+        EVENT_ID_ATTRIBUTE_KEY => event.event_id == value,
         "EventName" => event.call.event_name == value,
         READ_ONLY_ATTRIBUTE_KEY => event.call.read_only.to_string() == value,
         "Username" => event.call.user_name.as_deref() == Some(value),
@@ -1300,7 +1364,10 @@ mod tests {
                     format!("{weighed}{}", repeated('q', PUBLISHED_MAXIMUM)),
                 ),
             ] {
-                rows.push((format!("{shape} in {weighed:?}"), "EventId", value, None));
+                // A free-text key: the rule under test is about the value's LENGTH, and the
+                // only keys whose value a length could not be are the two whose domain is a
+                // form ([`outside_the_domain_of`]).
+                rows.push((format!("{shape} in {weighed:?}"), "AccessKeyId", value, None));
             }
         }
 
@@ -1312,6 +1379,173 @@ mod tests {
                 "case {case:?} under {key:?} ({} characters): expected {expected:?}, got \
                  {sentence:?}",
                 value.chars().count(),
+            );
+        }
+    }
+
+    /// A UUID this test writes out once, so every row below is a spelling OF it rather than
+    /// of five unrelated values. Its own form is the hyphenated one.
+    const A_UUID: &str = "1a0abbc2-dfa0-46e6-885a-5ce09f2ee3ee";
+
+    /// RULE: the value of an `EventId` lookup attribute must be a UUID written in the
+    /// hyphenated form — the form an `eventID` is reported in — and every other spelling is
+    /// refused with the sentence that domain is stated with, while letter case is not part of
+    /// the form, so an upper-cased UUID is accepted (and, matching being exact, names no
+    /// event).
+    ///
+    /// The rows differ along what the rule generalises over: how the UUID is written (braced,
+    /// unhyphenated, URN-prefixed, truncated, padded, re-grouped, non-hex), where the defect
+    /// stands in the value, how long the value is, which letter case it carries, which version
+    /// and variant bits it sets, and which key carries it.
+    #[test]
+    fn an_event_id_lookup_value_is_a_hyphenated_uuid_or_it_is_refused() {
+        let simple: String = A_UUID.chars().filter(|c| *c != '-').collect();
+        // (case, the key, the value, the sentence it is refused with)
+        let rows: Vec<(String, &str, String, Option<String>)> = vec![
+            (
+                "the hyphenated form".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                A_UUID.to_string(),
+                None,
+            ),
+            (
+                "the hyphenated form upper-cased".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                A_UUID.to_uppercase(),
+                None,
+            ),
+            (
+                "the hyphenated form in mixed case".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("{}{}", A_UUID[..18].to_uppercase(), &A_UUID[18..]),
+                None,
+            ),
+            (
+                // Every bit zero: a UUID the service never mints is still a UUID.
+                "the nil UUID".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                "00000000-0000-0000-0000-000000000000".to_string(),
+                None,
+            ),
+            (
+                // Every bit one: the version and variant nibbles outside the values a v4
+                // draw sets are part of no rule about the FORM.
+                "the max UUID".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
+                None,
+            ),
+            (
+                "a version-1 UUID".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                "2c9f1b40-9e3a-11ee-b9d1-0242ac120002".to_string(),
+                None,
+            ),
+            (
+                "the braced form".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("{{{A_UUID}}}"),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "the unhyphenated form".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                simple.clone(),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "the URN form".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("urn:uuid:{A_UUID}"),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "a leading space".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!(" {A_UUID}"),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "a trailing newline".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("{A_UUID}\n"),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "the last character cut".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                A_UUID[..A_UUID.len() - 1].to_string(),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "one character too many".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("{A_UUID}e"),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                // The right length and the right characters, grouped 4-8-4-4-12.
+                "the groups re-divided".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!(
+                    "{}-{}-{}-{}-{}",
+                    &simple[..4],
+                    &simple[4..12],
+                    &simple[12..16],
+                    &simple[16..20],
+                    &simple[20..]
+                ),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "a non-hex character in the first group".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("z{}", &A_UUID[1..]),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "a non-hex character in the last group".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                format!("{}z", &A_UUID[..A_UUID.len() - 1]),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                "a value of the hyphenated length that is no UUID at all".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                repeated('q', HYPHENATED_UUID_LENGTH),
+                Some(EVENT_ID_NOT_A_UUID_MESSAGE.to_string()),
+            ),
+            (
+                // The floor is read before any key's domain, so an absent value keeps its own
+                // sentence under this key too.
+                "no characters at all".to_string(),
+                EVENT_ID_ATTRIBUTE_KEY,
+                String::new(),
+                Some(ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE.to_string()),
+            ),
+            (
+                // The form is this KEY's domain: a free-text key filters on whatever it is
+                // given.
+                "the braced form under a free-text key".to_string(),
+                "EventName",
+                format!("{{{A_UUID}}}"),
+                None,
+            ),
+            (
+                "the URN form under a free-text key".to_string(),
+                "ResourceName",
+                format!("urn:uuid:{A_UUID}"),
+                None,
+            ),
+        ];
+
+        for (case, key, value, expected) in &rows {
+            let sentence = refusal_sentence(&attribute(key, value));
+            assert_eq!(
+                sentence,
+                *expected,
+                "case {case:?} under {key:?} (value {value:?}): expected {expected:?}, got \
+                 {sentence:?}"
             );
         }
     }

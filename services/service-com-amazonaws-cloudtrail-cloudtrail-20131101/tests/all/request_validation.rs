@@ -977,9 +977,15 @@ async fn an_unusable_lookup_attribute_carries_one_of_two_fixed_sentences() {
     // of the model's own `LookupAttributeKey` enum, so a key a later revision adds is
     // served by this control too.
     for key in LOOKUP_ATTRIBUTE_KEY_VALUES {
-        // `ReadOnly` filters on the flag an event reports, which takes the two values an
-        // event reports it as; every other key filters on free text.
-        let value = if *key == "ReadOnly" { "false" } else { "CreateTrail" };
+        // Each key filters on the domain its field holds: `ReadOnly` on the flag an event
+        // reports, which takes the two values an event reports it as; `EventId` on the UUID
+        // one event is identified by (`tests/all/lookup_event_id_attribute_form.rs`); every
+        // other key on free text.
+        let value = match *key {
+            "ReadOnly" => "false",
+            "EventId" => "1a0abbc2-dfa0-46e6-885a-5ce09f2ee3ee",
+            _ => "CreateTrail",
+        };
         let reply = emulator
             .call(
                 "LookupEvents",
