@@ -10,8 +10,8 @@
 //! run LISTING and the run READ therefore answer one and the same sentence for one and the
 //! same missing job: fixed text `The job ` / ` wasn't found.` around the identifier the
 //! request carried in its `Name` path label, which is the only variable part. (The run STOP
-//! is worded in that same article form without its terminating period and interpolates the
-//! `RunId` label it addressed instead, which `stop_job_run_missing_job_wording.rs` pins.)
+//! is worded in that same article form about that same `Name` label, without its terminating
+//! period, which `stop_job_run_missing_job_wording.rs` pins.)
 //!
 //! The table spans what the rule generalises over: the form of the job name the refusal
 //! names (the modelled `JobName` bounds — `len 1..240` — a plain name, and a name carrying
@@ -19,8 +19,8 @@
 //! nothing was ever created under, and one whose job was deleted) crossed with the paging
 //! arguments the listing carries (none, and each modelled `MaxResults100` bound), because
 //! none of those may change which sentence the miss is stated in. The neighbours that must
-//! NOT be reworded are asserted beside it: the run STOP's period-less form about the run id
-//! it addressed, and the bare-kind sentence every lookup of the job itself states.
+//! NOT be reworded are asserted beside it: the run STOP's period-less form about that same
+//! job name, and the bare-kind sentence every lookup of the job itself states.
 
 use serde_json::json;
 
@@ -181,9 +181,8 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
         listed.error_message()
     );
 
-    // The run STOP words a miss of the same job without the terminating period, and names
-    // the RUN ID it addressed rather than the job name, so the listing's sentence is not
-    // its sentence.
+    // The run STOP words a miss of the same job without the terminating period, about that
+    // same job name, so the listing's sentence is not its sentence.
     let stopped = emulator
         .call(
             "POST",
@@ -193,9 +192,9 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
         .await;
     assert_eq!(
         stopped.error_message(),
-        format!("The job {run_id} wasn't found"),
-        "case \"StopJobRun of a missing job\": expected the period-less form naming the run \
-         id, got {:?}",
+        format!("The job {absent} wasn't found"),
+        "case \"StopJobRun of a missing job\": expected the period-less form naming the job, \
+         got {:?}",
         stopped.error_message()
     );
 

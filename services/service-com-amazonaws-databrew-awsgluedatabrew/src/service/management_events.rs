@@ -56,6 +56,7 @@ use service_common::management_events::{
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 use super::quoted_values::quoting_refused_values;
+use super::tag_plane_front_door::TagPlaneFrontDoor;
 
 /// The `eventSource` every record of this service carries.
 ///
@@ -213,6 +214,32 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one TAG-PLANE operation of this service audited, as the row above does, with the
+/// served call additionally fronted by the stack those operations are addressed through
+/// ([`super::tag_plane_front_door`]): a not-found refusal of an ARN this account holds no
+/// resource under names that front door's own identity rather than the shape this model
+/// declares. Every other answer of the operation passes through untouched.
+macro_rules! audited_behind_the_tag_plane {
+    (
+        $table:expr, $engine:expr,
+        $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_behind(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                $kind(),
+                |audited, _envelope| {
+                    TagPlaneFrontDoor::new(::std::boxed::Box::new(quoting_refused_values::<
+                        crate::ops::$module::$operation<Eng>,
+                    >(
+                        ::std::boxed::Box::new(audited)
+                    )))
+                },
+            );
+        )*
+    }};
+}
+
 /// Every modelled operation of this service, each constructed from the shared engine and
 /// served behind the audit recorder.
 ///
@@ -260,14 +287,11 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         list_recipes::ListRecipes => reports,
         list_rulesets::ListRulesets => reports,
         list_schedules::ListSchedules => reports,
-        list_tags_for_resource::ListTagsForResource => reports,
         publish_recipe::PublishRecipe => mutates,
         send_project_session_action::SendProjectSessionAction => mutates,
         start_job_run::StartJobRun => mutates,
         start_project_session::StartProjectSession => mutates,
         stop_job_run::StopJobRun => mutates,
-        tag_resource::TagResource => mutates,
-        untag_resource::UntagResource => mutates,
         update_dataset::UpdateDataset => mutates,
         update_profile_job::UpdateProfileJob => mutates,
         update_project::UpdateProject => mutates,
@@ -275,6 +299,14 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_recipe_job::UpdateRecipeJob => mutates,
         update_ruleset::UpdateRuleset => mutates,
         update_schedule::UpdateSchedule => mutates,
+    );
+    // The three operations the model binds at `/tags/{ResourceArn}`: audited exactly as every
+    // other row is, and fronted by the stack that answers for them.
+    audited_behind_the_tag_plane!(
+        table, engine,
+        list_tags_for_resource::ListTagsForResource => reports,
+        tag_resource::TagResource => mutates,
+        untag_resource::UntagResource => mutates,
     );
     table.finish()
 }

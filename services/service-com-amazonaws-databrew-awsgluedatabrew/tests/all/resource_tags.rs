@@ -27,7 +27,9 @@
 //!   is a bad INPUT: HTTP 400 `ValidationException` naming the member, since there is no
 //!   resource for a not-found to be about;
 //! * an ARN that DOES address a DataBrew resource this account does not hold is HTTP 404
-//!   `ResourceNotFoundException`, worded in the tag plane's own FIXED sentence — the
+//!   carrying the tag plane's own not-found identity (`NotFoundException`, the shared
+//!   tagging front door's rather than the shape this model declares, which
+//!   `tag_plane_refusal_identity.rs` pins), worded in the tag plane's own FIXED sentence: the
 //!   refusal is about the ARN, so it names neither the kind nor the name that ARN carries —
 //!   including an ARN naming a stored resource of ANOTHER kind, which this account holds
 //!   nothing of the addressed kind under.
@@ -145,6 +147,12 @@ fn resource_arn(kind: &str, name: &str) -> String {
 /// FIXED text, naming neither the kind nor the name the ARN carried, with no terminating
 /// period (`crate::state` `NotFoundForm::AddressedResourceFixed`).
 const ADDRESSED_RESOURCE_MISSING_MESSAGE: &str = "Resource was not found";
+
+/// The error-type identity the tag plane's not-found refusal carries: the shared tagging
+/// surface's own `NotFoundException`, written out here rather than read off the service, and
+/// NOT the `ResourceNotFoundException` this model declares and every name-addressed lookup
+/// keeps (`tag_plane_refusal_identity.rs` states the rule and its model evidence).
+const TAG_PLANE_NOT_FOUND: &str = "NotFoundException";
 
 /// The status a SERVED tag write or tag removal answers with: `204 No Content`, because
 /// `TagResourceResponse` and `UntagResourceResponse` declare no member at all
@@ -344,8 +352,8 @@ async fn both_arn_resource_forms_address_the_same_resource() {
 }
 
 /// An ARN that addresses a DataBrew resource this account does not hold is refused by the
-/// tag plane's own refusal: 404, `ResourceNotFoundException`, and the FIXED sentence that
-/// names neither the kind nor the name the ARN carried.
+/// tag plane's own refusal: 404, the tagging front door's `NotFoundException` identity, and
+/// the FIXED sentence that names neither the kind nor the name the ARN carried.
 ///
 /// Each kind is asked for twice: once for a name nothing was created under, and once for
 /// the name of a stored resource of ANOTHER kind, which this account holds nothing of the
@@ -379,8 +387,8 @@ async fn an_arn_addressing_no_stored_resource_is_refused_about_the_arn() {
             );
             assert_eq!(
                 listed.error_type.as_deref(),
-                Some("ResourceNotFoundException"),
-                "case {kind} / {name:?}: expected the modelled not-found code, got {:?}",
+                Some("NotFoundException"),
+                "case {kind} / {name:?}: expected the tag plane's not-found identity, got {:?}",
                 listed.error_type
             );
             assert_eq!(
@@ -730,8 +738,9 @@ async fn a_written_tag_is_reported_by_the_resources_own_read() {
 }
 
 /// A tag WRITE addressed at an ARN this account holds no resource under is refused exactly
-/// as the tag READ is — 404, `ResourceNotFoundException`, and the tag plane's own fixed
-/// sentence — and it stores nothing: the ARN still holds no resource afterwards.
+/// as the tag READ is — 404, the tagging front door's `NotFoundException` identity, and the
+/// tag plane's own fixed sentence — and it stores nothing: the ARN still holds no resource
+/// afterwards.
 #[tokio::test]
 async fn a_write_addressing_no_stored_resource_is_refused_about_the_arn() {
     let emulator = Emulator::new();
@@ -752,8 +761,8 @@ async fn a_write_addressing_no_stored_resource_is_refused_about_the_arn() {
         ] {
             assert_eq!(
                 (refused.status, refused.error_type.as_deref()),
-                (404, Some("ResourceNotFoundException")),
-                "case {operation} / {kind}: expected 404 ResourceNotFoundException for {arn}, \
+                (404, Some("NotFoundException")),
+                "case {operation} / {kind}: expected 404 {TAG_PLANE_NOT_FOUND} for {arn}, \
                  got {} {:?}",
                 refused.status,
                 refused.body

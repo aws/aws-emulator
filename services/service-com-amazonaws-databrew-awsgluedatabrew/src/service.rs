@@ -59,6 +59,10 @@ pub mod quoted_values;
 /// `LookupEvents` reports for it.
 pub mod management_events;
 
+/// The error SHAPE a not-found refusal of the TAG plane names: the shared tagging front door's
+/// own identity rather than the shape this model declares.
+pub mod tag_plane_front_door;
+
 /// The `com-amazonaws-databrew-awsgluedatabrew` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

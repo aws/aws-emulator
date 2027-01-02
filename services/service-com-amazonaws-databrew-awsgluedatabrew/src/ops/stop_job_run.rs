@@ -18,8 +18,8 @@
 //! `ResourceNotFoundException` is what a job this account does not hold is answered with,
 //! in the definite-article predicate the run-addressing sites word a job miss in
 //! ([`crate::state::not_found_message_stated_by`]), and the identifier that refusal
-//! interpolates is the `RunId` path label the stop addressed — the run the caller asked to
-//! have stopped.
+//! interpolates is the `Name` path label whose lookup failed — the JOB that could not be
+//! found, not the run id the same request carried.
 //!
 //! ## Shape of an operation
 //!
@@ -180,15 +180,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to stop. The refusal is worded in the form THIS site states a job miss in (the
         // definite-article predicate the run-addressing operations use rather than the
         // bare-kind sentence a plain job lookup states), and the one value it interpolates
-        // is the `RunId` path label the stop addressed — the run the caller asked to have
-        // stopped, not the job name whose lookup failed.
+        // is the identifier of the resource whose lookup FAILED — the `Name` path label
+        // addressing the job, not the `RunId` label the same request carries for the run
+        // under it, exactly as the sibling run-addressing sites state it.
         if !store.jobs.contains_key(&input.name) {
             return Err(StopJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::not_found_message_stated_by(
                         Self::NAME,
                         "Job",
-                        &input.run_id,
+                        &input.name,
                     )),
                 },
             )
