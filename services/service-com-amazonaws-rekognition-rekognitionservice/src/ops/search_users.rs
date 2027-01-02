@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchUsers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchUsers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchUsers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this handler does
+//!
+//! The request names the identity to search WITH — either a `FaceId` the collection holds or
+//! a `UserId` it holds a user under, one of the two and not both — and the answer reports the
+//! users of that collection that identity resembles. A user IS the faces `AssociateFaces` put
+//! on it, so the resemblance is the one measured between the searched faces and the faces
+//! each user holds, the measurement `AssociateFaces` and the search by image already decide a
+//! candidate by; the threshold, the ordering and the cap are the shared rule in
+//! [`crate::state::user_search`], so both user searches of this service agree on them. A
+//! search by a user searches with every face that user holds and does not report that user
+//! back. Nothing is written: a search reports what the store already holds.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +173,120 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchUsers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchUsersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchUsers"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchUsersErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+        let state = state.lock();
+
+        // "The request must be provided with either FaceId or UserId"
+        // (`smithy_query(query="doc",shape="SearchUsers")`): a request naming neither says
+        // nothing about what to search with, and one naming both asks for two searches, so
+        // neither identifies the search this operation performs. The model constrains each
+        // member on its own and cannot express the choice between them, so it is refused
+        // here, with the class and the wording this service refuses a request whose
+        // parameters do not identify what to work on with.
+        let searched = match (input.face_id.as_deref(), input.user_id.as_deref()) {
+            (Some(face_id), None) => Searched::Face(face_id),
+            (None, Some(user_id)) => Searched::User(user_id),
+            _ => {
+                return Err(SearchUsersErrorModeled::InvalidParameterException(
+                    crate::state::modeled_error::invalid_parameters(),
+                )
+                .into())
+            }
+        };
+
+        let collection = state.collections.get(&input.collection_id).ok_or_else(|| {
+            SearchUsersErrorModeled::ResourceNotFoundException(
+                crate::state::modeled_error::collection_id_does_not_exist(&input.collection_id),
+            )
+        })?;
+
+        // The faces the search is made with, which is where both ways of naming the identity
+        // end up: a `FaceId` names one stored face, a `UserId` every face that user holds.
+        // Either way the id has to be one the NAMED collection holds — an identity it does
+        // not hold is nothing to measure anything against.
+        let (candidates, excluded) = match searched {
+            Searched::Face(face_id) => {
+                // The collection itself exists, so what the request got wrong is the id it
+                // passed: a parameter refusal, worded as the other search from a stored face
+                // words it, and not a missing resource.
+                let face = collection.face(face_id).ok_or_else(|| {
+                    SearchUsersErrorModeled::InvalidParameterException(
+                        crate::state::modeled_error::face_id_not_in_collection(),
+                    )
+                })?;
+                (vec![&face.appearance], None)
+            }
+            Searched::User(user_id) => {
+                // The collection itself exists, so an id it holds no user under is, like a
+                // `FaceId` it does not hold, a parameter value this service rejects rather
+                // than a resource it could not find — the same answer `DeleteUser` gives an
+                // id naming no user of the collection it names.
+                let user = collection.users.get(user_id).ok_or_else(|| {
+                    SearchUsersErrorModeled::InvalidParameterException(
+                        crate::state::modeled_error::invalid_parameters(),
+                    )
+                })?;
+                (
+                    crate::state::user_search::held_appearances(collection, &user.face_ids),
+                    Some(user.user_id.as_str()),
+                )
+            }
+        };
+
+        let threshold = input
+            .user_match_threshold
+            .unwrap_or(crate::state::user_search::DEFAULT_USER_MATCH_THRESHOLD);
+        // `MaxUsers` caps how many matched users are reported. The model documents no
+        // default, so an omitted cap reports every match the answer can carry; a value that
+        // is not a cap at all (a negative one, which the modelled range 1..500 refuses at
+        // the boundary) asks for none, as this service's other caps do.
+        let max_users = input
+            .max_users
+            .map_or(crate::state::user_search::DEFAULT_MAX_USERS, |max| {
+                usize::try_from(max).unwrap_or(0)
+            });
+
+        Ok(SearchUsersOutput {
+            user_matches: Some(crate::state::user_search::users_matching(
+                collection,
+                &candidates,
+                excluded,
+                threshold,
+                max_users,
+                ::std::time::SystemTime::now(),
+            )),
+            face_model_version: Some(collection.face_model_version.clone()),
+            // The answer names what the search was made with, and it has one member per way
+            // of naming it: "the ID of a face that was used to search for matches in a
+            // collection" and "the ID of the UserID that was used to search for matches in a
+            // collection" (`smithy_query(query="operation",operation="SearchUsers")`). The
+            // one the request did not name stays absent: nothing was searched by it.
+            searched_face: match searched {
+                Searched::Face(face_id) => Some(SearchedFace {
+                    face_id: Some(face_id.to_string()),
+                }),
+                Searched::User(_) => None,
+            },
+            searched_user: match searched {
+                Searched::User(user_id) => Some(SearchedUser {
+                    user_id: Some(user_id.to_string()),
+                }),
+                Searched::Face(_) => None,
+            },
+        })
     }
+}
+
+/// Which of the two identities the request named the search to be made with.
+#[derive(Debug, Clone, Copy)]
+enum Searched<'a> {
+    /// `FaceId`: one face the collection holds.
+    Face(&'a str),
+    /// `UserId`: one user the collection holds, and so every face that user holds.
+    User(&'a str),
 }

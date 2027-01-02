@@ -14,7 +14,10 @@
 //! nothing to measure against and so matches nothing.
 //!
 //! The ordering, the threshold and the cap are one rule for every operation that searches a
-//! collection's users by a face, so they live here rather than in the handler of each.
+//! collection's users, so they live here rather than in the handler of each. The identity a
+//! search is made WITH is a set of such measured faces however it was named — the face
+//! detected in a submitted image, the one a stored `FaceId` names, or every face a named user
+//! holds — so one function decides the matches for all three.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
@@ -111,18 +114,56 @@ fn appearances_by_face_id(collection: &Collection) -> BTreeMap<&str, &FaceAppear
         .collect()
 }
 
-/// The users of `collection` that `candidate` matches: every user whose measured user match
-/// confidence reaches `threshold`, "ordered by similarity score with the highest similarity
-/// first" (`smithy_query(query="doc",shape="SearchUsersByImage")`) and capped at
-/// `max_users`, each reported with the status it carries at `now`.
+/// The appearances of the faces held under `face_ids`, in the order they are named, leaving
+/// out any id the collection no longer holds a face for.
 ///
-/// The sort is stable, so two users a candidate matches equally keep the collection's own
-/// user order between them; the cap is applied to the ordered matches, so it keeps the
-/// strongest. A user holding no face is matched by nothing: there is no confidence to
-/// compare with the threshold.
+/// It is what turns the faces of one USER into the side of a comparison: a search given a
+/// user searches with the faces that user holds, the same appearances a search by image
+/// measures off the submitted picture.
+pub fn held_appearances<'a>(
+    collection: &'a Collection,
+    face_ids: &[String],
+) -> Vec<&'a FaceAppearance> {
+    let appearances = appearances_by_face_id(collection);
+    face_ids
+        .iter()
+        .filter_map(|face_id| appearances.get(face_id.as_str()).copied())
+        .collect()
+}
+
+/// The users of `collection` that `candidate` matches; see [`users_matching`], of which this
+/// is the one-face case.
 pub fn matching_users(
     collection: &Collection,
     candidate: &FaceAppearance,
+    threshold: f32,
+    max_users: usize,
+    now: SystemTime,
+) -> Vec<UserMatch> {
+    users_matching(collection, &[candidate], None, threshold, max_users, now)
+}
+
+/// The users of `collection` that `candidates` match: every user whose measured user match
+/// confidence reaches `threshold`, "ordered by similarity score with the highest similarity
+/// first" (`smithy_query(query="doc",shape="SearchUsersByImage")`, worded the same on
+/// `SearchUsers`) and capped at `max_users`, each reported with the status it carries at
+/// `now`.
+///
+/// `candidates` is the identity being searched WITH — one face for a search by image, every
+/// face a user holds for a search by that user — and a user matches it as closely as it
+/// matches the nearest of them, which is the same rule that decides how a candidate matches
+/// a user holding several faces ([`user_match_confidence`]). `excluded` names a user the
+/// answer does not report, which is the user a search by user searched with: how a user
+/// resembles itself is not a match it was asked for.
+///
+/// The sort is stable, so two users the candidates match equally keep the collection's own
+/// user order between them; the cap is applied to the ordered matches, so it keeps the
+/// strongest. A user holding no face is matched by nothing: there is no confidence to
+/// compare with the threshold.
+pub fn users_matching(
+    collection: &Collection,
+    candidates: &[&FaceAppearance],
+    excluded: Option<&str>,
     threshold: f32,
     max_users: usize,
     now: SystemTime,
@@ -131,13 +172,19 @@ pub fn matching_users(
     let mut matches: Vec<UserMatch> = collection
         .users
         .values()
+        .filter(|user| excluded.is_none_or(|excluded| excluded != user.user_id))
         .filter_map(|user| {
             let held: Vec<&FaceAppearance> = user
                 .face_ids
                 .iter()
                 .filter_map(|face_id| appearances.get(face_id.as_str()).copied())
                 .collect();
-            let confidence = user_match_confidence(candidate, held)?;
+            let confidence = candidates
+                .iter()
+                .filter_map(|candidate| user_match_confidence(candidate, held.iter().copied()))
+                .fold(None, |best: Option<f32>, measured| {
+                    Some(best.map_or(measured, |best| best.max(measured)))
+                })?;
             (confidence >= threshold).then(|| UserMatch {
                 similarity: Some(confidence),
                 user: Some(MatchedUser {
