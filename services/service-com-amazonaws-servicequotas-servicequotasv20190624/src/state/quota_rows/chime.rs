@@ -94,6 +94,17 @@ fn chime_meetings_api_rate(code: &str, api_name: &str, requests_per_second: f64)
 /// the Voice Connectors of ONE Voice Connector group (`L-FA2B043C`) — and the sentence
 /// published for the per-meeting video-stream plane (`L-AC1D2091`), which states the streams
 /// published BY ATTENDEES in a meeting.
+///
+/// It states the quota two further codes name and the facts published under each: the Voice
+/// Connectors of the REGION (`L-8EE806B4`, three of them, raisable, with the name — whose
+/// trailing space is the service's own — and the sentence it publishes for the plane) and the
+/// `BatchCreateAttendees` BURST allowance of the meetings plane (`L-98193B78`, twenty
+/// additional requests and NOT adjustable), so each is published below under its own code. It
+/// states the SENTENCE published under three codes whose quota is already published here as
+/// well — the `ListTagsForResource` rate (`L-E79A53C7`, which this service words as the
+/// requests one BURST may carry rather than as a rate), the provisioned phone numbers
+/// (`L-32405DBA`) and the concurrent meetings (`L-9F286451`) — so those three rows now carry
+/// the sentence published under their own code rather than the plane's wording chosen here.
 pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
     vec![
         // The UnTagResource rate of the meetings plane. SOURCE: the recorded listing of
@@ -121,9 +132,7 @@ pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
             5.0,
         )
         .code("L-32405DBA")
-        .describe(
-            "The maximum number of phone numbers that you can provision for this account.",
-        ),
+        .describe("The maximum number of provisioned phone numbers you can have in this account"),
         chime_meetings_api_burst_rate("L-398B2BD6", "DeleteAttendee", 20.0),
         chime_meetings_api_rate("L-3BB10AA7", "TagResource", 10.0),
         // The `DeleteMeeting` rate of the meetings plane, published under this code at ten
@@ -198,16 +207,29 @@ pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
              that can be created is governed by the KVS service quota: Number of video \
              streams.",
         ),
+        // The VOICE CONNECTORS of the REGION: a plain count of the connectors the account
+        // holds there, published under this code at three and as raisable, beside the count of
+        // the connectors ONE GROUP may hold (`L-FA2B043C` below). SOURCE: the recorded listing
+        // of this code, which states its name — whose TRAILING SPACE is the service's own, the
+        // way the voice plane's sentence below carries one — its limit and the sentence it
+        // publishes for the plane, worded without a closing stop.
+        quota("Amazon Chime SDK SIP trunking and voice - Voice Connectors ", 3.0)
+            .code("L-8EE806B4")
+            .describe(
+                "The maximum number of Voice Connectors you can have in the current AWS Region",
+            ),
+        // The `BatchCreateAttendees` burst allowance, published under this code at twenty
+        // additional requests and as NOT adjustable — the figure and the adjustability the
+        // recorded listing states for it.
+        chime_meetings_api_burst_rate("L-98193B78", "BatchCreateAttendees", 20.0),
         // The CONCURRENT MEETING plane of the meetings feature: how many meetings the
         // account may run at once, published under this code at two hundred and fifty and as
-        // raisable. Its sentence is not among the data available here, so the row words the
-        // plane its name names in this service's per-account voice, the way the media-pipeline
-        // plane above is worded, and is replaced the moment that sentence is sourced.
+        // raisable, with the sentence the recorded listing states under the code — which words
+        // the plane as the ACTIVE meetings the account may create.
         quota(format!("{CHIME_MEETINGS_PLANE} - Concurrent meeting quota"), 250.0)
             .code("L-9F286451")
             .describe(
-                "The maximum number of concurrent meetings that you can run for this \
-                 account.",
+                "The maximum number of active Amazon Chime SDK meetings that you can create.",
             ),
         // The VIDEO plane of ONE meeting: how many streams its attendees may publish at
         // once, a plain count published as adjustable. SOURCE: the recorded listing of this
@@ -252,8 +274,14 @@ pub(in crate::state) fn chime_quotas() -> Vec<QuotaRow> {
              the specified account.",
         ),
         // The `ListTagsForResource` rate of the meetings plane, published under this code at
-        // twenty requests a second.
-        chime_meetings_api_rate("L-E79A53C7", "ListTagsForResource", 20.0),
+        // twenty requests a second. Its SENTENCE is the one the recorded listing states under
+        // the code, which words the allowance as the requests one BURST may carry rather than
+        // as the steady rate the class's sentence states, so the row carries its own text
+        // rather than the class's.
+        chime_meetings_api_rate("L-E79A53C7", "ListTagsForResource", 20.0).describe(
+            "The maximum number of ListTagsForResource requests that you can send in one burst \
+             in this account in the current Region.",
+        ),
         // The meetings plane's management rate, published across every meeting
         // management API rather than per operation, and published as NOT adjustable the
         // way the burst allowances of the same plane are. Its sentence states the rate of

@@ -75,17 +75,6 @@ macro_rules! application_signals_rate {
     };
 }
 
-/// The sentence Amazon Chime words a per-API request-rate row of its meetings plane with.
-macro_rules! chime_meetings_rate {
-    ($api:literal) => {
-        concat!(
-            "The maximum rate of ",
-            $api,
-            " requests that you can send in this account in the current Region."
-        )
-    };
-}
-
 /// One published row: the code, and the facts the service publishes under it.
 struct Row {
     service_code: &'static str,
@@ -213,7 +202,13 @@ fn rows() -> Vec<Row> {
             value: Some(20.0),
             unit: Some("None"),
             adjustable: false,
-            description: Some(chime_meetings_rate!("ListTagsForResource")),
+            // The recorded listing words THIS code's sentence as the requests one BURST may
+            // carry rather than as the steady rate the rest of this plane's rate rows are
+            // worded with, so the row carries its own published text.
+            description: Some(
+                "The maximum number of ListTagsForResource requests that you can send in one \
+                 burst in this account in the current Region.",
+            ),
             period: None,
             metric: None,
         },

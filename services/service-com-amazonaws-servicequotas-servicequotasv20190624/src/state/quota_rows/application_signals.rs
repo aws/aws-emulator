@@ -76,7 +76,14 @@ fn application_signals_request_rate(code: &str, api_name: &str, per_second: f64)
 /// available here carry the rate this service publishes for the SOURCED sibling of their own
 /// plane, named at the call site.
 ///
-/// The six remaining codes that listing reports name operations no source available here
+/// It states the operation three further codes throttle, and the rate published under two of
+/// them: `L-B7AF0347` is the `DeleteGroupingConfiguration` rate, at TEN requests a second,
+/// `L-692A17A9` the `GetServiceLevelObjective` rate, at FIVE, and `L-A1810D82` the
+/// `ListServiceLevelObjectiveExclusionWindows` rate. Each is published below under its own
+/// code; the one whose own figure is not among the data available here carries the rate this
+/// service publishes for the SOURCED siblings of its own plane, named at the call site.
+///
+/// The three remaining codes that listing reports name operations no source available here
 /// states, and the throttled operation is what every member of a row of this class is built
 /// from, so those are left to the default-quota-set gap rather than published under a guessed
 /// operation.
@@ -95,6 +102,10 @@ pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
                  region.",
             ),
         application_signals_request_rate("L-661F9404", "ListEntityEvents", 10.0),
+        // The SLO plane's single READ, published under this code at five requests a second —
+        // the rate this service publishes its SLO plane at, read for this code rather than
+        // carried from a neighbour.
+        application_signals_request_rate("L-692A17A9", "GetServiceLevelObjective", 5.0),
         // The `ListServices` rate. Its own published figure is not among the data available
         // here, so the row carries the rate this service publishes for the sourced LIST
         // rows of the same plane — `ListEntityEvents` above and `ListServiceDependencies`
@@ -114,10 +125,24 @@ pub(in crate::state) fn application_signals_quotas() -> Vec<QuotaRow> {
         // chosen here, and it is replaced the moment its own figure is sourced.
         application_signals_request_rate("L-7A9D456C", "UntagResource", 5.0),
         application_signals_request_rate("L-7AB759D6", "UpdateServiceLevelObjective", 5.0),
+        // The EXCLUSION-WINDOW listing of the SLO plane. SOURCE: the recorded listing of this
+        // code, which states the operation it throttles; its own published figure is not among
+        // the data available here, so the row carries the rate this service publishes for the
+        // SOURCED rows of the same plane (`ListServiceLevelObjectives` and
+        // `BatchUpdateExclusionWindows` below, five requests a second) rather than a number
+        // chosen here, and it is replaced the moment its own figure is sourced.
+        application_signals_request_rate(
+            "L-A1810D82",
+            "ListServiceLevelObjectiveExclusionWindows",
+            5.0,
+        ),
         application_signals_request_rate("L-A3B40D72", "ListServiceDependencies", 10.0),
         application_signals_request_rate("L-A755C830", "BatchUpdateExclusionWindows", 5.0),
         application_signals_request_rate("L-A7EC90F1", "GetService", 10.0),
         application_signals_request_rate("L-B4EFDB9E", "ListServiceLevelObjectives", 5.0),
+        // The GROUPING-CONFIGURATION delete of the discovery plane, published under this code
+        // at the ten requests a second the recorded listing states for it.
+        application_signals_request_rate("L-B7AF0347", "DeleteGroupingConfiguration", 10.0),
         // The `BatchGetServiceLevelObjectiveBudgetReport` rate, at the ten requests a second
         // the recorded listing publishes under this code.
         application_signals_request_rate(

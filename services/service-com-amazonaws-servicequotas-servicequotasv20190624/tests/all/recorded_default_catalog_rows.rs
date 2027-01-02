@@ -2292,8 +2292,8 @@ const ROWS: &[Row] = &[
         value: 750.0,
         unit: "None",
         adjustable: false,
-        description: "The number of days conversation history in a folder is retained \
-                      before deletion.",
+        description: "The number of days conversation history in a folder is retained before \
+                      deletion.",
         period: None,
         metric: Metric::None,
         context: None,
@@ -2357,10 +2357,13 @@ const ROWS: &[Row] = &[
         metric: Metric::None,
         context: None,
     },
-    // quicksight — the total SIZE the files uploaded to ONE SPACE may reach, a code this
-    // catalog published no row at all for: the recording states its name, its limit, the
-    // gigabytes it is measured in and its adjustability, and no sentence, so the row carries
-    // the sized-plane form of this service's own sourced siblings.
+    // quicksight — three planes the recording states a code for that this catalog published no
+    // row at all for: the total SIZE the files uploaded to ONE SPACE may reach (the recording
+    // states its name, its limit, the gigabytes it is measured in, its adjustability and the
+    // sentence it publishes for it), the CONCURRENT EXECUTIONS one Amazon Quick Automate
+    // trigger may run and the REFERENCE DOCUMENTS one chat agent may carry. The members that
+    // recording does not state are the form this service's own sourced sibling of the same
+    // shape is published in.
     Row {
         service_code: "quicksight",
         service_name: "Amazon QuickSight",
@@ -2369,8 +2372,35 @@ const ROWS: &[Row] = &[
         value: 1.0,
         unit: "Gigabytes",
         adjustable: false,
-        description: "The maximum total size in gigabytes (GBs) of all files uploaded to a \
-                      space.",
+        description: "The maximum size in gigabytes (GBs) of all files uploaded to a space.",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-027ECCA8",
+        quota_name: "Amazon Quick Automate Maximum Concurrent Executions per Trigger",
+        value: 20.0,
+        unit: "None",
+        adjustable: false,
+        description: "Maximum number of concurrent executions allowed per trigger in Amazon \
+                      Quick Automate",
+        period: None,
+        metric: Metric::None,
+        context: None,
+    },
+    Row {
+        service_code: "quicksight",
+        service_name: "Amazon QuickSight",
+        quota_code: "L-226BD4AC",
+        quota_name: "Maximum number of reference documents per chat agent",
+        value: 20.0,
+        unit: "None",
+        adjustable: false,
+        description: "The maximum number of reference documents that can be attached to a chat \
+                      agent.",
         period: None,
         metric: Metric::None,
         context: None,
