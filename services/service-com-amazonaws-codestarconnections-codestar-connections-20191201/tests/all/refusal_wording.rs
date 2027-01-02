@@ -32,6 +32,9 @@ use super::connection_lifecycle::{
     error_code, error_message, connection_not_found_message, Emulator, ACCOUNT_ID, PROVIDER_TYPES,
     REGION,
 };
+// The crate's one reader of a resource's tags, which asserts the read itself succeeded and
+// sorts what it reports; the suites below read it from there rather than holding a copy.
+use super::repository_link_lifecycle::tags_of as reported_tags;
 
 /// What `CreateConnection` answers a request that names neither `ProviderType` nor
 /// `HostArn`, as a LITERAL: the point of asserting it is to pin what a client reads, so it
@@ -1346,6 +1349,496 @@ async fn an_absent_connection_refusal_is_one_fixed_sentence() {
                  absence, got {left:?} and {right:?}"
             );
         }
+    }
+}
+
+/// The requirement a clause states at a member holding TAG KEYS, as a LITERAL: every
+/// constraint the element shape declares, nested in the wrapper AWS nests one in.
+///
+/// The set is `TagKey`'s own declaration (`smithy_query(query="shape", shape="TagKey")`:
+/// `@length 1..128`, `@pattern ".*"`), in the order such a clause states it — the length
+/// maximum, its minimum, then the expression. Written out rather than read back off the model
+/// the service states it from: the point of asserting it is to pin what a client reads.
+const TAG_KEY_ELEMENT_SET: &str = "Member must satisfy constraint: [Member must have length \
+     less than or equal to 128, Member must have length greater than or equal to 1, Member \
+     must satisfy regular expression pattern: .*]";
+
+/// The requirement a clause states for a value that does not satisfy the open expression a tag's
+/// own members carry, as a LITERAL, for the members reported at their own path.
+const OPEN_EXPRESSION_REQUIREMENT: &str = "Member must satisfy regular expression pattern: .*";
+
+/// The expression the model declares for a tag operation's `ResourceArn`
+/// (`smithy_query(query="shape", shape="AmazonResourceName")`), as a clause of this service
+/// quotes it: as the model writes it, anchors included — the connection-scoped expression this
+/// service advertises is for a `ConnectionArn` member and for that member alone.
+const ARN_PATTERN: &str = r"^arn:aws(-[\w]+)*:.+:.+:[0-9]{12}:.+$";
+
+/// A connection carrying `tags`, created and tagged through the API, and its ARN.
+async fn tagged_connection(emulator: &Emulator, case: &str, tags: Value) -> String {
+    let arn = emulator
+        .create(
+            case,
+            json!({ "ConnectionName": "tagged", "ProviderType": PROVIDER_TYPES[0] }),
+        )
+        .await;
+    let (status, response) = emulator
+        .call(
+            "TagResource",
+            json!({ "ResourceArn": &arn, "Tags": tags }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected TagResource to answer 200, got {status} {response:?}"
+    );
+    arn
+}
+
+/// RULE: a value a member's modelled expression does not account for END TO END is refused as
+/// invalid input before the handler runs, and a constraint one of a collection's ELEMENTS broke
+/// is stated ONCE at the collection member — quoting the collection the request carried and
+/// nesting the element shape's whole declared set. Because the request is refused in full,
+/// nothing it asked for is applied: every key that travelled in the rejected batch is still on
+/// the resource afterwards.
+///
+/// The rows span what the rule generalises over: which line terminator the offending key
+/// carries (each of the five the grammar names) and where in the key it sits (inside, at the
+/// end, at the start), beside a key that is ONLY a terminator — every one of them a value the
+/// `@pattern` of a tag key admits under the boundary's own search and does not account for as a
+/// whole.
+#[tokio::test]
+async fn a_tag_key_the_open_expression_cannot_account_for_is_refused_in_full() {
+    let emulator = Emulator::new();
+    let arn = tagged_connection(
+        &emulator,
+        "the tagged connection",
+        json!([
+            { "Key": "retire-me", "Value": "alpha" },
+            { "Key": "keep-me", "Value": "beta" },
+        ]),
+    )
+    .await;
+    let held = vec![
+        ("keep-me".to_string(), "beta".to_string()),
+        ("retire-me".to_string(), "alpha".to_string()),
+    ];
+
+    // (case, the offending key)
+    let rows: [(&str, String); 7] = [
+        ("a line feed inside the key", "line\nbreak".to_string()),
+        ("a line feed at the end of the key", "trailing\n".to_string()),
+        ("a line feed at the start of the key", "\nleading".to_string()),
+        ("a key that is only a line feed", "\n".to_string()),
+        ("a carriage return", "line\rbreak".to_string()),
+        ("the line separator", "line\u{2028}break".to_string()),
+        ("the paragraph separator", "line\u{2029}break".to_string()),
+    ];
+
+    for (case, offending) in rows {
+        let keys = vec!["retire-me".to_string(), offending.clone()];
+        let (status, response) = emulator
+            .call(
+                "UntagResource",
+                json!({ "ResourceArn": &arn, "TagKeys": keys }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the batch refused as invalid, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_message(&response),
+            one_validation_error(
+                &format!("[{}]", keys.join(", ")),
+                "tagKeys",
+                TAG_KEY_ELEMENT_SET,
+            ),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
+        // The other half of the rule: a refused batch mutated nothing, so the valid key that
+        // shared it is still on the resource with its original value.
+        assert_eq!(
+            reported_tags(&emulator, case, &arn).await,
+            held,
+            "case {case:?}: expected the refused batch to have removed nothing"
+        );
+    }
+
+    // The positive control: a batch every key of which the expression accounts for is applied,
+    // so the refusals above are about those keys and not about the call.
+    let (status, response) = emulator
+        .call(
+            "UntagResource",
+            json!({ "ResourceArn": &arn, "TagKeys": ["retire-me"] }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "expected a batch of admitted keys to be applied, got {status} {response:?}"
+    );
+    assert_eq!(
+        reported_tags(&emulator, "the applied batch", &arn).await,
+        vec![("keep-me".to_string(), "beta".to_string())],
+        "expected the admitted batch to have removed exactly its own key"
+    );
+}
+
+/// RULE: the clause a collection's elements earn is the element shape's WHOLE declared set at
+/// the collection member, whichever of that shape's constraints the request broke — so a key
+/// outside its declared length reads the same clause as one the expression cannot account for,
+/// and that batch mutates nothing either.
+///
+/// The rows span the element shape's other declared constraint and both of its published
+/// bounds: a key under the `@length` minimum, one at it, one at the maximum, and one a single
+/// character past it (`smithy_query(query="shape", shape="TagKey")`).
+#[tokio::test]
+async fn a_tag_key_outside_its_declared_length_reads_the_same_collection_clause() {
+    let emulator = Emulator::new();
+    let arn = tagged_connection(
+        &emulator,
+        "the tagged connection",
+        json!([{ "Key": "retire-me", "Value": "alpha" }]),
+    )
+    .await;
+    let held = vec![("retire-me".to_string(), "alpha".to_string())];
+
+    // (case, the key, whether the batch is refused)
+    let rows: [(&str, String, bool); 4] = [
+        ("a key under the published minimum (0)", String::new(), true),
+        ("a key one character past the maximum (129)", "k".repeat(129), true),
+        ("a key at the published minimum (1)", "k".to_string(), false),
+        ("a key at the published maximum (128)", "k".repeat(128), false),
+    ];
+
+    for (case, key, refused) in rows {
+        let keys = vec!["retire-me".to_string(), key.clone()];
+        let (status, response) = emulator
+            .call(
+                "UntagResource",
+                json!({ "ResourceArn": &arn, "TagKeys": keys }),
+            )
+            .await;
+        if !refused {
+            // A key the element shape admits but the resource does not carry is not an error:
+            // the request's effect is that the key is absent afterwards, and the valid key it
+            // travelled with is removed.
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected an admitted key to be applied, got {status} \
+                 {response:?}"
+            );
+            assert_eq!(
+                reported_tags(&emulator, case, &arn).await,
+                Vec::new(),
+                "case {case:?}: expected the applied batch to have removed the key it named"
+            );
+            // Put the resource back the way the next row expects it.
+            let (status, response) = emulator
+                .call(
+                    "TagResource",
+                    json!({
+                        "ResourceArn": &arn,
+                        "Tags": [{ "Key": "retire-me", "Value": "alpha" }],
+                    }),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the tag to be restored, got {status} {response:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the batch refused as invalid, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_message(&response),
+            one_validation_error(
+                &format!("[{}]", keys.join(", ")),
+                "tagKeys",
+                TAG_KEY_ELEMENT_SET,
+            ),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
+        assert_eq!(
+            reported_tags(&emulator, case, &arn).await,
+            held,
+            "case {case:?}: expected the refused batch to have removed nothing"
+        );
+    }
+}
+
+/// RULE: the requirement is the MEMBER's, not one operation's — every member of this model
+/// carrying the open expression is held to it, at whatever depth the request carries it, and a
+/// refused request writes nothing. A value the expression DOES account for, however unusual its
+/// characters, is admitted.
+///
+/// The rows span the surfaces that take such a member: a tag's key and a tag's value, reached
+/// inside the structure a tag list holds, on the operation that tags an existing resource and on
+/// the one that creates a resource with tags; and a host's name and provider endpoint, reached
+/// as members of the input itself (`smithy_query(query="shape",
+/// shape="Tag,HostName,Url")`).
+#[tokio::test]
+async fn every_member_carrying_the_open_expression_is_held_to_it() {
+    let emulator = Emulator::new();
+    let arn = tagged_connection(
+        &emulator,
+        "the tagged connection",
+        json!([{ "Key": "keep-me", "Value": "beta" }]),
+    )
+    .await;
+    let held = vec![("keep-me".to_string(), "beta".to_string())];
+    let host_endpoint = "https://host.example.com";
+    // The host the update row addresses: the refusal is taken before the handler, so the host
+    // only has to exist for the request to be about its endpoint rather than about an absent
+    // resource.
+    let host_arn = emulator.create_host("update-target").await;
+
+    // (case, operation, body, the member path the clause is stated at, the refused value)
+    let rows: Vec<(&str, &str, Value, &str, &str)> = vec![
+        (
+            "a tag key added to an existing resource",
+            "TagResource",
+            json!({
+                "ResourceArn": &arn,
+                "Tags": [
+                    { "Key": "fine", "Value": "v" },
+                    { "Key": "line\nbreak", "Value": "v" },
+                ],
+            }),
+            "tags.2.member.key",
+            "line\nbreak",
+        ),
+        (
+            "a tag value added to an existing resource",
+            "TagResource",
+            json!({
+                "ResourceArn": &arn,
+                "Tags": [{ "Key": "fine", "Value": "line\nbreak" }],
+            }),
+            "tags.1.member.value",
+            "line\nbreak",
+        ),
+        (
+            "a tag key a connection is created with",
+            "CreateConnection",
+            json!({
+                "ConnectionName": "tagged-at-create",
+                "ProviderType": PROVIDER_TYPES[0],
+                "Tags": [{ "Key": "line\nbreak", "Value": "v" }],
+            }),
+            "tags.1.member.key",
+            "line\nbreak",
+        ),
+        (
+            "a host's name",
+            "CreateHost",
+            json!({
+                "Name": "line\nbreak",
+                "ProviderType": PROVIDER_TYPES[0],
+                "ProviderEndpoint": host_endpoint,
+            }),
+            "name",
+            "line\nbreak",
+        ),
+        (
+            "a host's provider endpoint",
+            "CreateHost",
+            json!({
+                "Name": "a-host",
+                "ProviderType": PROVIDER_TYPES[0],
+                "ProviderEndpoint": "https://host.example.com\n",
+            }),
+            "providerEndpoint",
+            "https://host.example.com\n",
+        ),
+        (
+            "a host's provider endpoint on an update",
+            "UpdateHost",
+            json!({
+                "HostArn": &host_arn,
+                "ProviderEndpoint": "https://moved.example.com\n",
+            }),
+            "providerEndpoint",
+            "https://moved.example.com\n",
+        ),
+        (
+            "a tag key a host is created with",
+            "CreateHost",
+            json!({
+                "Name": "tagged-host",
+                "ProviderType": PROVIDER_TYPES[0],
+                "ProviderEndpoint": host_endpoint,
+                "Tags": [{ "Key": "line\nbreak", "Value": "v" }],
+            }),
+            "tags.1.member.key",
+            "line\nbreak",
+        ),
+        (
+            "a tag key a repository link is created with",
+            "CreateRepositoryLink",
+            json!({
+                "ConnectionArn": &arn,
+                "OwnerId": "an-owner",
+                "RepositoryName": "a-repository",
+                "Tags": [{ "Key": "line\nbreak", "Value": "v" }],
+            }),
+            "tags.1.member.key",
+            "line\nbreak",
+        ),
+    ];
+
+    for (case, operation, body, member, value) in rows {
+        let (status, response) = emulator.call(operation, body).await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the value refused as invalid, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_message(&response),
+            one_validation_error(value, member, OPEN_EXPRESSION_REQUIREMENT),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
+    }
+
+    // Nothing any refused request asked for was written: the resource still carries exactly the
+    // tag it was created with, and neither refused create registered a record.
+    assert_eq!(
+        reported_tags(&emulator, "after every refusal", &arn).await,
+        held,
+        "expected the refused tag writes to have changed nothing"
+    );
+    let (status, listed) = emulator.call("ListConnections", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected ListConnections to answer 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        listed["Connections"].as_array().map(Vec::len),
+        Some(1),
+        "expected only the connection this suite created, got {listed:?}"
+    );
+    let (status, listed) = emulator.call("ListHosts", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected ListHosts to answer 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        listed["Hosts"].as_array().map(Vec::len),
+        Some(1),
+        "expected only the host this test created, got {listed:?}"
+    );
+    let (status, listed) = emulator.call("ListRepositoryLinks", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected ListRepositoryLinks to answer 200, got {status} {listed:?}"
+    );
+    assert_eq!(
+        listed["RepositoryLinks"].as_array().map(Vec::len),
+        Some(0),
+        "expected the refused link create to have registered nothing, got {listed:?}"
+    );
+    // The endpoint the refused update named was not written either.
+    let host = emulator.get_host("after the refused update", &host_arn).await;
+    assert_eq!(
+        host["ProviderEndpoint"].as_str(),
+        Some("https://update-target.example.com"),
+        "expected the refused update to have changed nothing, got {host:?}"
+    );
+
+    // The positive control: the class is the line terminators and nothing else, so a value
+    // carrying other unusual characters is admitted and the call is served.
+    for (case, body) in [
+        (
+            "a host name carrying a tab",
+            json!({
+                "Name": "two\tcolumns",
+                "ProviderType": PROVIDER_TYPES[0],
+                "ProviderEndpoint": host_endpoint,
+            }),
+        ),
+        (
+            "a host name outside ASCII",
+            json!({
+                "Name": "хост",
+                "ProviderType": PROVIDER_TYPES[0],
+                "ProviderEndpoint": host_endpoint,
+            }),
+        ),
+    ] {
+        let (status, response) = emulator.call("CreateHost", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the admitted value to be served, got {status} {response:?}"
+        );
+    }
+}
+
+/// RULE: a request that breaks a constraint the boundary applies AND one this service's
+/// validator applies over the whole value is ONE counted refusal with a clause for each — the
+/// members stated in the order the input shape declares them, each clause worded exactly as the
+/// same service words it when it is the only clause there is.
+///
+/// The rows span where the second clause sits: a member the boundary refuses for its expression
+/// and one it refuses for its length, each beside a tag key only the whole-value class refuses.
+#[tokio::test]
+async fn a_request_breaking_both_classes_is_one_counted_refusal() {
+    let emulator = Emulator::new();
+    let offending = "line\nbreak";
+    let tag_keys_clause = format!(
+        "Value '[retire-me, {offending}]' at 'tagKeys' failed to satisfy constraint: \
+         {TAG_KEY_ELEMENT_SET}"
+    );
+    // An ARN the member's expression admits and its `@length` maximum (1,011) does not, one
+    // character past that maximum — and far past the framework's own echo ceiling, so the clause
+    // about it also pins that the value half is still restored in full.
+    let prefix = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/");
+    let long_arn = format!("{prefix}{}", "a".repeat(1012 - prefix.len()));
+
+    // (case, the ResourceArn the request carries, the clause it earns)
+    let rows: Vec<(&str, String, String)> = vec![
+        (
+            "an ARN outside the member's expression",
+            "not-an-arn".to_string(),
+            format!(
+                "Value 'not-an-arn' at 'resourceArn' failed to satisfy constraint: Member must \
+                 satisfy regular expression pattern: {ARN_PATTERN}"
+            ),
+        ),
+        (
+            "an ARN past the member's length maximum",
+            long_arn.clone(),
+            format!(
+                "Value '{long_arn}' at 'resourceArn' failed to satisfy constraint: Member must \
+                 have length less than or equal to 1011"
+            ),
+        ),
+    ];
+
+    for (case, resource_arn, first) in rows {
+        let (status, response) = emulator
+            .call(
+                "UntagResource",
+                json!({
+                    "ResourceArn": resource_arn,
+                    "TagKeys": ["retire-me", offending],
+                }),
+            )
+            .await;
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the request refused as invalid, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_message(&response),
+            format!("2 validation errors detected: {first}; {tag_keys_clause}"),
+            "case {case:?}: wrong refusal message in {response:?}"
+        );
     }
 }
 

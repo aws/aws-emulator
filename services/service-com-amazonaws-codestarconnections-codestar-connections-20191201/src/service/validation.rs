@@ -277,6 +277,17 @@ fn is_this_services_own(violation: &Violation) -> bool {
     }
 }
 
+/// The clause this service words ITSELF for `violation`, and `None` for one the framework's own
+/// clause states — the same two classes [`refused`] restates, asked one violation at a time.
+///
+/// For the layer that states a whole refusal where the REQUEST is still in hand
+/// ([`super::applied_patterns`]): that layer has clauses this seam cannot state (a collection's,
+/// which quotes the collection a member held) and has to word every OTHER clause exactly as this
+/// seam words it, so it asks here rather than growing a second wording of the same two classes.
+pub(crate) fn stated_clause(violation: &Violation) -> Option<String> {
+    is_this_services_own(violation).then(|| clause(violation))
+}
+
 /// The `ValidationException` message for a refused request: AWS's envelope
 /// (`N validation error(s) detected: `) over one clause per violation, in the order the walk
 /// found them — the framework's own envelope, joined by the shared reading of it.

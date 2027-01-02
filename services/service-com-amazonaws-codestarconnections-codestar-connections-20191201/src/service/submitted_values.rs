@@ -37,6 +37,14 @@
 //! this model declares is `CreateSyncConfiguration`'s `RoleArn` and the repository-link
 //! surface's `EncryptionKeyArn` (1,024 characters), which the shared ceiling
 //! (`service_common::validation::MAX_RESTORED_ECHO`, 16 KiB) already quotes whole.
+//!
+//! # The operations served behind a second layer
+//!
+//! The same table wires the operations whose input can carry a value of the open expression
+//! this service's validator measures against the WHOLE value behind
+//! [`super::applied_patterns`] as well, in FRONT of this wrapper — see that module for the
+//! rules and for which operations those are. A request that layer has nothing to say about
+//! reaches this wrapper untouched, so nothing above changes for any of them.
 
 use ::service_common::quoted_refusals::QuotedRefusals;
 use ::smithy_server_runtime::{ErasedOperation, OperationRoutingTable};
@@ -59,6 +67,30 @@ macro_rules! quoting_submitted_values {
     };
 }
 
+/// The same wiring as [`quoting_submitted_values`], with the operation served behind the
+/// layer that applies the open expression of this model to the WHOLE value and states a
+/// collection's clause at the collection member ([`super::applied_patterns`]) as well.
+///
+/// The layer stands in FRONT of [`QuotedRefusals`] and hands it every request it has nothing
+/// to say about, so an operation served here answers exactly as it did before for every other
+/// refusal — the restored value half included.
+macro_rules! applying_the_open_expression {
+    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                stringify!($operation),
+                ::std::boxed::Box::new(
+                    super::applied_patterns::ApplyingTheOpenExpression::new::<
+                        crate::ops::$module::$operation<Eng>,
+                    >(::std::boxed::Box::new(QuotedRefusals::restoring_elided_values(
+                        crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                    ))),
+                ) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+}
+
 /// This service's modelled operations, each built from the SHARED engine and served behind
 /// [`QuotedRefusals`].
 pub(crate) fn operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> OperationRoutingTable {
@@ -66,9 +98,6 @@ pub(crate) fn operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
     quoting_submitted_values!(
         table,
         engine,
-        create_connection::CreateConnection,
-        create_host::CreateHost,
-        create_repository_link::CreateRepositoryLink,
         create_sync_configuration::CreateSyncConfiguration,
         delete_connection::DeleteConnection,
         delete_host::DeleteHost,
@@ -87,12 +116,25 @@ pub(crate) fn operations<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Opera
         list_repository_sync_definitions::ListRepositorySyncDefinitions,
         list_sync_configurations::ListSyncConfigurations,
         list_tags_for_resource::ListTagsForResource,
-        tag_resource::TagResource,
-        untag_resource::UntagResource,
-        update_host::UpdateHost,
         update_repository_link::UpdateRepositoryLink,
         update_sync_blocker::UpdateSyncBlocker,
         update_sync_configuration::UpdateSyncConfiguration,
+    );
+    // The operations whose input can carry a value of the open expression this service's
+    // validator measures against the whole value, or a collection whose elements carry one:
+    // the tag surface (`Tags`, whose `Tag` declares it on both of its members, and
+    // `UntagResource`'s `TagKeys`, whose elements are tag keys) and the host surface (a host's
+    // `Name` and `ProviderEndpoint`). Read off this crate's `OPERATIONS.md`; every other
+    // operation declares an expression the boundary applies as published.
+    applying_the_open_expression!(
+        table,
+        engine,
+        create_connection::CreateConnection,
+        create_host::CreateHost,
+        create_repository_link::CreateRepositoryLink,
+        tag_resource::TagResource,
+        untag_resource::UntagResource,
+        update_host::UpdateHost,
     );
     table
 }

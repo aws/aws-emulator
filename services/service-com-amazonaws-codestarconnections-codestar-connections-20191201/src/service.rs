@@ -48,6 +48,12 @@ pub(crate) mod validation;
 /// which the wording seam above cannot restore.
 mod submitted_values;
 
+/// The modelled expression this service's validator holds a member to over the WHOLE value,
+/// applied to the requests of the operations that can carry one — and the clause such a
+/// refusal states about a collection's elements. Read from the per-operation layer, the one
+/// place the request is still in hand.
+mod applied_patterns;
+
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
