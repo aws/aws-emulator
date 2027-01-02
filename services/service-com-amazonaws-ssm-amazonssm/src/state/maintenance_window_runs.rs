@@ -41,7 +41,15 @@
 //! a window whose schedule names a single instant ALREADY BEHIND the clock is owed its run for
 //! ([`super::maintenance_windows::MaintenanceWindowRecord::missed_first_occurrence`]): a one-time
 //! `at(...)` names no later occurrence to wait for, so reading that series forward alone would
-//! leave such a window never running at all. Every occurrence AFTER the first is
+//! leave such a window never running at all. Either way that FIRST occurrence is brought forward
+//! only once the window has work to run: a window nothing is registered with has nothing to bring
+//! forward, and an empty run of the only occurrence a one-time schedule ever names would be the
+//! window's one run — the work a client registers a moment later would then never run at all. An
+//! occurrence the clock HAS reached opens its run whatever is registered, and the work registered
+//! with the window by the instant that run hands its first priority group over is work that run
+//! takes on
+//! ([`ComAmazonawsSsmAmazonssmState::dispatch_what_a_run_has_not_handed_over`]). Every occurrence
+//! AFTER the first is
 //! waited out exactly as the schedule states it, and the occurrences still ahead of the clock are
 //! read where a client reads what it is waiting for: the window's upcoming executions
 //! ([`crate::ops::describe_maintenance_window_schedule`]). A window with nothing registered to
@@ -800,6 +808,10 @@ impl ComAmazonawsSsmAmazonssmState {
     /// finished, however long it is before a caller asks.
     pub fn advance_maintenance_windows(&mut self, now: SystemTime) {
         self.open_due_maintenance_window_runs(now);
+        // The work a run that has handed NOTHING over still takes on, which was owed at the same
+        // instant whether or not anybody called
+        // ([`Self::dispatch_what_a_run_has_not_handed_over`]).
+        self.dispatch_what_a_run_has_not_handed_over();
         // What the WORK each dispatch handed to the serving service has come to, read off that
         // service's own record of it ([`super::maintenance_window_dispatch`]): a dispatch lasts
         // as long as that work does, so this is read BEFORE the runs are settled.
@@ -885,20 +897,7 @@ impl ComAmazonawsSsmAmazonssmState {
                 // does — it simply dispatches nothing, so its run holds no task execution and
                 // settles on its own progression alone
                 // ([`Self::settle_maintenance_window_runs`]).
-                let mut tasks: Vec<MaintenanceWindowTaskRecord> = self
-                    .maintenance_window_tasks_of(&region, &window_id)
-                    .into_iter()
-                    .cloned()
-                    .collect();
-                // "The priority of the task in the maintenance window […] the lower the
-                // number the higher the priority" (`MaintenanceWindowTask$Priority`), with
-                // the order they were registered in breaking a tie.
-                tasks.sort_by(|left, right| {
-                    left.priority
-                        .cmp(&right.priority)
-                        .then_with(|| left.registered_at.cmp(&right.registered_at))
-                        .then_with(|| left.window_task_id.cmp(&right.window_task_id))
-                });
+                let tasks = self.maintenance_window_tasks_in_dispatch_order(&region, &window_id);
                 // The search resumes past the last occurrence this window already holds a run
                 // for, so one occurrence opens one run however often this is materialised; the
                 // window's own ACTIVATION is read by the series itself
@@ -947,15 +946,27 @@ impl ComAmazonawsSsmAmazonssmState {
                     // ([`super::maintenance_windows::MaintenanceWindowRecord::missed_first_occurrence`]).
                     // A one-time schedule names a single occurrence, so a window whose work arrives
                     // once that instant has passed has no later occurrence to wait for, and reading
-                    // its series forward alone would skip the only occurrence it ever named. A run
-                    // exists to run the window's TASKS, so an occurrence already behind the window
-                    // owes one only once something is registered to run at it — while one still
-                    // ahead is brought forward whatever is registered, what is registered deciding
-                    // what the run dispatches rather than whether it opens.
-                    let first_occurrence = match scheduled.first().copied() {
-                        Some(occurrence) => Some(occurrence),
-                        None if tasks.is_empty() => None,
-                        None => window.missed_first_occurrence(searches_after),
+                    // its series forward alone would skip the only occurrence it ever named.
+                    //
+                    // A run exists to run the window's TASKS, so the FIRST occurrence — the one
+                    // this emulator brings forward rather than waiting out — owes a run only once
+                    // something is registered to run at it, wherever that occurrence stands: a
+                    // window nothing is registered with has no work to bring forward, and an
+                    // occurrence it opened an EMPTY run of would be one the window never runs its
+                    // work at, since one occurrence opens one run and a one-time `at(...)` names no
+                    // later occurrence to wait for. What is registered still decides what a run of
+                    // an occurrence the CLOCK has reached dispatches rather than whether it opens
+                    // (the branch above), which is why a window created inside an occurrence of its
+                    // own schedule opens its run there whatever is registered with it — and the
+                    // work a client registers before that run hands its first priority group over
+                    // is taken on by that run ([`Self::dispatch_what_a_run_has_not_handed_over`]).
+                    let first_occurrence = if tasks.is_empty() {
+                        None
+                    } else {
+                        match scheduled.first().copied() {
+                            Some(occurrence) => Some(occurrence),
+                            None => window.missed_first_occurrence(searches_after),
+                        }
                     };
                     if let Some((occurrence, opened_at)) =
                         first_occurrence.zip(first_run_owed_at(window, work_from, now))
@@ -1048,9 +1059,74 @@ impl ComAmazonawsSsmAmazonssmState {
         occurrence: SystemTime,
         opened_at: SystemTime,
     ) {
-        let phases = RunPhases::of(opened_at, priority_groups(tasks.iter().map(|task| task.priority)));
         let window_execution_id =
             self.mint_maintenance_window_run_id(super::ID_KIND_MAINTENANCE_WINDOW_EXECUTION);
+        let task_execution_ids = self.record_maintenance_window_run_dispatches(
+            region,
+            window_id,
+            &window_execution_id,
+            tasks,
+            opened_at,
+        );
+        self.insert_maintenance_window_execution(MaintenanceWindowExecutionRecord {
+            window_execution_id,
+            window_id: window_id.to_string(),
+            region: region.to_string(),
+            started_at: opened_at,
+            ended_at: None,
+            status: EXECUTION_STATUS_PENDING.to_string(),
+            status_details: None,
+            task_execution_ids,
+            cancelled_at: None,
+            occurrence,
+        });
+    }
+
+    /// The tasks registered with `window_id` in the order a run of it DISPATCHES them.
+    ///
+    /// "The priority of the task in the maintenance window […] the lower the number the higher
+    /// the priority" (`MaintenanceWindowTask$Priority`), with the order they were registered in
+    /// breaking a tie — the one reading of that order, so a run opened for an occurrence and a
+    /// run that takes its work on later ([`Self::dispatch_what_a_run_has_not_handed_over`])
+    /// dispatch the same tasks in the same order.
+    #[must_use]
+    fn maintenance_window_tasks_in_dispatch_order(
+        &self,
+        region: &str,
+        window_id: &str,
+    ) -> Vec<MaintenanceWindowTaskRecord> {
+        let mut tasks: Vec<MaintenanceWindowTaskRecord> = self
+            .maintenance_window_tasks_of(region, window_id)
+            .into_iter()
+            .cloned()
+            .collect();
+        tasks.sort_by(|left, right| {
+            left.priority
+                .cmp(&right.priority)
+                .then_with(|| left.registered_at.cmp(&right.registered_at))
+                .then_with(|| left.window_task_id.cmp(&right.window_task_id))
+        });
+        tasks
+    }
+
+    /// Record the dispatches of `tasks` on the run `window_execution_id` of `window_id`, and
+    /// answer the task execution ids in the order they were dispatched.
+    ///
+    /// Every record below the run is written here: one task execution per task dispatched —
+    /// carrying what that registered task states, so a read of the task execution reports the
+    /// task that ran rather than anything made up for it — and one invocation per target that
+    /// dispatch reached ([`invocation_targets`]). Each stands at the instant the run hands its
+    /// priority group over, so the statuses are the ones the run held THERE; how far each has
+    /// got from there is settled by the clock ([`Self::settle_maintenance_window_runs`]).
+    fn record_maintenance_window_run_dispatches(
+        &mut self,
+        region: &str,
+        window_id: &str,
+        window_execution_id: &str,
+        tasks: &[MaintenanceWindowTaskRecord],
+        opened_at: SystemTime,
+    ) -> Vec<String> {
+        let phases = RunPhases::of(opened_at, priority_groups(tasks.iter().map(|task| task.priority)));
         let mut task_execution_ids: Vec<String> = Vec::new();
         for task in tasks {
             // The priority group this task falls into is what decides WHEN it was
@@ -1094,7 +1170,7 @@ impl ComAmazonawsSsmAmazonssmState {
                     InvocationIds {
                         window_id,
                         window_task_id: &task.window_task_id,
-                        window_execution_id: &window_execution_id,
+                        window_execution_id,
                         task_execution_id: &task_execution_id,
                         invocation_id: &invocation_id,
                         window_target_id: window_target_id.as_deref(),
@@ -1107,7 +1183,7 @@ impl ComAmazonawsSsmAmazonssmState {
                 self.insert_maintenance_window_execution_task_invocation(
                     MaintenanceWindowExecutionTaskInvocationRecord {
                         region: region.to_string(),
-                        window_execution_id: window_execution_id.clone(),
+                        window_execution_id: window_execution_id.to_string(),
                         task_execution_id: task_execution_id.clone(),
                         invocation_id,
                         // The id of the action in the service the task names is that
@@ -1140,7 +1216,7 @@ impl ComAmazonawsSsmAmazonssmState {
             }
             self.insert_maintenance_window_execution_task(MaintenanceWindowExecutionTaskRecord {
                 region: region.to_string(),
-                window_execution_id: window_execution_id.clone(),
+                window_execution_id: window_execution_id.to_string(),
                 task_execution_id: task_execution_id.clone(),
                 window_task_id: Some(task.window_task_id.clone()),
                 task_arn: task.task_arn.clone(),
@@ -1164,18 +1240,66 @@ impl ComAmazonawsSsmAmazonssmState {
             });
             task_execution_ids.push(task_execution_id);
         }
-        self.insert_maintenance_window_execution(MaintenanceWindowExecutionRecord {
-            window_execution_id,
-            window_id: window_id.to_string(),
-            region: region.to_string(),
-            started_at: opened_at,
-            ended_at: None,
-            status: EXECUTION_STATUS_PENDING.to_string(),
-            status_details: None,
-            task_execution_ids,
-            cancelled_at: None,
-            occurrence,
-        });
+        task_execution_ids
+    }
+
+    /// Take on, for every run this store holds that has handed NOTHING over, the work that was
+    /// registered with its window by the instant that run hands its first priority group over.
+    ///
+    /// A run dispatches the window's tasks, and WHICH tasks those are is settled when the run hands
+    /// its highest-priority group over — one span after it opened ([`RUN_STEP`]) — so a run that
+    /// has handed nothing over has settled nothing: the work registered with the window before that
+    /// instant is work that run dispatches. A window created INSIDE an occurrence of its own
+    /// schedule opens the run of that occurrence at the create
+    /// ([`super::maintenance_windows::MaintenanceWindowRecord::first_run_searches_after`]), which is
+    /// before a client that creates a window and then registers its work has registered any;
+    /// without this that run would dispatch nothing at all, and — since one occurrence opens one run
+    /// and a one-time `at(...)` names no later occurrence — the registered task would never run
+    /// while the window reported a successful run of work nothing performed.
+    ///
+    /// WHICH tasks those are is read off the clock and the store alone — the instant each task was
+    /// registered against the instant the run dispatches — so it does not depend on whether anybody
+    /// was reading when the run opened: a task registered after that dispatch instant is the NEXT
+    /// run's, and a run that already HOLDS task executions has handed its list over and keeps it. A
+    /// run a cancel has reached dispatches nothing more either — "cancels any tasks in the window
+    /// that haven't already starting running" (`CancelMaintenanceWindowExecution`).
+    fn dispatch_what_a_run_has_not_handed_over(&mut self) {
+        let holding_nothing: Vec<(String, String)> = self
+            .maintenance_window_executions
+            .iter()
+            .filter(|(_, run)| run.task_execution_ids.is_empty() && run.cancelled_at.is_none())
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in holding_nothing {
+            let Some(run) = self.maintenance_window_executions.get(&key) else {
+                continue;
+            };
+            let region = run.region.clone();
+            let window_id = run.window_id.clone();
+            let window_execution_id = run.window_execution_id.clone();
+            let opened_at = run.started_at;
+            // The instant this run hands its first group over: the work registered with the window
+            // by then is the work it dispatches.
+            let dispatches_at = opened_at.checked_add(RUN_STEP).unwrap_or(opened_at);
+            let tasks: Vec<MaintenanceWindowTaskRecord> = self
+                .maintenance_window_tasks_in_dispatch_order(&region, &window_id)
+                .into_iter()
+                .filter(|task| task.registered_at <= dispatches_at)
+                .collect();
+            if tasks.is_empty() {
+                continue;
+            }
+            let task_execution_ids = self.record_maintenance_window_run_dispatches(
+                &region,
+                &window_id,
+                &window_execution_id,
+                &tasks,
+                opened_at,
+            );
+            if let Some(run) = self.maintenance_window_executions.get_mut(&key) {
+                run.task_execution_ids = task_execution_ids;
+            }
+        }
     }
 
     /// The phases the run `window_execution_id` of `region` has reached, given the instant it
