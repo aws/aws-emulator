@@ -482,8 +482,12 @@ async fn a_history_read_answers_about_the_key_asked_for_whatever_recorders_exist
         {
             match account_state {
                 "a service-linked recorder" => {
+                    // The create is the linked service's own call ("This operation can
+                    // only be called by the Amazon Web Services service linked to the
+                    // configuration recorder").
                     emulator
-                        .ok(
+                        .ok_as_service(
+                            SERVICE_LINKED_PRINCIPALS[0],
                             "PutServiceLinkedConfigurationRecorder",
                             &json!({ "ServicePrincipal": SERVICE_LINKED_PRINCIPALS[0] }),
                         )

@@ -132,15 +132,15 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// account already holds was created for.
     ///
     /// A principal naming none of them names no recorder AT ALL — a value that is no
-    /// service principal of Config's is one such value — so a read asked to resolve a
+    /// service principal of Config's is one such value — so an operation asked to resolve a
     /// recorder from it is refused as a request that is not valid, leaving
-    /// `NoSuchConfigurationRecorderException`, and the empty narrowing, for a principal
-    /// Config COULD link a recorder to and this account holds none of.
+    /// `NoSuchConfigurationRecorderException` for a principal Config COULD link a recorder
+    /// to and this account holds none of.
     ///
-    /// `DeleteServiceLinkedConfigurationRecorder` asks a NARROWER question of the same
-    /// value — which recorder it may be asked to delete by principal, where the service
-    /// linked only through a connector is one it holds no recorder for until a connector
-    /// carries one — so that operation states its own, as its recorded refusal shows.
+    /// One question, asked by every operation that resolves a recorder from a
+    /// `ServicePrincipal`: the recorder reads and
+    /// `DeleteServiceLinkedConfigurationRecorder` alike, so a value one of them calls no
+    /// service principal of Config's cannot be a recorder to another.
     pub fn links_a_configuration_recorder(&self, service_principal: &str) -> bool {
         super::supports_service_linked_recording(service_principal)
             || super::supports_third_party_service_linked_recording(service_principal)

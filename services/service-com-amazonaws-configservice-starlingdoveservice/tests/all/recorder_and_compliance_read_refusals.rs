@@ -155,10 +155,13 @@ async fn put_customer_managed(emulator: &Emulator, name: &str) {
 }
 
 /// Create the service-linked recorder of `service_principal` and answer its
-/// `(name, arn)`.
+/// `(name, arn)` — the way the service it is linked to creates one, which is the only
+/// caller that operation admits ("This operation can only be called by the Amazon Web
+/// Services service linked to the configuration recorder").
 async fn put_service_linked(emulator: &Emulator, service_principal: &str) -> (String, String) {
     let created = emulator
-        .ok(
+        .ok_as_service(
+            service_principal,
             "PutServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": service_principal }),
         )

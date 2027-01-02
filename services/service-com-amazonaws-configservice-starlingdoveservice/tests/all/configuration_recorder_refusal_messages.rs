@@ -104,7 +104,32 @@ async fn refusal(
     body: &Value,
     expected_code: &str,
 ) -> String {
-    let (status, parsed) = emulator.call(operation, body).await;
+    stated(emulator.call(operation, body).await, case, operation, expected_code)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal` names
+/// — the only caller the service-linked configuration recorder surface admits ("This
+/// operation can only be called by the Amazon Web Services service linked to the
+/// configuration recorder").
+async fn refusal_as_service(
+    emulator: &Emulator,
+    case: &str,
+    service_principal: &str,
+    operation: &str,
+    body: &Value,
+    expected_code: &str,
+) -> String {
+    stated(
+        emulator.call_as_service(service_principal, operation, body).await,
+        case,
+        operation,
+        expected_code,
+    )
+}
+
+/// The message `answered` carried, once it is HTTP 400 with `expected_code`.
+fn stated(answered: (u16, Value), case: &str, operation: &str, expected_code: &str) -> String {
+    let (status, parsed) = answered;
     let code = parsed
         .get("__type")
         .and_then(Value::as_str)
@@ -120,10 +145,12 @@ async fn refusal(
 }
 
 /// Create the service-linked configuration recorder of `service_principal` and answer
-/// the name Config assigned it.
+/// the name Config assigned it — the way the service it is linked to creates one, which is
+/// the only caller that operation admits.
 async fn put_service_linked(emulator: &Emulator, service_principal: &str) -> String {
     let created = emulator
-        .ok(
+        .ok_as_service(
+            service_principal,
             PUT_SERVICE_LINKED,
             &json!({ "ServicePrincipal": service_principal }),
         )
@@ -145,9 +172,10 @@ async fn the_duplicate_service_linked_conflict_states_the_condition_and_quotes_n
         let emulator = Emulator::new();
         put_service_linked(&emulator, service_principal).await;
 
-        let message = refusal(
+        let message = refusal_as_service(
             &emulator,
             case,
+            service_principal,
             PUT_SERVICE_LINKED,
             &json!({ "ServicePrincipal": service_principal }),
             "ConflictException",

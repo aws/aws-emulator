@@ -138,11 +138,27 @@ impl Emulator {
         operation: &str,
         body: &Value,
     ) -> (u16, Value) {
+        self.call_invoked_by(None, signing_name, target_prefix, json_version, operation, body)
+            .await
+    }
+
+    /// The same, where `invoking` names the emulated service that made the call \u2014 the
+    /// statement a service of this emulator puts on a request it makes for a caller
+    /// (`service_common::invoking_service`), which nothing a client sends can carry.
+    async fn call_invoked_by(
+        &self,
+        invoking: Option<&str>,
+        signing_name: &str,
+        target_prefix: &str,
+        json_version: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let authorization = format!(
             "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/\
              aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef"
         );
-        let request = http::Request::builder()
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
@@ -151,7 +167,14 @@ impl Emulator {
                 "content-type",
                 format!("application/x-amz-json-{json_version}"),
             )
-            .header("x-amz-target", format!("{target_prefix}.{operation}"))
+            .header("x-amz-target", format!("{target_prefix}.{operation}"));
+        if let Some(principal) = invoking {
+            builder = builder.extension(service_common::invoking_service::InvokingService {
+                principal: principal.to_string(),
+                acting_as: None,
+            });
+        }
+        let request = builder
             .body(bytes::Bytes::from(body.to_string()))
             .expect("the test request is well formed");
         let response = self.router.dispatch(request).await;
@@ -172,6 +195,33 @@ impl Emulator {
         assert_eq!(
             status, 200,
             "{operation}: expected HTTP 200, got {status} with {parsed}"
+        );
+        parsed
+    }
+
+    /// A Config call made BY the Amazon Web Services service `service_principal` names,
+    /// required to answer 200 — the only caller the service-linked configuration recorder
+    /// management surface admits ("This operation can only be called by the Amazon Web
+    /// Services service linked to the configuration recorder").
+    pub(crate) async fn config_as_service(
+        &self,
+        service_principal: &str,
+        operation: &str,
+        body: &Value,
+    ) -> Value {
+        let (status, parsed) = self
+            .call_invoked_by(
+                Some(service_principal),
+                "config",
+                "StarlingDoveService",
+                "1.1",
+                operation,
+                body,
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "{operation} as {service_principal}: expected HTTP 200, got {status} with {parsed}"
         );
         parsed
     }

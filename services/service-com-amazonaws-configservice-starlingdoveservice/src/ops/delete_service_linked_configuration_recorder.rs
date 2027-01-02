@@ -12,6 +12,10 @@
 //! recorder is `DeleteConfigurationRecorder`'s, so an ARN naming it names no recorder
 //! of this operation.
 //!
+//! The recorder belongs to the service it is linked to, so this call is THAT SERVICE'S to
+//! make: a request a client made itself is refused `AccessDeniedException` with nothing
+//! removed ([`crate::state::called_by_the_linked_service`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,7 +179,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(crate::state::STATE_UNAVAILABLE)
         })?;
@@ -189,20 +192,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ServicePrincipal can be specified").
         let selector = match (input.arn, input.service_principal) {
             (Some(arn), None) => Selector::Arn(arn),
-            (None, Some(service_principal)) => {
-                // Config names a service-linked recorder after the service it is
-                // linked to, so a value that names no Amazon Web Services service
-                // names no recorder either, and is a bad request rather than a missing
-                // resource (`ValidationException`: "You have provided a service
-                // principal for service-linked configuration recorder that is not
-                // valid").
-                if crate::state::service_linked_recorder_name(&service_principal).is_none() {
-                    return Err(validation(crate::state::invalid_service_principal_message(
-                        &service_principal,
-                    )));
-                }
-                Selector::ServicePrincipal(service_principal)
-            }
+            (None, Some(service_principal)) => Selector::ServicePrincipal(service_principal),
             (Some(_), Some(_)) => return Err(validation(BOTH_SELECTORS.to_string())),
             (None, None) => return Err(validation(NO_SELECTOR.to_string())),
         };
@@ -210,29 +200,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         // Config resolves ONE service-linked configuration recorder from the service
-        // principal the request carried, and a principal it links no recorder to
-        // resolves none at all: neither a service this account can ask Config for a
-        // recorder for ([`crate::state::supports_service_linked_recording`]) nor one a
-        // recorder this account holds was created for. That is a request to correct
-        // rather than a recorder this account could hold and does not, so it is refused
-        // the way the model states it (`ValidationException`: "You have provided a
-        // service principal for service-linked configuration recorder that is not
-        // valid") with the sentence worded for the DIMENSION the request selected by —
-        // which quotes nothing of the value. A lookup by ARN is unaffected: an ARN names
-        // a recorder rather than a service, so its absence is the recorder Config cannot
-        // find.
+        // principal the request carried, and a principal it links no recorder to at all
+        // resolves none: neither a service this account can ask Config for a recorder for
+        // nor one a recorder this account holds was created for
+        // ([`crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState::links_a_configuration_recorder`]).
+        // That is a request to correct rather than a recorder this account could hold and
+        // does not, so it is refused the way the model states it (`ValidationException`:
+        // "You have provided a service principal for service-linked configuration recorder
+        // that is not valid") with the sentence worded for the DIMENSION the request
+        // selected by — which quotes nothing of the value. A lookup by ARN is unaffected:
+        // an ARN names a recorder rather than a service, so its absence is the recorder
+        // Config cannot find.
         if let Selector::ServicePrincipal(service_principal) = &selector {
-            // The question this operation asks of a principal is NARROWER than the one a
-            // recorder READ asks ([`crate::state::ComAmazonawsConfigserviceStarlingdoveserviceState::links_a_configuration_recorder`]):
-            // a service Config records a third-party provider's resources for has no
-            // recorder to delete until a connector carries one, which is why that service
-            // is refused here and merely narrows a read to nothing.
-            let links_a_recorder = crate::state::supports_service_linked_recording(
-                service_principal,
-            ) || store.recorders.values().any(|recorder| {
-                recorder.service_principal.as_deref() == Some(service_principal.as_str())
-            });
-            if !links_a_recorder {
+            if !store.links_a_configuration_recorder(service_principal) {
                 return Err(validation(
                     crate::state::UNRECOGNIZED_RECORDER_SERVICE_PRINCIPAL_MESSAGE.to_string(),
                 ));
@@ -253,8 +233,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     recorder.service_principal.as_deref() == Some(service_principal.as_str())
                 }
             })
-            .map(|recorder| recorder.name.clone());
-        let Some(name) = named else {
+            .map(|recorder| (recorder.name.clone(), recorder.service_principal.clone()));
+
+        // WHICH Amazon Web Services service the recorder this request names belongs to, or
+        // `None` where it names no service-linked recorder at all. A service principal
+        // names the service itself — one Config links a recorder to, the check above having
+        // refused every other value — whether or not this account holds its recorder yet;
+        // an ARN names a recorder rather than a service, so the service is the one the
+        // recorder it resolves to was created for.
+        let owning_service = match &selector {
+            Selector::ServicePrincipal(service_principal) => Some(service_principal.clone()),
+            Selector::Arn(_) => named
+                .as_ref()
+                .and_then(|(_, service_principal)| service_principal.clone()),
+        };
+
+        // A service-linked configuration recorder belongs to the service it is linked to
+        // rather than to the account, and the delete that takes it away is that service's
+        // to call — the rule the create surface states ("This operation can only be called
+        // by the Amazon Web Services service linked to the configuration recorder",
+        // `smithy_query(query="doc", shape="PutThirdPartyServiceLinkedConfigurationRecorder")`)
+        // and recorded behaviour shows this operation refusing a direct caller by. The
+        // question is asked of the service the request NAMES, before this account is asked
+        // whether it holds that service's recorder: a recorder the linked service has not
+        // created yet is still not this caller's to delete. An ARN that names no
+        // service-linked recorder names no such service, and falls to the lookup below.
+        if let Some(service_principal) = &owning_service {
+            if !crate::state::called_by_the_linked_service(ctx, service_principal) {
+                return Err(crate::scaffolded::Scaffolded::caller_is_not_the_owning_service(
+                    crate::state::SERVICE_LINKED_RECORDER_MANAGEMENT_DENIED_MESSAGE,
+                ));
+            }
+        }
+
+        let Some((name, _)) = named else {
             return Err(
                 DeleteServiceLinkedConfigurationRecorderErrorModeled::NoSuchConfigurationRecorderException(
                     NoSuchConfigurationRecorderException {

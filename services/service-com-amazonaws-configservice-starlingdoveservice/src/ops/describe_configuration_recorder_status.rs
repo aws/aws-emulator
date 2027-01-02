@@ -297,11 +297,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `ServicePrincipal` selects the service-linked recorders
-        // `PutServiceLinkedConfigurationRecorder` creates; a principal that DOES link a
-        // recorder narrows the list rather than naming one, so a service this account
-        // holds no recorder for yet gets an empty list — "no recorder is linked to that
-        // service", not "no such recorder".
+        // `ServicePrincipal` selects the service-linked recorder Config created for that
+        // service, and Config resolves ONE recorder from it: a principal this account holds
+        // no service-linked recorder for resolves none, which is the recorder Config cannot
+        // find from the service principal it was given rather than a successful read of
+        // nothing — the same not-found verdict a name or an ARN naming no recorder gets,
+        // stated for the dimension the request selected by.
         if let Some(service_principal) = input.service_principal.as_deref() {
             let linked: Vec<&str> = store
                 .recorders
@@ -317,6 +318,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_deref()
                     .is_some_and(|name| linked.contains(&name))
             });
+            if selected.is_empty() {
+                return Err(
+                    DescribeConfigurationRecorderStatusErrorModeled::NoSuchConfigurationRecorderException(
+                        NoSuchConfigurationRecorderException {
+                            message: Some(
+                                crate::state::no_such_configuration_recorder_message(
+                                    crate::state::RecorderSelector::ServicePrincipal,
+                                ),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
         }
 
         Ok(DescribeConfigurationRecorderStatusOutput {

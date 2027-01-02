@@ -965,6 +965,41 @@ async fn assert_refused(
     );
 }
 
+/// Require that `operation` with `body` was refused with the 400 `ValidationException`
+/// `expected_message` states, for a call made BY the Amazon Web Services service
+/// `service_principal` names — the only caller the service-linked configuration recorder
+/// surface admits ("This operation can only be called by the Amazon Web Services service
+/// linked to the configuration recorder"), so a case about the TAGS such a create carries
+/// makes its call that way.
+async fn assert_refused_as_service(
+    emulator: &Emulator,
+    case: &str,
+    service_principal: &str,
+    operation: &str,
+    body: &Value,
+    expected_message: &str,
+) {
+    let (status, parsed) = emulator
+        .call_as_service(service_principal, operation, body)
+        .await;
+    let code = parsed
+        .get("__type")
+        .and_then(Value::as_str)
+        .map(|wire| wire.rsplit('#').next().unwrap_or(wire).to_string())
+        .unwrap_or_else(|| format!("<no __type in {parsed}>"));
+    let message = parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        (status, code.as_str(), message.as_str()),
+        (400, VALIDATION_EXCEPTION, expected_message),
+        "case {case:?}: expected {operation} to answer HTTP 400 {VALIDATION_EXCEPTION} \
+         {expected_message:?}, got {status} {code} {message:?}"
+    );
+}
+
 /// One row of the refused-content table: the case, the list the request carries, and
 /// the message Config refuses it with.
 type RefusedListCase = (&'static str, Tags, &'static str);
@@ -1181,9 +1216,10 @@ async fn a_create_carrying_a_reserved_or_repeated_key_is_refused_and_creates_not
         let mut linked = json!({ "ServicePrincipal": SERVICE_LINKED_PRINCIPALS[0] });
         linked["Tags"] = tag_list(&list);
         let case = format!("{row} on PutServiceLinkedConfigurationRecorder");
-        assert_refused(
+        assert_refused_as_service(
             &emulator,
             &case,
+            SERVICE_LINKED_PRINCIPALS[0],
             "PutServiceLinkedConfigurationRecorder",
             &linked,
             expected_message,

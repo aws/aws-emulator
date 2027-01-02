@@ -32,7 +32,7 @@
 
 use serde_json::{json, Value};
 
-use crate::config_connectors::refusal;
+use crate::config_connectors::{refusal, refusal_as_service};
 use crate::config_setup_and_rule_loop::Emulator;
 use crate::config_write_path_validation::{recording_emulator, resource_config};
 
@@ -377,22 +377,28 @@ async fn a_service_linked_recorder_refusal_names_the_dimension_the_request_used(
     ] {
         let emulator = Emulator::new();
         if create_first {
+            // The create and the delete are the linked service's own calls ("This
+            // operation can only be called by the Amazon Web Services service linked to
+            // the configuration recorder").
             emulator
-                .ok(
+                .ok_as_service(
+                    principal,
                     "PutServiceLinkedConfigurationRecorder",
                     &json!({ "ServicePrincipal": principal }),
                 )
                 .await;
             emulator
-                .ok(
+                .ok_as_service(
+                    principal,
                     "DeleteServiceLinkedConfigurationRecorder",
                     &json!({ "ServicePrincipal": principal }),
                 )
                 .await;
         }
 
-        let (status, code, message) = refusal(
+        let (status, code, message) = refusal_as_service(
             &emulator,
+            principal,
             "DeleteServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": principal }),
         )
@@ -459,13 +465,15 @@ async fn a_service_linked_recorder_refusal_names_the_dimension_the_request_used(
     // about the recorder the request named and not about the operation.
     let emulator = Emulator::new();
     emulator
-        .ok(
+        .ok_as_service(
+            LINKED_PRINCIPAL,
             "PutServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": LINKED_PRINCIPAL }),
         )
         .await;
     emulator
-        .ok(
+        .ok_as_service(
+            LINKED_PRINCIPAL,
             "DeleteServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": LINKED_PRINCIPAL }),
         )

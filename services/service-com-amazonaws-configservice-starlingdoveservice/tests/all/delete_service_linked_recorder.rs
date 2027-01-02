@@ -24,10 +24,17 @@
 //! 4. a request carrying both selectors, or neither, is the modelled
 //!    `ValidationException` ("You must specify exactly one of Arn or
 //!    ServicePrincipal") and removes nothing;
-//! 5. a `ServicePrincipal` that names no Amazon Web Services service is the modelled
-//!    `ValidationException` rather than a missing resource;
+//! 5. a `ServicePrincipal` that names no Amazon Web Services service resolves no recorder
+//!    either, so it is that same refusal, stated without quoting the value;
 //! 6. deleting a third-party service-linked recorder leaves the connector it recorded
 //!    through in place, and that connector can carry the service's recorder again.
+//!
+//! The create and the delete are both reserved to the service the recorder is linked to
+//! ("This operation can only be called by the Amazon Web Services service linked to the
+//! configuration recorder"), so every case that asks for or removes a recorder makes the
+//! call the way that service makes it (`Emulator::ok_as_service`);
+//! `service_linked_recorder_caller_identity.rs` pins the refusal a caller that is not it
+//! gets.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_configservice_starlingdoveservice::state::{
@@ -101,7 +108,7 @@ async fn put_service_linked(
             .map(|(key, value)| json!({ "Key": key, "Value": value }))
             .collect();
     }
-    let created = emulator.ok(PUT, &request).await;
+    let created = emulator.ok_as_service(service_principal, PUT, &request).await;
     let arn = created["Arn"]
         .as_str()
         .unwrap_or_else(|| panic!("{PUT} must answer an Arn, got {created}"))
@@ -196,7 +203,35 @@ async fn refused_with(
     body: &Value,
     expected_code: &str,
 ) -> String {
-    let (status, parsed) = emulator.call(operation, body).await;
+    refusal(emulator.call(operation, body).await, case, operation, expected_code)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal`
+/// names — which is the only caller the service-linked recorder management surface admits,
+/// so a case about WHICH recorder a selector names makes its call that way.
+async fn refused_with_as_service(
+    emulator: &Emulator,
+    case: &str,
+    service_principal: &str,
+    body: &Value,
+    expected_code: &str,
+) -> String {
+    refusal(
+        emulator.call_as_service(service_principal, DELETE, body).await,
+        case,
+        DELETE,
+        expected_code,
+    )
+}
+
+/// The message `answered` carried, once it is the refusal `expected_code` with HTTP 400.
+fn refusal(
+    answered: (u16, Value),
+    case: &str,
+    operation: &str,
+    expected_code: &str,
+) -> String {
+    let (status, parsed) = answered;
     let code = parsed
         .get("__type")
         .and_then(Value::as_str)
@@ -209,6 +244,25 @@ async fn refused_with(
          with body {parsed}"
     );
     error_message(&parsed)
+}
+
+/// Require that this account holds no service-linked configuration recorder for
+/// `service_principal` any more: Config resolves ONE recorder from that member, so both
+/// recorder reads answer the recorder they cannot find rather than a list of none.
+async fn no_recorder_for(emulator: &Emulator, case: &str, service_principal: &str) {
+    for read in [
+        "DescribeConfigurationRecorders",
+        "DescribeConfigurationRecorderStatus",
+    ] {
+        refused_with(
+            emulator,
+            case,
+            read,
+            &json!({ "ServicePrincipal": service_principal }),
+            "NoSuchConfigurationRecorderException",
+        )
+        .await;
+    }
 }
 
 /// The ARN of the customer managed configuration recorder this account holds, created
@@ -267,7 +321,11 @@ async fn a_delete_removes_the_one_service_linked_recorder_it_names() {
         );
 
         let deleted = emulator
-            .ok(DELETE, &delete_request(selector, &arn, service_principal))
+            .ok_as_service(
+                service_principal,
+                DELETE,
+                &delete_request(selector, &arn, service_principal),
+            )
             .await;
         assert_eq!(
             deleted,
@@ -277,16 +335,7 @@ async fn a_delete_removes_the_one_service_linked_recorder_it_names() {
         );
 
         // It is gone from every read path that reports recorders.
-        assert_eq!(
-            described_for(&emulator, service_principal).await,
-            Vec::<Value>::new(),
-            "case {case:?}: no recorder is linked to {service_principal:?} any more"
-        );
-        assert_eq!(
-            status_for(&emulator, service_principal).await,
-            Vec::<Value>::new(),
-            "case {case:?}: the deleted recorder has no recording status to report"
-        );
+        no_recorder_for(&emulator, case, service_principal).await;
         let names = listed_names(&emulator).await;
         assert!(
             !names.contains(&name),
@@ -340,10 +389,10 @@ async fn a_delete_removes_the_one_service_linked_recorder_it_names() {
 
         // A second delete of the same recorder finds nothing: the first one removed it
         // rather than hiding it.
-        refused_with(
+        refused_with_as_service(
             &emulator,
             case,
-            DELETE,
+            service_principal,
             &delete_request(selector, &arn, service_principal),
             "NoSuchConfigurationRecorderException",
         )
@@ -364,7 +413,8 @@ async fn a_service_can_be_linked_again_after_its_recorder_is_deleted() {
         let emulator = Emulator::new();
         let (first_arn, first_name) = put_service_linked(&emulator, service_principal, &[]).await;
         emulator
-            .ok(
+            .ok_as_service(
+                service_principal,
                 DELETE,
                 &delete_request(selector, &first_arn, service_principal),
             )
@@ -433,11 +483,7 @@ async fn a_selector_that_names_no_service_linked_recorder_is_refused() {
         &emulator.region,
         "configuration-recorder/AWSConfigurationRecorderForGhost/cr-ghost",
     );
-    let cases: [(&str, Value); 5] = [
-        (
-            "a service nothing is linked to",
-            json!({ "ServicePrincipal": BYSTANDER }),
-        ),
+    let cases: [(&str, Value); 4] = [
         ("an ARN no recorder carries", json!({ "Arn": ghost_arn })),
         (
             "the ARN of the customer managed recorder",
@@ -465,22 +511,37 @@ async fn a_selector_that_names_no_service_linked_recorder_is_refused() {
         );
     }
 
+    // A supported service nothing is linked to has no recorder to delete either — asked
+    // for by that service itself, because the surface admits no other caller.
+    refused_with_as_service(
+        &emulator,
+        "a service nothing is linked to",
+        BYSTANDER,
+        &json!({ "ServicePrincipal": BYSTANDER }),
+        "NoSuchConfigurationRecorderException",
+    )
+    .await;
+    assert_eq!(
+        described_recorders(&emulator).await,
+        before,
+        "a refused delete must leave the store alone"
+    );
+
     // A `ServicePrincipal` naming a service Config links NO configuration recorder to
-    // resolves no recorder at all — not one this account could hold and does not — so
-    // it is a request to correct rather than a missing resource, worded for the
-    // dimension the request selected by and quoting nothing of the value. Every row is
-    // a well-formed service principal (it is the catalogue that refuses them, not the
-    // form), differing along the service named: another Amazon Web Services service,
-    // the service Config links a recorder to only through a CONNECTOR, and a near-miss
-    // of a supported principal carrying one label too many.
+    // resolves no recorder at all — not one this account could hold and does not — so it
+    // is a request to correct rather than a missing resource, worded for the dimension the
+    // request selected by and quoting nothing of the value. Every row is a well-formed
+    // service principal (it is the catalogue that refuses them, not the form), differing
+    // along the service named: another Amazon Web Services service, a second one, and a
+    // near-miss of a supported principal carrying one label too many.
     let unresolvable: [(&str, String); 3] = [
         (
             "another Amazon Web Services service",
             "backup.amazonaws.com".to_string(),
         ),
         (
-            "a service linked only through a connector",
-            "securityhub.amazonaws.com".to_string(),
+            "another Amazon Web Services service again",
+            "ssm.amazonaws.com".to_string(),
         ),
         (
             "one label too many on a supported principal",
@@ -513,7 +574,9 @@ async fn a_selector_that_names_no_service_linked_recorder_is_refused() {
     }
 
     // And the recorder the account does hold is still deletable by either selector.
-    let deleted = emulator.ok(DELETE, &json!({ "Arn": arn })).await;
+    let deleted = emulator
+        .ok_as_service(LINKED, DELETE, &json!({ "Arn": arn }))
+        .await;
     assert_eq!(
         deleted,
         json!({ "Arn": arn, "Name": name }),
@@ -557,7 +620,7 @@ async fn a_request_that_does_not_name_exactly_one_selector_is_refused() {
 
     // Exactly one of them still deletes the recorder.
     let deleted = emulator
-        .ok(DELETE, &json!({ "ServicePrincipal": linked }))
+        .ok_as_service(linked, DELETE, &json!({ "ServicePrincipal": linked }))
         .await;
     assert_eq!(
         deleted,
@@ -567,11 +630,14 @@ async fn a_request_that_does_not_name_exactly_one_selector_is_refused() {
 }
 
 #[tokio::test]
-async fn a_service_principal_that_names_no_service_is_refused() {
+async fn a_service_principal_that_names_no_service_is_refused_about_the_principal() {
     // Rows differ along the form of the value: the modelled pattern `^[\w+=,.@-]+$`
     // (smithy_query(query="operation",
     // operation="DeleteServiceLinkedConfigurationRecorder")) admits all of them, and
-    // none names an Amazon Web Services service, so none names a recorder either.
+    // none names an Amazon Web Services service, so none names a recorder either — which
+    // is refused for the DIMENSION the request selected by, quoting nothing of the value:
+    // the caller already holds what it sent, and the value's own form is what the model's
+    // constraints judge.
     let cases: [(&str, &str); 6] = [
         ("no DNS suffix at all", "observabilityadmin"),
         ("another suffix", "backup.amazon.com"),
@@ -594,10 +660,13 @@ async fn a_service_principal_that_names_no_service_is_refused() {
             "ValidationException",
         )
         .await;
+        assert_eq!(
+            message, UNRESOLVABLE_PRINCIPAL_MESSAGE,
+            "case {case:?}: expected {UNRESOLVABLE_PRINCIPAL_MESSAGE:?}, got {message:?}"
+        );
         assert!(
-            message.contains("ServicePrincipal") && message.contains(service_principal),
-            "case {case:?}: the refusal must name the member and quote the value, \
-             got {message:?}"
+            !message.contains(service_principal),
+            "case {case:?}: the refusal quotes nothing of the value, got {message:?}"
         );
         assert_eq!(
             described_recorders(&emulator).await,
@@ -629,7 +698,8 @@ async fn deleting_a_third_party_recorder_leaves_its_connector() {
         let scope = json!({ "scopeType": "tenant", "allRegions": true });
 
         let created = emulator
-            .ok(
+            .ok_as_service(
+                service_principal,
                 PUT_THIRD_PARTY,
                 &json!({
                     "ServicePrincipal": service_principal,
@@ -648,7 +718,11 @@ async fn deleting_a_third_party_recorder_leaves_its_connector() {
             .to_string();
 
         let deleted = emulator
-            .ok(DELETE, &delete_request(selector, &arn, service_principal))
+            .ok_as_service(
+                service_principal,
+                DELETE,
+                &delete_request(selector, &arn, service_principal),
+            )
             .await;
         assert_eq!(
             deleted,
@@ -656,11 +730,7 @@ async fn deleting_a_third_party_recorder_leaves_its_connector() {
             "case {case:?}: the delete must answer the recorder's stored identity, \
              got {deleted}"
         );
-        assert_eq!(
-            described_for(&emulator, service_principal).await,
-            Vec::<Value>::new(),
-            "case {case:?}: the third-party recorder is gone"
-        );
+        no_recorder_for(&emulator, case, service_principal).await;
 
         // The connector is a resource of its own (`DeleteConnector`'s), so it outlives
         // the recorder that recorded through it.
@@ -679,7 +749,8 @@ async fn deleting_a_third_party_recorder_leaves_its_connector() {
 
         // And it can carry the service's recorder again.
         let recreated = emulator
-            .ok(
+            .ok_as_service(
+                service_principal,
                 PUT_THIRD_PARTY,
                 &json!({
                     "ServicePrincipal": service_principal,

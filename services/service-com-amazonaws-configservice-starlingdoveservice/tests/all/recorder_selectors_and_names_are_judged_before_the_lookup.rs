@@ -404,31 +404,32 @@ async fn a_service_principal_that_links_no_recorder_is_refused_about_the_princip
         }
     }
 
-    // The control: a principal Config DOES link a recorder for narrows the list instead —
-    // empty while this account holds none of its recorders, and the recorder itself once
-    // Config has created it.
+    // The control: a principal Config DOES link a recorder for is the recorder this
+    // account does not hold while it holds none of its recorders — the not-found verdict
+    // rather than the not-valid one — and the recorder itself once Config has created it.
     let linked = state::SERVICE_LINKED_PRINCIPALS[0];
     for operation in [
         "DescribeConfigurationRecorders",
         "DescribeConfigurationRecorderStatus",
     ] {
-        let reported = emulator
-            .ok(operation, &json!({ "ServicePrincipal": linked }))
-            .await;
-        let listed = reported
-            .as_object()
-            .and_then(|body| body.values().next())
-            .and_then(Value::as_array)
-            .map(Vec::len);
+        let (status, code, message) = refusal(
+            &emulator,
+            operation,
+            &json!({ "ServicePrincipal": linked }),
+        )
+        .await;
         assert_eq!(
-            listed,
-            Some(0),
-            "case {operation:?}: a linkable principal with no recorder narrows to nothing, \
-             got {reported}"
+            (status, code.as_str(), message.as_str()),
+            (400, "NoSuchConfigurationRecorderException", UNRESOLVABLE_PRINCIPAL),
+            "case {operation:?}: a linkable principal with no recorder is the recorder \
+             Config cannot find, got {status} {code} with {message:?}"
         );
     }
+    // The create is the linked service's own call ("This operation can only be called by
+    // the Amazon Web Services service linked to the configuration recorder").
     emulator
-        .ok(
+        .ok_as_service(
+            linked,
             "PutServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": linked }),
         )

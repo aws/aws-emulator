@@ -16,6 +16,11 @@
 //!   ([`crate::state::UNRECOGNIZED_RECORDER_SERVICE_PRINCIPAL_MESSAGE`]);
 //! * the `ScopeConfiguration` must satisfy its own documented constraints
 //!   ([`crate::state::scope_configuration_violation`]);
+//! * the call must have been made BY the linked service ("This operation can only be
+//!   called by the Amazon Web Services service linked to the configuration recorder.
+//!   Customers cannot call this operation directly"), so a request a client made itself is
+//!   refused `AccessDeniedException`
+//!   ([`crate::state::called_by_the_linked_service`]);
 //! * `ConnectorArn` ("The specified connector must exist") must name a connector this
 //!   account holds;
 //! * the recorder's name, recording group, recording mode and recording scope are set
@@ -231,6 +236,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::scope_configuration_violation(&input.scope_configuration)
         {
             return Err(validation(violation));
+        }
+
+        // The recorder this request creates or updates belongs to the service it is linked
+        // to rather than to the account, and this call is that service's to make ("This
+        // operation can only be called by the Amazon Web Services service linked to the
+        // configuration recorder. Customers cannot call this operation directly. Only the
+        // linked Amazon Web Services service can create or update the service-linked
+        // configuration recorder"). A request the linked service did not make is refused
+        // before anything is read or written
+        // ([`crate::state::called_by_the_linked_service`]).
+        if !crate::state::called_by_the_linked_service(ctx, &service_principal) {
+            return Err(crate::scaffolded::Scaffolded::caller_is_not_the_owning_service(
+                crate::state::SERVICE_LINKED_RECORDER_MANAGEMENT_DENIED_MESSAGE,
+            ));
         }
 
         // The tags a create carries are judged by the same content rules every tag write

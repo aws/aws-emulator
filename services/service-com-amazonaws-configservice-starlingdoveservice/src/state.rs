@@ -3270,23 +3270,6 @@ fn capitalise(word: &str) -> String {
     }
 }
 
-/// How Config words `ValidationException` for a request whose `ServicePrincipal`
-/// names no Amazon Web Services service at all (`ValidationException`: "You have
-/// provided a service principal for service-linked configuration recorder that is not
-/// valid").
-///
-/// BUILT FROM THE REQUEST — it quotes the value the caller sent and names the member
-/// to fix. This is the refusal of a value that names no service, which is a different
-/// thing from a value that names a service Config links no configuration recorder for:
-/// that one is the recorder Config cannot resolve from the service principal it was
-/// given, worded as [`UNRECOGNIZED_RECORDER_SERVICE_PRINCIPAL_MESSAGE`].
-pub fn invalid_service_principal_message(service_principal: &str) -> String {
-    format!(
-        "The ServicePrincipal '{service_principal}' provided in the request is not a valid \
-         service principal for a service-linked configuration recorder."
-    )
-}
-
 /// How Config words `ConflictException` when the account already holds a
 /// service-linked configuration recorder for the service a request names
 /// (`ConflictException`: "For PutServiceLinkedConfigurationRecorder, you cannot
@@ -4875,6 +4858,10 @@ mod tagging;
 // than this account: a service-linked configuration recorder, and a Config rule a
 // service created.
 mod protected_resource;
+// WHO may create, update or delete a service-linked configuration recorder: the
+// caller-identity rule the whole service-linked recorder management surface is served
+// behind, and the sentence that refuses a caller outside it.
+mod service_linked_management;
 // One stored connector to a third-party cloud service provider, the projections the
 // connector read paths report it through, and the identifiers, ARNs and refusal texts
 // those paths are built from.
@@ -4906,4 +4893,5 @@ pub use discovered_resource::*;
 pub use identifier::*;
 pub use protected_resource::*;
 pub use remediation_execution::*;
+pub use service_linked_management::*;
 pub use tagging::*;

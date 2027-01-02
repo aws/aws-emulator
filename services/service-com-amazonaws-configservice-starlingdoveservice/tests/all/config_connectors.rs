@@ -206,7 +206,30 @@ pub(crate) async fn refusal(
     operation: &str,
     body: &Value,
 ) -> (u16, String, String) {
-    let (status, parsed) = emulator.call(operation, body).await;
+    refused(emulator.call(operation, body).await)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal`
+/// names — the only caller the service-linked configuration recorder surface admits
+/// ("This operation can only be called by the Amazon Web Services service linked to the
+/// configuration recorder"), so a suite pinning what ELSE that surface refuses makes its
+/// call that way.
+pub(crate) async fn refusal_as_service(
+    emulator: &Emulator,
+    service_principal: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, String, String) {
+    refused(
+        emulator
+            .call_as_service(service_principal, operation, body)
+            .await,
+    )
+}
+
+/// The status, error code and message `answered` carries.
+fn refused(answered: (u16, Value)) -> (u16, String, String) {
+    let (status, parsed) = answered;
     let code = parsed
         .get("__type")
         .and_then(Value::as_str)

@@ -580,7 +580,8 @@ async fn a_recorder_its_linked_service_turned_on_records_with_no_start_call() {
         let case = service_principal;
         let emulator = Emulator::new();
         let created = emulator
-            .config(
+            .config_as_service(
+                service_principal,
                 "PutServiceLinkedConfigurationRecorder",
                 &json!({ "ServicePrincipal": service_principal }),
             )

@@ -41,7 +41,30 @@ fn channel(name: &str) -> Value {
 /// Call `operation`, require a 400 with the error code `code`, and return the message
 /// the service worded the refusal with.
 async fn refusal(emulator: &Emulator, operation: &str, body: &Value, code: &str) -> String {
-    let (status, parsed) = emulator.call(operation, body).await;
+    stated(emulator.call(operation, body).await, operation, code)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal` names
+/// — the only caller the service-linked configuration recorder surface admits ("This
+/// operation can only be called by the Amazon Web Services service linked to the
+/// configuration recorder").
+async fn refusal_as_service(
+    emulator: &Emulator,
+    service_principal: &str,
+    operation: &str,
+    body: &Value,
+    code: &str,
+) -> String {
+    stated(
+        emulator.call_as_service(service_principal, operation, body).await,
+        operation,
+        code,
+    )
+}
+
+/// The message `answered` worded the refusal `code` with.
+fn stated(answered: (u16, Value), operation: &str, code: &str) -> String {
+    let (status, parsed) = answered;
     assert_eq!(
         status, 400,
         "{operation}: expected HTTP 400, got {status} with body {parsed}"
@@ -281,12 +304,14 @@ async fn an_absent_configuration_recorder_names_the_selector_the_request_used() 
 
     // The service-linked delete resolves ONE recorder of ONE account from the selector
     // it was given, and states what it looked for: the account and that selector's own
-    // value, naming the member it came from.
+    // value, naming the member it came from. The lookup by service principal is reached
+    // only by the linked service itself, which is the only caller that operation admits.
     let account = emulator_server::emulator_account_id();
-    for (case, body, expected) in [
+    for (case, body, caller, expected) in [
         (
             "service-linked delete by ARN",
             json!({ "Arn": ABSENT_ARN }),
+            None,
             format!(
                 "Configuration recorder (AccountId: {account}, RecorderArn: {ABSENT_ARN}) \
                  cannot be found"
@@ -295,6 +320,7 @@ async fn an_absent_configuration_recorder_names_the_selector_the_request_used() 
         (
             "service-linked delete by service principal",
             json!({ "ServicePrincipal": "observabilityadmin.amazonaws.com" }),
+            Some("observabilityadmin.amazonaws.com"),
             format!(
                 "Configuration recorder (AccountId: {account}, Service Principal: \
                  observabilityadmin.amazonaws.com) cannot be found"
@@ -302,13 +328,27 @@ async fn an_absent_configuration_recorder_names_the_selector_the_request_used() 
         ),
     ] {
         let emulator = Emulator::new();
-        let message = refusal(
-            &emulator,
-            "DeleteServiceLinkedConfigurationRecorder",
-            &body,
-            "NoSuchConfigurationRecorderException",
-        )
-        .await;
+        let message = match caller {
+            None => {
+                refusal(
+                    &emulator,
+                    "DeleteServiceLinkedConfigurationRecorder",
+                    &body,
+                    "NoSuchConfigurationRecorderException",
+                )
+                .await
+            }
+            Some(service_principal) => {
+                refusal_as_service(
+                    &emulator,
+                    service_principal,
+                    "DeleteServiceLinkedConfigurationRecorder",
+                    &body,
+                    "NoSuchConfigurationRecorderException",
+                )
+                .await
+            }
+        };
         assert_eq!(
             message, expected,
             "case {case:?}: expected {expected:?}, got {message:?}"

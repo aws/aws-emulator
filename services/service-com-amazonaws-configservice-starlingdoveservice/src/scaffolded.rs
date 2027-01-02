@@ -209,18 +209,74 @@ pub static ACCESS_DENIED_SCHEMA: Schema = Schema::new_struct(
     &[&ACCESS_DENIED_MESSAGE],
 );
 
+/// The `Message` member of the synthetic `AccessDeniedException` a call RESERVED TO AN
+/// AMAZON WEB SERVICES SERVICE is refused with.
+///
+/// The same error code as [`ACCESS_DENIED_MESSAGE`] and a different member spelling, which
+/// is what recorded behaviour carries: the refusal of a call on a resource THIS service
+/// owns states its sentence at `message`, while the refusal of a call reserved to the
+/// Amazon Web Services service that owns the resource — decided on the caller's identity,
+/// ahead of the service — states it at `Message`.
+static ACCESS_DENIED_CAPITALISED_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException$Message",
+        "smithy.framework",
+        "Message",
+    ),
+    ShapeType::String,
+    "Message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `AccessDeniedException` whose sentence is carried at `Message`
+/// ([`ACCESS_DENIED_CAPITALISED_MESSAGE`]).
+pub static ACCESS_DENIED_CAPITALISED_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#AccessDeniedException",
+        "smithy.framework",
+        "AccessDeniedException",
+    ),
+    ShapeType::Structure,
+    &[&ACCESS_DENIED_CAPITALISED_MESSAGE],
+);
+
 /// The payload of an `AccessDeniedException`: why the caller may not act on the resource
-/// it named.
+/// it named, and the member the sentence is carried at.
 #[derive(Debug, Clone)]
 pub struct AccessDenied {
     pub message: String,
+    /// Whether the sentence renders at `Message` rather than at `message`
+    /// ([`ACCESS_DENIED_CAPITALISED_MESSAGE`]).
+    capitalised: bool,
 }
 
 impl AccessDenied {
-    /// An `AccessDeniedException` carrying `message`.
+    /// An `AccessDeniedException` carrying `message` at the `message` member.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            capitalised: false,
+        }
+    }
+
+    /// An `AccessDeniedException` carrying `message` at the `Message` member — the refusal
+    /// of a call reserved to the Amazon Web Services service that owns the resource
+    /// ([`ACCESS_DENIED_CAPITALISED_MESSAGE`]).
+    pub fn for_a_caller_that_is_not_the_owning_service(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            capitalised: true,
+        }
+    }
+
+    /// The error shape this refusal renders as, which is what names the member its
+    /// sentence is carried at.
+    fn variant_schema(&self) -> &'static Schema {
+        if self.capitalised {
+            &ACCESS_DENIED_CAPITALISED_SCHEMA
+        } else {
+            &ACCESS_DENIED_SCHEMA
         }
     }
 }
@@ -235,7 +291,11 @@ impl std::error::Error for AccessDenied {}
 
 impl SerializableStruct for AccessDenied {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(&ACCESS_DENIED_MESSAGE, self.message.as_str())?;
+        if self.capitalised {
+            s.write_string(&ACCESS_DENIED_CAPITALISED_MESSAGE, self.message.as_str())?;
+        } else {
+            s.write_string(&ACCESS_DENIED_MESSAGE, self.message.as_str())?;
+        }
         Ok(())
     }
 }
@@ -301,6 +361,20 @@ impl<E> Scaffolded<E> {
     pub fn access_denied(message: impl Into<String>) -> Self {
         Self::AccessDenied(AccessDenied::new(message))
     }
+
+    /// Refuse the request because the call it makes is RESERVED to the Amazon Web Services
+    /// service that owns the resource, so this caller may not make it at all, with the
+    /// error code `AccessDeniedException`.
+    ///
+    /// The same code as [`Scaffolded::access_denied`] carried at the member recorded
+    /// behaviour shows this refusal at ([`ACCESS_DENIED_CAPITALISED_MESSAGE`]): the
+    /// decision is taken on the caller's IDENTITY, ahead of anything this service's store
+    /// holds, which is the position the refusal is worded and rendered from.
+    pub fn caller_is_not_the_owning_service(message: impl Into<String>) -> Self {
+        Self::AccessDenied(AccessDenied::for_a_caller_that_is_not_the_owning_service(
+            message,
+        ))
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -346,7 +420,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
-            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
+            Self::AccessDenied(e) => e.variant_schema(),
         }
     }
 

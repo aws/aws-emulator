@@ -67,7 +67,33 @@ const PROACTIVE: &str = "PROACTIVE";
 /// Call `operation`, require a 400 carrying the error code `code`, and answer the
 /// message the service worded the refusal with.
 async fn refusal(case: &str, emulator: &Emulator, operation: &str, body: &Value, code: &str) -> String {
-    let (status, parsed) = emulator.call(operation, body).await;
+    stated(case, emulator.call(operation, body).await, operation, code)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal`
+/// names — the only caller the service-linked configuration recorder surface admits
+/// ("This operation can only be called by the Amazon Web Services service linked to the
+/// configuration recorder"), so a case about what ELSE that surface refuses makes its
+/// call that way.
+async fn refusal_as_service(
+    case: &str,
+    emulator: &Emulator,
+    service_principal: &str,
+    operation: &str,
+    body: &Value,
+    code: &str,
+) -> String {
+    stated(
+        case,
+        emulator.call_as_service(service_principal, operation, body).await,
+        operation,
+        code,
+    )
+}
+
+/// The message `answered` worded the refusal `code` with.
+fn stated(case: &str, answered: (u16, Value), operation: &str, code: &str) -> String {
+    let (status, parsed) = answered;
     let actual = parsed["__type"]
         .as_str()
         .map(|wire| wire.rsplit('#').next().unwrap_or(wire))
@@ -199,12 +225,14 @@ async fn a_service_principal_that_resolves_no_recorder_is_refused_about_the_prin
     let supported = state::SERVICE_LINKED_PRINCIPALS[0];
 
     // Rows differ along the service the principal names: services Config links no
-    // configuration recorder to at all, and the service it links one to only through a
-    // CONNECTOR. None of them resolves a recorder, however well formed it is.
+    // configuration recorder to at all, and a near-miss of a supported principal. None of
+    // them resolves a recorder, however well formed it is, so each is a request to correct
+    // rather than a recorder this account could hold. (A principal naming a service Config
+    // DOES link a recorder to names a recorder only that service may manage, which
+    // `service_linked_recorder_caller_identity.rs` pins.)
     for principal in [
         "backup.amazonaws.com",
         "ec2.amazonaws.com",
-        "securityhub.amazonaws.com",
         "telemetry.observabilityadmin.amazonaws.com",
     ] {
         let emulator = Emulator::new();
@@ -229,13 +257,15 @@ async fn a_service_principal_that_resolves_no_recorder_is_refused_about_the_prin
 
     // A principal whose recorder Config COULD resolve — a service it links one to on
     // request — is the recorder this account does not hold instead, which names the
-    // account and the principal it looked for.
+    // account and the principal it looked for. Only that service may ask, so the call is
+    // made the way it makes one.
     for principal in state::SERVICE_LINKED_PRINCIPALS {
         let emulator = Emulator::new();
         let case = format!("deleting the absent recorder of {principal:?}");
-        let message = refusal(
+        let message = refusal_as_service(
             &case,
             &emulator,
+            principal,
             "DeleteServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": principal }),
             "NoSuchConfigurationRecorderException",
@@ -266,9 +296,10 @@ async fn a_service_principal_that_resolves_no_recorder_is_refused_about_the_prin
         ),
     ] {
         let emulator = Emulator::new();
-        let message = refusal(
+        let message = refusal_as_service(
             case,
             &emulator,
+            state::THIRD_PARTY_SERVICE_LINKED_PRINCIPALS[0],
             "PutThirdPartyServiceLinkedConfigurationRecorder",
             &json!({
                 "ServicePrincipal": state::THIRD_PARTY_SERVICE_LINKED_PRINCIPALS[0],
@@ -292,13 +323,15 @@ async fn a_service_principal_that_resolves_no_recorder_is_refused_about_the_prin
     // so the refusals above are about the principal the request carried.
     let emulator = Emulator::new();
     emulator
-        .ok(
+        .ok_as_service(
+            supported,
             "PutServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": supported }),
         )
         .await;
     let deleted = emulator
-        .ok(
+        .ok_as_service(
+            supported,
             "DeleteServiceLinkedConfigurationRecorder",
             &json!({ "ServicePrincipal": supported }),
         )
@@ -496,9 +529,13 @@ async fn a_history_read_refuses_about_the_resource_key_and_not_about_the_recorde
         ("no configuration recorder", Vec::new()),
         (
             "a service-linked recorder only",
+            // The create is the linked service's own call ("This operation can only be
+            // called by the Amazon Web Services service linked to the configuration
+            // recorder"), so it is made the way that service makes it.
             vec![(
                 "PutServiceLinkedConfigurationRecorder",
                 json!({ "ServicePrincipal": state::SERVICE_LINKED_PRINCIPALS[0] }),
+                Some(state::SERVICE_LINKED_PRINCIPALS[0]),
             )],
         ),
         (
@@ -506,12 +543,16 @@ async fn a_history_read_refuses_about_the_resource_key_and_not_about_the_recorde
             vec![(
                 "PutConfigurationRecorder",
                 recorder_request(json!({ "roleARN": ROLE_ARN })),
+                None,
             )],
         ),
     ] {
         let emulator = Emulator::new();
-        for (operation, body) in &setup {
-            emulator.ok(operation, body).await;
+        for (operation, body, caller) in &setup {
+            match caller {
+                Some(principal) => emulator.ok_as_service(principal, operation, body).await,
+                None => emulator.ok(operation, body).await,
+            };
         }
 
         for (key_case, resource_type, resource_id) in [

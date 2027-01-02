@@ -13,6 +13,10 @@
 //! `ServicePrincipal` outside that set is refused with the modelled
 //! `ValidationException` before anything is stored.
 //!
+//! The recorder belongs to the service it is linked to, so this call is THAT SERVICE'S to
+//! make: a request a client made itself is refused `AccessDeniedException` before anything
+//! is stored ([`crate::state::called_by_the_linked_service`]).
+//!
 //! One recorder per linked service, and at most
 //! [`crate::state::SERVICE_LINKED_RECORDERS_QUOTA`] of them per account and Region:
 //! past either bound the create is refused with the modelled `ConflictException` or
@@ -232,6 +236,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             }
         };
+
+        // The recorder this request asks for belongs to the service it would be linked to
+        // rather than to the account, and the call that brings it into being is that
+        // service's to make ("This operation can only be called by the Amazon Web Services
+        // service linked to the configuration recorder. Customers cannot call this
+        // operation directly",
+        // `smithy_query(query="doc", shape="PutThirdPartyServiceLinkedConfigurationRecorder")`,
+        // which recorded behaviour shows holding for this operation too). A request the
+        // linked service did not make is refused before anything is read or written
+        // ([`crate::state::called_by_the_linked_service`]).
+        if !crate::state::called_by_the_linked_service(ctx, &service_principal) {
+            return Err(crate::scaffolded::Scaffolded::caller_is_not_the_owning_service(
+                crate::state::SERVICE_LINKED_RECORDER_MANAGEMENT_DENIED_MESSAGE,
+            ));
+        }
 
         // The tags a create carries are judged by the same content rules every tag write
         // of this service is judged by, before anything is stored.

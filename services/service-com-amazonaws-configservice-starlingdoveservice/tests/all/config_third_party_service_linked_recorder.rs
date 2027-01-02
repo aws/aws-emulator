@@ -26,6 +26,13 @@
 //! 6. a service-linked recorder is always recording and is not this account's
 //!    customer managed recorder.
 //!
+//! The create is reserved to the service the recorder is linked to ("This operation can
+//! only be called by the Amazon Web Services service linked to the configuration recorder.
+//! Customers cannot call this operation directly"), so every case that asks for a recorder
+//! makes the call the way that service makes it (`Emulator::ok_as_service`);
+//! `service_linked_recorder_caller_identity.rs` pins the refusal a caller that is not it
+//! gets.
+//!
 //! The connector the recorder links to is SEEDED in the shared engine
 //! (`crate::config_connectors::seed_connector`), because `PutConnector` creates none:
 //! it verifies a provider credential with the provider before materializing anything,
@@ -88,7 +95,34 @@ async fn refused_with(
     body: &Value,
     expected_code: &str,
 ) -> String {
-    let (status, parsed) = emulator.call(operation, body).await;
+    refusal(emulator.call(operation, body).await, case, operation, expected_code)
+}
+
+/// The same, for a call made BY the Amazon Web Services service `service_principal`
+/// names — the only caller `PutThirdPartyServiceLinkedConfigurationRecorder` admits
+/// ("This operation can only be called by the Amazon Web Services service linked to the
+/// configuration recorder"), so a case about anything ELSE the request gets wrong makes
+/// its call that way.
+async fn refused_with_as_service(
+    emulator: &Emulator,
+    case: &str,
+    service_principal: &str,
+    body: &Value,
+    expected_code: &str,
+) -> String {
+    refusal(
+        emulator
+            .call_as_service(service_principal, PUT_THIRD_PARTY, body)
+            .await,
+        case,
+        PUT_THIRD_PARTY,
+        expected_code,
+    )
+}
+
+/// The message `answered` carried, once it is the refusal `expected_code` with HTTP 400.
+fn refusal(answered: (u16, Value), case: &str, operation: &str, expected_code: &str) -> String {
+    let (status, parsed) = answered;
     let code = parsed
         .get("__type")
         .and_then(Value::as_str)
@@ -287,7 +321,11 @@ async fn a_supported_service_principal_creates_the_recorder_the_linked_service_m
             let connector = seed_connector(&emulator, "tenant-create");
 
             let created = emulator
-                .ok(PUT_THIRD_PARTY, &put_request(principal, &connector, &scope))
+                .ok_as_service(
+                    principal,
+                    PUT_THIRD_PARTY,
+                    &put_request(principal, &connector, &scope),
+                )
                 .await;
             // Config assigns the name itself, from the service principal and the
             // reserved prefix — the same derivation every service-linked recorder of
@@ -444,7 +482,8 @@ async fn the_first_recording_event_settles_the_way_the_clock_owes_it() {
     let connector = seed_connector(&emulator, "tenant-settle");
     let principal = state::THIRD_PARTY_SERVICE_LINKED_PRINCIPALS[0];
     emulator
-        .ok(
+        .ok_as_service(
+            principal,
             PUT_THIRD_PARTY,
             &put_request(
                 principal,
@@ -589,10 +628,10 @@ async fn the_connector_the_recorder_is_linked_to_must_exist() {
     ];
 
     for (case, connector_arn, expected) in &absent {
-        let message = refused_with(
+        let message = refused_with_as_service(
             &emulator,
             case,
-            PUT_THIRD_PARTY,
+            principal,
             &put_request(principal, connector_arn, &scope),
             "ValidationException",
         )
@@ -612,7 +651,11 @@ async fn the_connector_the_recorder_is_linked_to_must_exist() {
     // about existence and not about the shape of the request.
     let connector = seed_connector(&emulator, "tenant-now-created");
     let created = emulator
-        .ok(PUT_THIRD_PARTY, &put_request(principal, &connector, &scope))
+        .ok_as_service(
+            principal,
+            PUT_THIRD_PARTY,
+            &put_request(principal, &connector, &scope),
+        )
         .await;
     assert_eq!(
         created["Name"],
@@ -635,7 +678,9 @@ async fn a_repeat_call_updates_the_scope_and_another_connector_conflicts() {
         &json!({ "scopeType": "tenant", "allRegions": true }),
     );
     request["Tags"] = json!([{ "Key": "owner", "Value": "security" }]);
-    let created = emulator.ok(PUT_THIRD_PARTY, &request).await;
+    let created = emulator
+        .ok_as_service(principal, PUT_THIRD_PARTY, &request)
+        .await;
 
     // Rows differ along what the repeated call asks to record.
     let updates: [(&str, Value); 3] = [
@@ -664,7 +709,9 @@ async fn a_repeat_call_updates_the_scope_and_another_connector_conflicts() {
         // repeat carrying other tags must not change the ones the recorder was
         // created with.
         repeated["Tags"] = json!([{ "Key": "owner", "Value": "someone-else" }]);
-        let again = emulator.ok(PUT_THIRD_PARTY, &repeated).await;
+        let again = emulator
+            .ok_as_service(principal, PUT_THIRD_PARTY, &repeated)
+            .await;
         assert_eq!(
             (again["Arn"].clone(), again["Name"].clone()),
             (created["Arn"].clone(), created["Name"].clone()),
@@ -712,10 +759,10 @@ async fn a_repeat_call_updates_the_scope_and_another_connector_conflicts() {
     }
 
     // A second connector for the same service cannot have a recorder of its own.
-    refused_with(
+    refused_with_as_service(
         &emulator,
         "a different connector for the same service",
-        PUT_THIRD_PARTY,
+        principal,
         &put_request(
             principal,
             &second_connector,
@@ -744,7 +791,8 @@ async fn a_service_linked_recorder_is_not_this_account_s_customer_managed_record
     let principal = state::THIRD_PARTY_SERVICE_LINKED_PRINCIPALS[0];
     let connector = seed_connector(&emulator, "tenant-separation");
     emulator
-        .ok(
+        .ok_as_service(
+            principal,
             PUT_THIRD_PARTY,
             &put_request(
                 principal,

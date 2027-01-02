@@ -194,8 +194,12 @@ async fn with_recorders(emulator: &Emulator, recorders: Recorders) {
     match recorders {
         Recorders::None => {}
         Recorders::ServiceLinked => {
+            // The create is the linked service's own call ("This operation can only be
+            // called by the Amazon Web Services service linked to the configuration
+            // recorder").
             emulator
-                .ok(
+                .ok_as_service(
+                    SERVICE_LINKED_PRINCIPALS[0],
                     "PutServiceLinkedConfigurationRecorder",
                     &json!({ "ServicePrincipal": SERVICE_LINKED_PRINCIPALS[0] }),
                 )

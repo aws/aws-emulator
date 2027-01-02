@@ -95,12 +95,76 @@ impl Emulator {
 
     /// Call `operation`, returning the HTTP status and the parsed response body.
     pub(crate) async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
-        let request = http::Request::builder()
+        self.dispatch(operation, body, None).await
+    }
+
+    /// Call `operation` the way the Amazon Web Services service `service_principal` names
+    /// calls it — a request that service made while carrying out a caller's own call,
+    /// stating itself on the request the way a service of this emulator states it
+    /// (`service_common::invoking_service`).
+    ///
+    /// Nothing a client sends can carry that statement, so this is the one way to reach an
+    /// operation reserved to the linked service (the service-linked configuration recorder
+    /// management surface).
+    pub(crate) async fn call_as_service(
+        &self,
+        service_principal: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        self.dispatch(operation, body, Some(service_principal)).await
+    }
+
+    /// Call `operation` as `service_principal` and require a 200, returning the response
+    /// body.
+    pub(crate) async fn ok_as_service(
+        &self,
+        service_principal: &str,
+        operation: &str,
+        body: &Value,
+    ) -> Value {
+        let (status, parsed) = self.call_as_service(service_principal, operation, body).await;
+        assert_eq!(
+            status, 200,
+            "{operation} as {service_principal}: expected HTTP 200, got {status} with body \
+             {parsed}"
+        );
+        parsed
+    }
+
+    /// Call `operation` as `service_principal` and require a refusal, returning its status
+    /// and error code.
+    pub(crate) async fn refused_as_service(
+        &self,
+        service_principal: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, String) {
+        let (status, parsed) = self.call_as_service(service_principal, operation, body).await;
+        (status, error_code(&parsed))
+    }
+
+    /// The one request path: `invoking` names the emulated service that made the call, or
+    /// `None` for a request a client made itself.
+    async fn dispatch(
+        &self,
+        operation: &str,
+        body: &Value,
+        invoking: Option<&str>,
+    ) -> (u16, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("StarlingDoveService.{operation}"))
-            .header("authorization", self.authorization())
+            .header("authorization", self.authorization());
+        if let Some(principal) = invoking {
+            builder = builder.extension(service_common::invoking_service::InvokingService {
+                principal: principal.to_string(),
+                acting_as: None,
+            });
+        }
+        let request = builder
             .body(bytes::Bytes::from(body.to_string()))
             .expect("the test request is well formed");
         let response = self.router.dispatch(request).await;
@@ -126,13 +190,18 @@ impl Emulator {
     /// Call `operation` and require a refusal, returning its status and error code.
     pub(crate) async fn refused(&self, operation: &str, body: &Value) -> (u16, String) {
         let (status, parsed) = self.call(operation, body).await;
-        let code = parsed
-            .get("__type")
-            .and_then(Value::as_str)
-            .map(|wire| wire.rsplit('#').next().unwrap_or(wire).to_string())
-            .unwrap_or_else(|| format!("<no __type in {parsed}>"));
-        (status, code)
+        (status, error_code(&parsed))
     }
+}
+
+/// The error code a refusal carries, as the wire spells it (`__type`, with the namespace
+/// the awsJson protocols may prefix it with stripped).
+fn error_code(parsed: &Value) -> String {
+    parsed
+        .get("__type")
+        .and_then(Value::as_str)
+        .map(|wire| wire.rsplit('#').next().unwrap_or(wire).to_string())
+        .unwrap_or_else(|| format!("<no __type in {parsed}>"))
 }
 
 /// `key` as a bool, defaulting to false the way the modelled `recording` member does.

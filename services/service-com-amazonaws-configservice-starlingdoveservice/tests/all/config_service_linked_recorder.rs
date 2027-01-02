@@ -7,6 +7,12 @@
 //! expectation is about what `PutServiceLinkedConfigurationRecorder` PERSISTED, read
 //! back through the operations that report configuration recorders.
 //!
+//! The create is reserved to the service the recorder is linked to ("This operation can
+//! only be called by the Amazon Web Services service linked to the configuration
+//! recorder"), so every case that asks for a recorder makes the call the way that service
+//! makes it (`Emulator::ok_as_service`); a caller that is not it is refused
+//! `AccessDeniedException`, which `service_linked_recorder_caller_identity.rs` pins.
+//!
 //! The rule under test: `PutServiceLinkedConfigurationRecorder` creates ONE
 //! configuration recorder per SUPPORTED Amazon Web Services service principal — a
 //! service Config links a configuration recorder of this account's own resources to
@@ -169,7 +175,11 @@ async fn a_service_linked_recorder_is_named_by_its_service_and_read_back_from_st
     for (case, service_principal, want_name) in NAMING {
         let emulator = Emulator::new();
         let created = emulator
-            .ok(PUT, &put_request(service_principal, &[("owner", "platform")]))
+            .ok_as_service(
+                service_principal,
+                PUT,
+                &put_request(service_principal, &[("owner", "platform")]),
+            )
             .await;
 
         assert_eq!(
@@ -261,7 +271,9 @@ async fn a_service_linked_recorder_records_from_creation_and_settles_on_its_own(
     // Rows differ along the service the recorder is linked to: every supported one.
     for (case, service_principal, _) in NAMING {
         let emulator = Emulator::new();
-        emulator.ok(PUT, &put_request(service_principal, &[])).await;
+        emulator
+            .ok_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+            .await;
 
         // The linked service turned the recorder on, so it is recording straight away
         // and the recording event it is processing is still Pending.
@@ -332,11 +344,13 @@ async fn a_second_recorder_for_the_same_service_is_a_conflict() {
 
     for (case, service_principal, tags) in cases {
         let emulator = Emulator::new();
-        let created = emulator.ok(PUT, &put_request(service_principal, &[])).await;
+        let created = emulator
+            .ok_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+            .await;
         let before = described(case, &emulator, service_principal).await;
 
         let (status, code) = emulator
-            .refused(PUT, &put_request(service_principal, tags))
+            .refused_as_service(service_principal, PUT, &put_request(service_principal, tags))
             .await;
         assert_eq!(
             (status, code.as_str()),
@@ -377,7 +391,9 @@ async fn a_value_that_names_no_service_principal_is_refused() {
 
     for (case, service_principal) in cases {
         let emulator = Emulator::new();
-        let (status, code) = emulator.refused(PUT, &put_request(service_principal, &[])).await;
+        let (status, code) = emulator
+            .refused_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+            .await;
         assert_eq!(
             (status, code.as_str()),
             (400, "ValidationException"),
@@ -444,7 +460,7 @@ async fn a_service_principal_outside_the_supported_set_is_refused() {
 
         let emulator = Emulator::new();
         let (status, code) = emulator
-            .refused(PUT, &put_request(&service_principal, &[]))
+            .refused_as_service(&service_principal, PUT, &put_request(&service_principal, &[]))
             .await;
         assert_eq!(
             (status, code.as_str()),
@@ -476,7 +492,9 @@ async fn a_service_principal_outside_the_supported_set_is_refused() {
     // about which service was named and nothing else.
     for (case, service_principal, want_name) in NAMING {
         let emulator = Emulator::new();
-        let created = emulator.ok(PUT, &put_request(service_principal, &[])).await;
+        let created = emulator
+            .ok_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+            .await;
         assert_eq!(
             created["Name"], want_name,
             "case {case:?}: a supported service principal must be accepted, got {created}"
@@ -516,7 +534,9 @@ async fn the_account_holds_no_more_service_linked_recorders_than_its_quota() {
         let (service_principal, want_name) = (NAMING[0].1, NAMING[0].2);
         match expected {
             None => {
-                let created = emulator.ok(PUT, &put_request(service_principal, &[])).await;
+                let created = emulator
+                    .ok_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+                    .await;
                 assert_eq!(
                     created["Name"], want_name,
                     "case {case:?}: the create below the quota must succeed, got {created}"
@@ -524,7 +544,11 @@ async fn the_account_holds_no_more_service_linked_recorders_than_its_quota() {
             }
             Some(want_code) => {
                 let (status, code) = emulator
-                    .refused(PUT, &put_request(service_principal, &[]))
+                    .refused_as_service(
+                        service_principal,
+                        PUT,
+                        &put_request(service_principal, &[]),
+                    )
                     .await;
                 assert_eq!(
                     (status, code.as_str()),
@@ -560,7 +584,9 @@ async fn service_linked_recorders_are_no_customer_managed_recorder() {
     // Two services, each with its own recorder, created before the account has any
     // recorder of its own.
     for (case, service_principal, want_name) in NAMING {
-        let created = emulator.ok(PUT, &put_request(service_principal, &[])).await;
+        let created = emulator
+            .ok_as_service(service_principal, PUT, &put_request(service_principal, &[]))
+            .await;
         assert_eq!(
             created["Name"], want_name,
             "case {case:?}: expected {want_name:?}, got {created}"

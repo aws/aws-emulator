@@ -625,9 +625,12 @@ async fn a_batch_read_without_a_configuration_recorder_answers_no_item() {
         );
 
         // A SERVICE-LINKED recorder records for the service it is linked to, and the
-        // read reports the same empty inventory.
+        // read reports the same empty inventory. The create is that service's own call
+        // ("This operation can only be called by the Amazon Web Services service linked to
+        // the configuration recorder"), so it is made the way that service makes it.
         emulator
-            .ok(
+            .ok_as_service(
+                SERVICE_LINKED_PRINCIPALS[0],
                 "PutServiceLinkedConfigurationRecorder",
                 &json!({ "ServicePrincipal": SERVICE_LINKED_PRINCIPALS[0] }),
             )
