@@ -544,6 +544,16 @@ fn a_handle_the_queue_holds_no_record_under_resolves_on_no_path_and_earns_its_se
                 stated, expected,
                 "case {case:?}: expected the entry to state {expected:?}, got {stated:?}"
             );
+            // The DEAD-LETTER acknowledgement words that same miss as a CLASS instead: ONE fixed
+            // sentence, whatever the value the entry carried is written like, since the entry
+            // reports that value in its own `ReceiptHandle` member.
+            let acknowledged =
+                dead_letter_acknowledgement_entry_message(RecordEntry::HandleNotValid);
+            assert_eq!(
+                acknowledged, "The receipt handle is not valid.",
+                "case {case:?}: expected the dead-letter acknowledgement to state the one fixed \
+                 sentence, got {acknowledged:?}"
+            );
             // The contrast on the same queue: the handle it DID issue names its record on that
             // path, so the misses above are misses of the VALUE and not of the path.
             assert_eq!(

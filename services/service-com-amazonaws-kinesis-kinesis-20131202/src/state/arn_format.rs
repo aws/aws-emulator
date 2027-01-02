@@ -449,12 +449,20 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnD
     if name.is_empty() {
         return Some(QueueArnDefect::structural(MISSING_QUEUE_NAME_REASON));
     }
+    // The one requirement about the REQUEST, held to once the value reads as a queue ARN
+    // STRUCTURALLY — `arn`, a partition, this service, a region segment, a 12-digit account and a
+    // `queue/<identifier>` resource all present — and BEFORE the identifier that resource carries is
+    // judged, which is the order the ARN itself writes the two in: an ARN naming another region
+    // addresses no queue this request could reach whatever identifier it carries, so the region is
+    // the requirement such a value is answered for and the name's own charset and length are the
+    // last requirements read (RECORDED).
+    if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
+    {
+        return Some(QueueArnDefect::structural(region_reason(request_region)));
+    }
     // The charset and the length a name is modelled with are ONE requirement on the name, so
     // both are stated in the same clause — but a name past the length is a value too long to
-    // carry a name at all, so its sentence withholds it ([`QueueArnDefect`]). Held to BEFORE the
-    // one requirement about the REQUEST below: the name is part of the identifier the value
-    // spells, so a value that spells no queue name is answered for the name whatever region it
-    // names (RECORDED).
+    // carry a name at all, so its sentence withholds it ([`QueueArnDefect`]).
     if name.len() > MAX_RESOURCE_NAME_LENGTH {
         return Some(QueueArnDefect::past_the_queue_name_length(
             QUEUE_NAME_CHARACTERS_REASON,
@@ -464,14 +472,6 @@ fn queue_arn_reason(request_region: Option<&str>, arn: &str) -> Option<QueueArnD
         return Some(QueueArnDefect::in_the_queue_name(
             QUEUE_NAME_CHARACTERS_REASON,
         ));
-    }
-    // The one requirement about the REQUEST, held to once the value reads as a queue ARN —
-    // partition, service, account, the `queue/` resource and a name this service could hold a
-    // queue under all present: an ARN naming another region addresses no queue this request
-    // could reach, so the region is what such a value is refused for.
-    if let Some(request_region) = request_region.filter(|request_region| region != *request_region)
-    {
-        return Some(QueueArnDefect::structural(region_reason(request_region)));
     }
     None
 }
@@ -998,12 +998,13 @@ mod tests {
         }
     }
 
-    /// RULE, the order the two kinds of requirement are held to in: a value whose ARN STRUCTURE is
-    /// wrong is answered for the part of the identifier that is wrong even when it also names
-    /// another region, because such a value reads as no queue ARN at all; and so is a value whose
-    /// queue NAME is no name of this service, the name being part of the identifier the value
-    /// spells. Only once the whole identifier reads is an ARN naming another region answered for
-    /// the REGION, since a cross-region identifier addresses no queue of this request.
+    /// RULE, the order the requirements are held to in: the segments of the value are read in the
+    /// order the ARN writes them, so a value whose ARN STRUCTURE is wrong — a segment ahead of the
+    /// resource, or a resource that is no queue's — is answered for that even when it also names
+    /// another region, because such a value reads as no queue ARN at all; and once it does read as
+    /// one, the REGION it names is held to BEFORE the requirements on the queue NAME it carries,
+    /// which the ARN writes after the region: a cross-region identifier addresses no queue of this
+    /// request whatever name it carries.
     ///
     /// The rows differ along which part of the value is wrong — the service, the account, the
     /// resource type, the name's charset and the name's length — each carried by an ARN of a
@@ -1012,10 +1013,11 @@ mod tests {
     fn a_malformed_queue_arn_of_another_region_is_answered_for_the_identifier() {
         let account = ::engine::emulator_account_id();
         let elsewhere = |resource: &str| format!("arn:aws:kinesis:eu-west-3:{account}:{resource}");
-        // (case, the value, the clause it earns, whether the sentence quotes the value): every
-        // row faults the IDENTIFIER the value spells — the first three its structure, the last two
-        // the NAME an otherwise well-formed queue ARN carries — and each is answered for that
-        // rather than for the region of the ARN (RECORDED).
+        // (case, the value, the clause it earns, whether the sentence quotes the value): the first
+        // three rows fault the STRUCTURE of the identifier the value spells, ahead of the region
+        // segment or in the resource the ARN writes after it, and are answered for that rather than
+        // for the region of the ARN; the last two carry a well-formed queue resource whose NAME is
+        // no name of this service, which the region of the ARN is answered ahead of (RECORDED).
         let cases: [(&str, String, &str, bool); 5] = [
             (
                 "another service",
@@ -1038,19 +1040,22 @@ mod tests {
             (
                 "a name carrying a separator",
                 elsewhere("queue/a-queue/extra"),
-                "queue name contains invalid characters.",
-                true,
+                "region must be 'REQUEST REGION'.",
+                false,
             ),
             (
                 "a name past the length a name may be",
                 elsewhere(&format!("queue/{}", "q".repeat(MAX_RESOURCE_NAME_LENGTH + 1))),
-                "queue name contains invalid characters.",
+                "region must be 'REQUEST REGION'.",
                 false,
             ),
         ];
         for (case, arn, reason, quotes_value) in cases {
             for request_region in ["us-east-1", "us-west-2"] {
                 let refusal = queue_arn_form_refusal(request_region, &arn);
+                // The clause a row names is the one the request's own region fills for the rows the
+                // region is answered for.
+                let reason = reason.replace("REQUEST REGION", request_region);
                 // Whether the sentence reproduces the submitted value is the CLAUSE's: a clause
                 // faulting the queue NAME quotes it, while one faulting the ARN's structure — and
                 // one about a value too long to carry a name at all — withholds it.

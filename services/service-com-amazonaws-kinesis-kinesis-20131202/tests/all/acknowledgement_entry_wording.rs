@@ -10,7 +10,7 @@
 //! it: a value written as one of the opaque tokens a receive hands a handle out as is quoted back as
 //! not a valid receipt handle, and any other value earns the fixed invalid-input sentence — the same
 //! two templates on both acknowledgements, whoever issued the value
-//! ([`crate::queue_absence_wording::unresolvable_handle_message`]).
+//! ([`crate::queue_absence_wording::entry_message_on`]).
 //!
 //! The rows span what the rule generalises over: a handle a SIBLING queue of the same data stream
 //! genuinely issued, a value written in the token alphabet that no receive handed out, a value
@@ -38,6 +38,12 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::RegionalName;
 
+// The sentence an entry earns from its operation for a value the addressed queue holds no record
+// under: the tree's one test oracle for this surface, imported under the name the cases below read
+// it by. The live-path acknowledgement selects on the FORM of the value and on nothing else, and the
+// dead-letter acknowledgement states one fixed sentence for the class; one copy, so this suite and
+// the five others that read it cannot disagree about what a value earns.
+use crate::queue_absence_wording::entry_message_on as unresolvable_handle_message;
 use crate::stream_tags::{active_streams_in, poll_until, poll_until_active, Emulator, REGION};
 
 /// The `ErrorCode` an acknowledgement entry carries for a fault about the value it held: "One of
@@ -45,28 +51,6 @@ use crate::stream_tags::{active_streams_in, poll_until, poll_until_active, Emula
 /// InternalFailureException" (`AcknowledgeQueueRecordsErrorEntry$ErrorCode`), and the one of them
 /// that is about that value — the queue the request named WAS found.
 const ENTRY_INVALID_ARGUMENT: &str = "InvalidArgumentException";
-
-/// Whether a value is written AS one of the opaque tokens a receive hands a receipt handle out as:
-/// non-empty and drawn entirely from the base64 alphabet. Spelled out here rather than borrowed
-/// from the crate, so the cases pin the choice a client sees.
-fn written_as_a_token(value: &str) -> bool {
-    !value.is_empty()
-        && value
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '='))
-}
-
-/// The sentence an entry earns for a value the addressed queue holds no record
-/// under — spelled out here, rather than borrowed from the crate, so the case pins the WORDING a
-/// client matches on: every acknowledgement selects on the FORM of the value and on nothing
-/// else.
-fn unresolvable_handle_message(handle: &str) -> String {
-    if written_as_a_token(handle) {
-        format!("The input receipt handle \"{handle}\" is not a valid receipt handle.")
-    } else {
-        "The input receipt handle is invalid.".to_string()
-    }
-}
 
 /// The `@length` maximum of `ReceiptHandle` (`smithy_query(query="shape",shape="ReceiptHandle")` ->
 /// len 1..1024), which is the longest value an entry may carry at all.
@@ -302,7 +286,7 @@ async fn an_acknowledgement_words_an_unresolvable_handle_as_the_record_surface_d
         for operation in ACKNOWLEDGEMENTS {
             let case = format!("{case} / {row} / {operation}");
             // The one sentence that value earns from this operation.
-            let expected = unresolvable_handle_message(&handle);
+            let expected = unresolvable_handle_message(operation, &handle);
             let answered = emulator
                 .ok(
                     &case,
@@ -350,11 +334,11 @@ async fn an_unresolvable_entry_is_reported_beside_the_live_entries_a_batch_serve
     let forged = [
         (
             "Zm9yZ2VkLXR3bw==".to_string(),
-            unresolvable_handle_message("Zm9yZ2VkLXR3bw=="),
+            unresolvable_handle_message("AcknowledgeQueueRecords", "Zm9yZ2VkLXR3bw=="),
         ),
         (
             "forged-by-the-caller".to_string(),
-            unresolvable_handle_message("forged-by-the-caller"),
+            unresolvable_handle_message("AcknowledgeQueueRecords", "forged-by-the-caller"),
         ),
     ];
     let answered = emulator
@@ -519,7 +503,7 @@ async fn the_entries_an_acknowledgement_batch_serves_take_effect_beside_the_refu
                     BatchEntry::Unresolvable(value) => Some((
                         (*value).to_string(),
                         ENTRY_INVALID_ARGUMENT.to_string(),
-                        unresolvable_handle_message(value),
+                        unresolvable_handle_message("AcknowledgeQueueRecords", value),
                     )),
                 })
                 .collect::<Vec<_>>(),

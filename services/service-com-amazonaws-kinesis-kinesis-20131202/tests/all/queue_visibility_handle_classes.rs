@@ -60,6 +60,12 @@ const INVALID_ARGUMENT_EXCEPTION: &str = "InvalidArgumentException";
 /// either record path.
 const INPUT_HANDLE_IS_INVALID: &str = "The input receipt handle is invalid.";
 
+/// The sentence the DEAD-LETTER ACKNOWLEDGEMENT states for a handle it holds no dead-letter record
+/// under — spelled out here for the same reason. ONE fixed sentence for that whole class, whatever
+/// the value the entry carried is written like, which is that operation's own rule
+/// (`crate::dead_letter_acknowledgement_sentence`).
+const DEAD_LETTER_HANDLE_NOT_VALID: &str = "The receipt handle is not valid.";
+
 /// The sentence a visibility update states for a value written AS one of those tokens that this
 /// queue never issued: fixed text around the value the entry carried, quoted back as the request
 /// spelled it.
@@ -791,10 +797,9 @@ async fn every_queue_arn_clause_states_its_own_form_of_the_refusal() {
         vec![(
             "handle-this-queue-never-issued".to_string(),
             ENTRY_INVALID_ARGUMENT.to_string(),
-            // A value carrying characters no encoded token does, so the acknowledgement states
-            // the fixed invalid-input sentence — the same choice every batch of this surface
-            // makes from the value's own form.
-            INPUT_HANDLE_IS_INVALID.to_string(),
+            // The dead-letter acknowledgement states ONE fixed sentence for that whole class,
+            // whatever the value the entry carried is written like.
+            DEAD_LETTER_HANDLE_NOT_VALID.to_string(),
         )],
         "case {case:?}: expected the unissued handle reported per entry, got {answered}"
     );

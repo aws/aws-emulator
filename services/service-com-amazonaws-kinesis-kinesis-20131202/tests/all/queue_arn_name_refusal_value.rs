@@ -222,11 +222,11 @@ async fn a_structural_clause_withholds_the_submitted_identifier() {
         ),
         (
             // A well-formed identifier of another Region: the one clause about the REQUEST, which
-            // names the Region the request reached rather than anything the value carried. The
-            // whole identifier it spells reads, which is what the Region clause is reached behind:
-            // an identifier of another Region whose NAME is no name of this service is answered
-            // for that NAME instead (`queue_absence_wording`, RECORDED), and such a clause
-            // reproduces the value, so it is no row of this table.
+            // names the Region the request reached rather than anything the value carried. It is
+            // reached once the value reads as a queue ARN structurally, and ahead of the
+            // requirements on the identifier that resource segment carries: an identifier of
+            // another Region whose NAME is no name of this service is answered for that REGION too
+            // (`queue_absence_wording`, RECORDED), so every row of this table withholds the value.
             "a well-formed identifier of another Region",
             queue_arn_of("aws", ANOTHER_REGION, "0123456789abcdef"),
             format!("region must be '{REGION}'."),

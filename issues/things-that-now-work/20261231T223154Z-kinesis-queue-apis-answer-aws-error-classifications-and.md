@@ -17,6 +17,42 @@ Issue-Commit: 386005cfd548634f4a25a73217af56bc7255f404
 
 # kinesis queue APIs answer AWS error classifications and messages with emulator wording (4 causes)
 
+## Resolution
+
+* **Cause 3 — fixed.** `queue_arn_reason` (`src/state/arn_format.rs`) now judges the ARN's Region
+  segment before the charset and the length of the identifier its resource segment carries, so a
+  `QueueARN` that reads as a queue ARN structurally and names another Region than the endpoint
+  serves is refused `region must be '<the Region the request reached>'.` whatever identifier it
+  carries. Pinned over the whole record surface by
+  `tests/all/queue_arn_region_precedence.rs`; fixture
+  `kinesis-receive-queue-records-queue-arn-past-its-maximum-length-refused` replays clean.
+* **Cause 4 — fixed.** The DEAD-LETTER acknowledgement now words every entry whose receipt handle
+  it holds no dead-letter record under with the one fixed sentence of that class,
+  `The receipt handle is not valid.`, whatever the value is written like and however many entries
+  the batch carries — `crate::state::dead_letter_acknowledgement_entry_message`
+  (`src/state/queues/refusals.rs`), called from that operation's handler; the four batches that
+  word the fault PER VALUE keep `record_entry_failure_message` and their two templates. Pinned by
+  `tests/all/dead_letter_acknowledgement_sentence.rs` (written forms × batch counts × positions),
+  by the state-level table in `src/state/queues/tests.rs` and by the shared
+  `queue_absence_wording::entry_message_on` oracle the other batch suites read; both acknowledge
+  fixtures replay clean.
+* **Causes 1 and 2 — declined, NOT fixed; their steps still diverge.** The two fixtures record two
+  DIFFERENT answers for the same request: `…-queue-arn-pattern-refused#task#6` and `#task#8` send a
+  byte-identical body (`{"QueueARN": "arn:aws:kinesis:us-west-2:<account>:stream/<the fixture's own
+  stream>", "Limit": 1, "WaitTimeSeconds": 1}`), the same `X-Amz-Target`, the same
+  `application/x-amz-json-1.1` content type, the same host and the same signing scope — and task#6
+  is recorded as `InvalidArgumentException: Value for parameter QueueARN is invalid. Reason:
+  resource must start with 'queue/'.` while task#8 is recorded as the generic
+  `ValidationException: 1 validation error detected: Value at 'queueARN' failed to satisfy
+  constraint: Member must satisfy regular expression pattern: …`. No deterministic rule answers
+  both, and both steps carry this issue's `ReceiveQueueRecords|4xx->4xx|$.__type`/`$.message` keys,
+  so those keys diverge under either layering. The layering kept is the one the rest of the corpus
+  needs (task#6/#7 of both fixtures, and
+  `kinesis-dead-letter-visibility-queue-arn-off-pattern-refused#task#5`, whose off-pattern
+  `QueueARN` is recorded as `Reason: account ID must be 12 digits.`). If the corpus is re-recorded
+  so one answer stands, this is the single place to change:
+  `src/service/queue_parameters.rs::queue_arn_grammar`.
+
 > _Note: this issue was identified against the code base at commit `386005cfd548634f4a25a73217af56bc7255f404`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

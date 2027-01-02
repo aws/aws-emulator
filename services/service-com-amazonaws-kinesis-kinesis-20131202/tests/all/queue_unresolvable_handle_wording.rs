@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, unresolvable_handle_message, INVALID_ARGUMENT_EXCEPTION,
+    active_queue, entry_message_on, on_demand_stream, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -35,11 +35,13 @@ use crate::stream_tags::Emulator;
 /// -> len 1..1024), which is where the longest row below sits.
 const MAX_RECEIPT_HANDLE_LENGTH: usize = 1024;
 
-/// The batches that choose their sentence from the value's form, each with the rest of the
+/// The batches of the surface, each with the rest of the
 /// entry its own request-entry list declares: the visibility updates carry a
 /// `VisibilityTimeoutSeconds` beside the handle (a value inside the `@range` 0..43200 it publishes,
-/// so no row turns on that member), the restore and the acknowledgements the handle alone — which
-/// is every batch of the surface.
+/// so no row turns on that member), the restore and the acknowledgements the handle alone. Four of
+/// them choose their sentence from the value's FORM; the dead-letter acknowledgement states one
+/// fixed sentence for the class, which is the other half of the rule each row reads
+/// ([`entry_message_on`]).
 const CHOOSING_BATCHES: [&str; 5] = [
     "UpdateQueueRecordsVisibility",
     "UpdateDeadLetterQueueRecordsVisibility",
@@ -142,7 +144,7 @@ async fn the_form_of_the_value_selects_the_sentence() {
         for operation in CHOOSING_BATCHES {
             // The sentence the rule predicts for this value on this operation, computed from its
             // form and that operation's family rather than read off the emulator.
-            let expected = unresolvable_handle_message(&handle);
+            let expected = entry_message_on(operation, &handle);
             let case = format!("{row} on {operation}");
             let answered = emulator
                 .ok(
@@ -215,7 +217,7 @@ async fn one_batch_mixing_the_two_forms_carries_both_sentences() {
                     (
                         handle.clone(),
                         INVALID_ARGUMENT_EXCEPTION.to_string(),
-                        unresolvable_handle_message(handle),
+                        entry_message_on(operation, handle),
                     )
                 })
                 .collect();

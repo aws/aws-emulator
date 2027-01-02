@@ -22,8 +22,8 @@
 //! batches, so the invariant is checked over compositions nobody wrote down: any mixture of the
 //! written forms, in any order, with any value repeated, at any length the `Entries` member admits
 //! (`@length` 1..10). The oracle is the one the written suites use
-//! ([`crate::queue_absence_wording::unresolvable_handle_message`]), so the two cannot disagree about
-//! what a value earns.
+//! ([`crate::queue_absence_wording::entry_message_on`]), so the two cannot disagree about
+//! what a value earns from the operation that reported it.
 //!
 //! The generator draws from a fixed seed, printed in every case, so a failure is reproduced by
 //! re-running the suite; the case count is bounded and nothing is written to disk.
@@ -31,7 +31,7 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, unresolvable_handle_message, INVALID_ARGUMENT_EXCEPTION,
+    active_queue, entry_message_on, on_demand_stream, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -183,7 +183,7 @@ async fn a_drawn_batch_reports_every_entry_from_its_own_handle() {
                     (
                         (*handle).to_string(),
                         INVALID_ARGUMENT_EXCEPTION.to_string(),
-                        unresolvable_handle_message(handle),
+                        entry_message_on(operation, handle),
                     )
                 })
                 .collect();

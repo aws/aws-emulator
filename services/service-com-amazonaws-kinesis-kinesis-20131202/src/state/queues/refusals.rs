@@ -216,9 +216,11 @@ pub fn written_as_a_receipt_handle_token(value: &str) -> bool {
 /// ([`receipt_handle_is_not_a_valid_handle_message`]), and every other value the fixed
 /// invalid-input sentence ([`INPUT_RECEIPT_HANDLE_INVALID_MESSAGE`]).
 ///
-/// RECORDED on EVERY batch path with the same two templates, so which path the operation
-/// addresses is not an input to the choice, and neither is how many entries the batch carried — the
-/// choice is made per entry, from the entry's own value.
+/// RECORDED on the visibility-update and RESTORE family with the same two templates, so which path
+/// the operation addresses is not an input to the choice, and neither is how many entries the batch
+/// carried — the choice is made per entry, from the entry's own value. The dead-letter
+/// acknowledgement words that fault as a CLASS instead
+/// ([`dead_letter_acknowledgement_entry_message`]).
 pub fn unresolvable_receipt_handle_message(handle: &str) -> String {
     if written_as_a_receipt_handle_token(handle) {
         receipt_handle_is_not_a_valid_handle_message(handle)
@@ -269,14 +271,49 @@ pub fn receipt_handle_of_the_other_path_message(path: QueueRecordPath) -> String
 /// operation addresses reaches the wording only through `failure`, and the value only through the
 /// unresolvable-handle choice, which is read off its form alone.
 ///
-/// THE one owner of the entry message for EVERY batch of the surface — the two acknowledgements,
-/// the two visibility updates and the restore — so no two of them word one entry failure
-/// differently.
+/// THE one owner of the entry message for the batches that word this fault PER VALUE — the
+/// live-path acknowledgement, the two visibility updates and the restore — so no two of them word
+/// one entry failure differently. The DEAD-LETTER acknowledgement words that fault as a CLASS
+/// instead and has its own owner ([`dead_letter_acknowledgement_entry_message`]).
 pub fn record_entry_failure_message(failure: RecordEntry, handle: &str) -> String {
     match failure {
         RecordEntry::OnTheOtherPath(on) => receipt_handle_of_the_other_path_message(on),
         RecordEntry::Done | RecordEntry::HandleNotValid => {
             unresolvable_receipt_handle_message(handle)
+        }
+    }
+}
+
+/// The sentence the DEAD-LETTER acknowledgement states for a receipt handle it could not act on
+/// — one the service never minted, one a caller mangled, one whose delivery is over, one another
+/// queue minted, and one the addressed queue holds no dead-letter record under at all.
+///
+/// RECORDED: entirely FIXED text, quoting no value back, whatever the handle an entry carried is
+/// written like — a value drawn from the token alphabet a receive hands a handle out in earns this
+/// same sentence as one that is not, so the value's FORM selects nothing here. The entry's own
+/// `ReceiptHandle` member is where a batching client reads WHICH entry was refused, and the
+/// `ErrorCode` beside it ([`ENTRY_ERROR_CODE_INVALID_ARGUMENT`]) is what it reads the class off, so
+/// the sentence states the class alone.
+pub const DEAD_LETTER_RECEIPT_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// The sentence ONE entry of the DEAD-LETTER acknowledgement carries for a record it could not
+/// acknowledge: the other-path sentence for a handle whose record the queue is still delivering on
+/// its receive path ([`receipt_handle_of_the_other_path_message`]), and the one fixed sentence that
+/// operation states for every handle it holds no dead-letter record under
+/// ([`DEAD_LETTER_RECEIPT_HANDLE_NOT_VALID_MESSAGE`]).
+///
+/// Kept apart from [`record_entry_failure_message`], which the live-path acknowledgement, the
+/// visibility updates and the restore state, because the two families do not word that fault alike:
+/// this one states the class in one sentence, while those select a sentence on the FORM of the value
+/// the entry carried ([`unresolvable_receipt_handle_message`]). Which sentence an entry earns is
+/// decided per entry and in neither family by how many entries the batch carried or where in it the
+/// entry sat. The two owners differ in that one arm alone, so they collapse into one the moment the
+/// other four batches are recorded stating this same sentence.
+pub fn dead_letter_acknowledgement_entry_message(failure: RecordEntry) -> String {
+    match failure {
+        RecordEntry::OnTheOtherPath(on) => receipt_handle_of_the_other_path_message(on),
+        RecordEntry::Done | RecordEntry::HandleNotValid => {
+            DEAD_LETTER_RECEIPT_HANDLE_NOT_VALID_MESSAGE.to_string()
         }
     }
 }

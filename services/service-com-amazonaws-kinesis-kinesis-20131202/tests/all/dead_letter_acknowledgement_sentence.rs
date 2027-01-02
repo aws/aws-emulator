@@ -8,13 +8,14 @@
 //! receipt handle names no dead-letter record of the addressed queue as an element of `Failed` —
 //! never as a refusal of the request — carrying the handle that entry supplied, the one
 //! `ErrorCode` of the four its member documents that is about the value the entry held
-//! (`InvalidArgumentException`), and the sentence the FORM of that value earns it: a value
-//! written as one of the opaque tokens a receive hands a handle out as is quoted back as not a
-//! valid receipt handle, and any other value earns the fixed invalid-input sentence. That choice
-//! is made per ENTRY, from the entry's own value: how many entries the batch carried and where in
-//! it the entry sat select nothing, and neither does which batch of the surface reports it — the
-//! two acknowledgements, the two visibility updates and the restore all word this fault from the
-//! same two templates ([`crate::queue_absence_wording::unresolvable_handle_message`]).
+//! (`InvalidArgumentException`), and the ONE FIXED sentence this operation words that whole class
+//! in: `The receipt handle is not valid.`, which has no variable part at all. How the value is
+//! WRITTEN selects nothing here — a value drawn entirely from the alphabet a receive hands a handle
+//! out in earns the same sentence as one carrying characters no encoded token does — and neither
+//! does how many entries the batch carried nor where in it the entry sat: WHICH handle was refused
+//! is read off the `ReceiptHandle` the entry reports beside the sentence
+//! ([`crate::queue_absence_wording::entry_message_on`]). The batches that word this fault per VALUE
+//! are the other four of the surface, and they keep their two templates.
 //!
 //! The rows span what the rule generalises over: how the value is WRITTEN (a word, a value
 //! carrying a character no encoded token does, a complete encoded token, a token of the very form
@@ -29,8 +30,8 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, unresolvable_handle_message, DEAD_LETTER_ACKNOWLEDGEMENT,
-    INVALID_ARGUMENT_EXCEPTION,
+    active_queue, on_demand_stream, DEAD_LETTER_ACKNOWLEDGEMENT,
+    DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -86,8 +87,7 @@ fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)>
         .collect()
 }
 
-/// RULE: the sentence the FORM of the entry's value earns it, over every way a caller can write
-/// one.
+/// RULE: the one fixed sentence of the class, over every way a caller can write the value.
 #[tokio::test]
 async fn the_dead_letter_acknowledgement_states_the_sentence_the_written_form_earns() {
     let emulator = Emulator::new();
@@ -118,9 +118,9 @@ async fn the_dead_letter_acknowledgement_states_the_sentence_the_written_form_ea
             vec![(
                 handle.clone(),
                 INVALID_ARGUMENT_EXCEPTION.to_string(),
-                unresolvable_handle_message(&handle),
+                DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string(),
             )],
-            "case {case:?}: expected the entry reported in the sentence its value's form earns, \
+            "case {case:?}: expected the entry reported in the one fixed sentence of the class, \
              got {answered}"
         );
     }
@@ -128,7 +128,7 @@ async fn the_dead_letter_acknowledgement_states_the_sentence_the_written_form_ea
 
 /// RULE read over a BATCH: the sentence belongs to the ENTRY, so a batch of any length reports one
 /// element per entry, in the order the request listed them, each echoing its own handle beside the
-/// sentence that handle's own form earns — the count and the position select nothing.
+/// one fixed sentence of the class — the count and the position select nothing.
 #[tokio::test]
 async fn every_entry_of_a_batch_of_any_length_reports_that_one_sentence() {
     let emulator = Emulator::new();
@@ -170,15 +170,15 @@ async fn every_entry_of_a_batch_of_any_length_reports_that_one_sentence() {
                 (
                     handle.clone(),
                     INVALID_ARGUMENT_EXCEPTION.to_string(),
-                    unresolvable_handle_message(handle),
+                    DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string(),
                 )
             })
             .collect();
         assert_eq!(
             failed_entries(&case, &answered),
             expected,
-            "case {case:?}: expected every entry reported from its own handle in the sentence \
-             that handle's form earns, got {answered}"
+            "case {case:?}: expected every entry to echo its own handle beside the one fixed \
+             sentence of the class, got {answered}"
         );
         assert_eq!(
             answered["Successful"].as_array().map(Vec::len),

@@ -12,7 +12,7 @@
 //! handle ITS entry carried, under the one `ErrorCode` of the four its member documents that is
 //! about the value an entry held (`InvalidArgumentException`) and the sentence its own operation
 //! family and value form earn
-//! ([`crate::queue_absence_wording::unresolvable_handle_message`]), beside an
+//! ([`crate::queue_absence_wording::entry_message_on`]), beside an
 //! empty `Successful`. Nothing about the batch AROUND an entry reaches its report: not how many
 //! entries it carries, anywhere in the range the request-entry list admits
 //! (`smithy_query(query="shape",shape="AcknowledgeDeadLetterQueueRecordsRequestEntryList")` ->
@@ -41,7 +41,7 @@
 use serde_json::{json, Value};
 
 use crate::queue_absence_wording::{
-    active_queue, on_demand_stream, unresolvable_handle_message, INVALID_ARGUMENT_EXCEPTION,
+    active_queue, entry_message_on, on_demand_stream, INVALID_ARGUMENT_EXCEPTION,
 };
 use crate::stream_tags::Emulator;
 
@@ -132,17 +132,18 @@ fn failed_entries(case: &str, response: &Value) -> Vec<(String, String, String)>
         .collect()
 }
 
-/// The report every entry of a batch of `handles` must carry: its own handle, the
-/// one code and the sentence the FORM of its own value earns it, in
-/// the order the request listed the entries — which is the same on every batch of the surface.
-fn expected_reports(handles: &[String]) -> Vec<(String, String, String)> {
+/// The report every entry of a batch of `handles` must carry on `operation`: its own handle, the
+/// one code and the sentence that operation's own family words this fault in — the FORM of the
+/// value for the batches that choose per value, and the one fixed sentence of the class for the
+/// dead-letter acknowledgement — in the order the request listed the entries.
+fn expected_reports(operation: &str, handles: &[String]) -> Vec<(String, String, String)> {
     handles
         .iter()
         .map(|handle| {
             (
                 handle.clone(),
                 INVALID_ARGUMENT_EXCEPTION.to_string(),
-                unresolvable_handle_message(handle),
+                entry_message_on(operation, handle),
             )
         })
         .collect()
@@ -183,7 +184,7 @@ async fn a_batch_of_any_length_reports_one_element_per_unresolvable_entry() {
                     &json!({ "QueueARN": &queue, "Entries": entries }),
                 )
                 .await;
-            let expected = expected_reports(&handles);
+            let expected = expected_reports(operation, &handles);
             let reported = failed_entries(&case, &response);
             assert_eq!(
                 reported, expected,
@@ -256,7 +257,7 @@ async fn a_visibility_update_reports_the_handle_whatever_timeout_the_entry_asks_
                 &json!({ "QueueARN": &queue, "Entries": entries }),
             )
             .await;
-        let expected = expected_reports(&handles);
+        let expected = expected_reports(operation, &handles);
         let reported = failed_entries(&case, &response);
         assert_eq!(
             reported, expected,

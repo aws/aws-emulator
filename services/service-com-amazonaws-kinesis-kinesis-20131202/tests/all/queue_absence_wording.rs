@@ -103,6 +103,23 @@ pub(crate) fn unresolvable_handle_message(handle: &str) -> String {
 /// drive both record paths from one table.
 pub(crate) const DEAD_LETTER_ACKNOWLEDGEMENT: &str = "AcknowledgeDeadLetterQueueRecords";
 
+/// The sentence the DEAD-LETTER acknowledgement reports such an entry in: ONE fixed sentence for
+/// the whole class, quoting no value back whatever the handle the entry carried is written like.
+/// Spelled out here rather than borrowed from the crate, so the case pins the WORDING a client
+/// matches on.
+pub(crate) const DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE: &str = "The receipt handle is not valid.";
+
+/// The sentence `operation` reports an entry carrying `handle` in, a value the addressed queue
+/// holds no record under: the dead-letter acknowledgement states the one fixed sentence of the
+/// class ([`DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE`]), and every other batch of the surface selects
+/// on the FORM of the value ([`unresolvable_handle_message`]).
+pub(crate) fn entry_message_on(operation: &str, handle: &str) -> String {
+    if operation == DEAD_LETTER_ACKNOWLEDGEMENT {
+        return DEAD_LETTER_HANDLE_NOT_VALID_MESSAGE.to_string();
+    }
+    unresolvable_handle_message(handle)
+}
+
 /// The `@length` maximum of `QueueName` (`smithy_query(query="shape",shape="QueueName")` -> len
 /// 1..128, pattern `^[a-zA-Z0-9_.-]+$`), which is the longest resource identifier a queue ARN of
 /// this service carries.
@@ -133,7 +150,11 @@ fn queue_arn(resource: &str) -> String {
 ///
 /// The receives name the shortest wait their `WaitTimeSeconds` admits (`@range 1..20`), so a case
 /// that expects no record never waits a long poll out.
-fn record_operations() -> Vec<(&'static str, Value)> {
+///
+/// `pub(crate)` because the surface is the SAME set wherever a suite reads a rule of it: a sibling
+/// suite asks here rather than enumerating the seven operations again
+/// (`crate::queue_arn_region_precedence`).
+pub(crate) fn record_operations() -> Vec<(&'static str, Value)> {
     vec![
         ("ReceiveQueueRecords", json!({ "WaitTimeSeconds": 1 })),
         (
@@ -429,10 +450,10 @@ async fn a_held_queue_earns_no_not_found_refusal_from_any_queue_operation() {
 /// name it carries is past the length a name of this service may be and so is no name to quote.
 ///
 /// The rows include an identifier whose NAME is malformed AND that is of another Region, which is
-/// answered for the NAME: the name is part of the identifier the value spells, so a value that
-/// spells no queue name is answered for the name whatever Region it names (RECORDED). A value
-/// whose ARN STRUCTURE is wrong is answered for the structure, and a value whose identifier reads
-/// whole is then answered for the Region.
+/// answered for the REGION: the Region a queue is scoped to is a requirement on the REQUEST, held to
+/// once the value reads as a queue ARN structurally and ahead of the requirements on the identifier
+/// that resource segment carries, which the ARN writes after the Region (RECORDED). A value whose
+/// ARN STRUCTURE is wrong is answered for the structure, ahead of both.
 #[tokio::test]
 async fn a_malformed_queue_arn_is_refused_on_its_form() {
     let emulator = Emulator::new();
@@ -458,7 +479,7 @@ async fn a_malformed_queue_arn_is_refused_on_its_form() {
                 engine::EMULATOR_ACCOUNT_ID,
                 &"q".repeat(MAX_QUEUE_NAME_LENGTH + 1),
             ),
-            "queue name contains invalid characters.".to_string(),
+            format!("region must be '{REGION}'."),
         ),
         (
             "no Region at all",
@@ -605,7 +626,7 @@ async fn every_slot_of_a_batch_states_its_own_sentence_whatever_the_batch_carrie
                     "case {case}: expected {INVALID_ARGUMENT_EXCEPTION} in slot {position}, got \
                      {response}"
                 );
-                let expected = unresolvable_handle_message(&carried);
+                let expected = entry_message_on(operation, &carried);
                 assert_eq!(
                     slot["ErrorMessage"].as_str(),
                     Some(expected.as_str()),
@@ -686,7 +707,7 @@ async fn a_receipt_handle_the_queue_never_issued_fails_its_entry_rather_than_the
     for (row, handle) in handles {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/{row}");
-            let expected = unresolvable_handle_message(&handle);
+            let expected = entry_message_on(operation, &handle);
             let mut body = request(&template, &held);
             body["Entries"][0]["ReceiptHandle"] = json!(handle);
             let response = emulator.ok(&case, operation, &body).await;
@@ -757,7 +778,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
     for value in &values {
         for (operation, template) in batch_operations() {
             let case = format!("{operation}/a value of {} characters", value.len());
-            predicted.insert(unresolvable_handle_message(value));
+            predicted.insert(entry_message_on(operation, value));
             let mut body = request(&template, &queue);
             body["Entries"][0]["ReceiptHandle"] = json!(value);
             let response = emulator.ok(&case, operation, &body).await;
@@ -773,7 +794,7 @@ async fn each_family_words_every_value_form_as_its_own_rule_says() {
                     panic!("case {case}: expected a sentence on the entry, got {response}")
                 })
                 .to_string();
-            let expected = unresolvable_handle_message(value);
+            let expected = entry_message_on(operation, value);
             assert_eq!(
                 message, expected,
                 "case {case}: expected {expected:?}, got {message:?}"
