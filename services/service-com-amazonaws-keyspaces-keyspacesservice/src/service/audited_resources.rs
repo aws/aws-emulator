@@ -55,7 +55,6 @@ pub const TABLE_RESOURCE_TYPE: &str = "AWS::Cassandra::Table";
 pub const STREAM_RESOURCE_TYPE: &str = "AWS::Cassandra::Stream";
 
 /// How a request of one operation names the resource its call acts on.
-/// How a request of one operation names the resource its call acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Addressed {
     /// The keyspace the `keyspaceName` member names.

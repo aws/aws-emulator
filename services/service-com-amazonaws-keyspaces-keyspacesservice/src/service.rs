@@ -55,6 +55,9 @@ pub mod audited_resources;
 /// This front door's AUDIT leg: every call it serves recorded as a CloudTrail management event
 /// of `cassandra.amazonaws.com`. See the module docs of that file.
 pub mod management_events;
+/// This front door's DATA leg: the `SELECT` a control-plane read runs over this service's own
+/// catalog, delivered to the trails whose selectors admit it. See the module docs of that file.
+pub mod data_events;
 /// The CQL statement a schema-changing call RAN, which is what its record reports as the
 /// call's parameters. See the module docs of that file.
 pub mod recorded_cql;

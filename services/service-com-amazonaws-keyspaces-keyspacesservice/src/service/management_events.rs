@@ -31,7 +31,9 @@
 //!   ([`super::audited_resources`]);
 //! * that its records report nothing a call ANSWERED (see [`KeyspacesAudit::recorded_answer`]);
 //! * which operations REPORT state and which CHANGE it — the one fact a record cannot read off
-//!   a request, so it is stated per operation in [`audited_table_in`].
+//!   a request, so it is stated per operation in [`audited_table_in`], which is also where a
+//!   READ is served so that the `SELECT` it ran reaches the trails that log data events
+//!   ([`super::data_events`]).
 //!
 //! Every request this service serves reaches that table, because it is the routing table this
 //! service's definition answers with
@@ -92,11 +94,10 @@ const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 /// The `errorCode` a record of a call this service's PERMISSION CHECK refused carries.
 ///
 /// Such a call is reported under the code a denial itself carries — the one AWS answers an
-/// unauthorized caller of any service under — rather than under the name of the exception shape
-/// the caller was answered with: what the record states is that a principal asked for an action
-/// it may not perform, which is not a fault of this API. A failure a HANDLER of this service
-/// reached of its own keeps that shape's name, whatever its status, because such a call was
-/// dispatched and answered by this API.
+/// unauthorized caller of any service under — rather than under the Cassandra error class a
+/// failed statement carries ([`super::recorded_cql::recorded_error_code`]): a principal asking
+/// for an action it may not perform is refused at this API's door, so no statement of the
+/// control plane ran for it to have failed.
 pub const RECORDED_ACCESS_DENIED_CODE: &str = "AccessDenied";
 
 /// The envelope a pre-dispatch failure of one of this service's operations renders in over its
@@ -143,6 +144,12 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         call: ServedApiCall,
         answered_as: &str,
     ) -> Option<::service_common::api_call_events::DeliveredApiCall> {
+        // A read of what the account holds was answered by RUNNING a statement over this
+        // service's own catalog, and that statement is a data event of the catalog table it read
+        // — held here for the layer that delivers it, so the two records of one call carry the
+        // same caller, Region, account and request id ([`super::data_events`]). A call that ran
+        // no such statement holds nothing.
+        super::data_events::hold_select_of(&call);
         let Some(log) = self.log() else {
             // Not silent: an unrecorded call leaves no trace in event history by definition, so
             // it leaves one here instead.
@@ -244,7 +251,9 @@ impl<Eng: Send + Sync + 'static> AuditedService for KeyspacesAudit<Eng> {
         // ([`super::recorded_cql::addressed_identifiers`]), so one `keyspaceName` member names
         // the keyspace of every call of this control plane whichever form the request took. A
         // call that neither runs a statement nor resolves an identifier keeps the rendered
-        // document alone, as every other service's record does.
+        // document alone, as every other service's record does; the `SELECT` a READ runs is
+        // reported on the data event of the catalog table it read ([`super::data_events`])
+        // rather than on this record.
         let statement = super::recorded_cql::statement_for(operation, &rendered);
         let identifiers = super::recorded_cql::addressed_identifiers(operation, &rendered);
         if statement.is_none() && identifiers.is_empty() {
@@ -327,6 +336,24 @@ macro_rules! audited {
     }};
 }
 
+/// Serve one READ of this service: audited as a management call exactly as every row above,
+/// with the `SELECT` it ran over this service's catalog DELIVERED to the trails whose selectors
+/// admit it ([`super::data_events`]).
+macro_rules! audited_read {
+    (
+        $table:expr, $engine:expr, $delivery:expr,
+        $( $module:ident :: $operation:ident ),* $(,)?
+    ) => {{
+        $(
+            $table.serve_also_delivering_data_events(
+                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                CallKind::Reporting,
+                $delivery,
+            );
+        )*
+    }};
+}
+
 /// Every modelled operation of this service, each constructed from the shared engine and served
 /// behind the audit recorder, rendering a pre-dispatch failure in `envelope`.
 ///
@@ -359,19 +386,31 @@ pub fn audited_table_in<Eng: Send + Sync + 'static>(
         delete_keyspace::DeleteKeyspace => mutates,
         delete_table::DeleteTable => mutates,
         delete_type::DeleteType => mutates,
-        get_keyspace::GetKeyspace => reports,
-        get_table::GetTable => reports,
-        get_table_auto_scaling_settings::GetTableAutoScalingSettings => reports,
-        get_type::GetType => reports,
-        list_keyspaces::ListKeyspaces => reports,
-        list_tables::ListTables => reports,
-        list_tags_for_resource::ListTagsForResource => reports,
-        list_types::ListTypes => reports,
         restore_table::RestoreTable => mutates,
         tag_resource::TagResource => mutates,
         untag_resource::UntagResource => mutates,
         update_keyspace::UpdateKeyspace => mutates,
         update_table::UpdateTable => mutates,
+    );
+    // The operations that REPORT what the account holds. Each one is the same management event
+    // every row above is — a control-plane call of the account, recorded in event history — and
+    // each was answered by running a `SELECT` over this service's own published catalog, which is
+    // a DATA event of the catalog table it read: delivered into the bucket of every trail whose
+    // advanced event selectors admit it, and into no event history
+    // ([`super::data_events`]).
+    let data_events = Arc::new(super::data_events::KeyspacesDataEvents::new(Arc::clone(
+        engine,
+    )));
+    audited_read!(
+        table, engine, &data_events,
+        get_keyspace::GetKeyspace,
+        get_table::GetTable,
+        get_table_auto_scaling_settings::GetTableAutoScalingSettings,
+        get_type::GetType,
+        list_keyspaces::ListKeyspaces,
+        list_tables::ListTables,
+        list_tags_for_resource::ListTagsForResource,
+        list_types::ListTypes,
     );
     table.finish()
 }
@@ -619,6 +658,7 @@ mod tests {
                 read_only: false,
                 parameters: json!({
                     "resourceArn": keyspace_arn,
+                    "keyspaceName": "audited",
                     "tags": [{"key": "team", "value": "a"}],
                     // Resolved from the ARN: the keyspace the `ALTER` this call was recorded
                     // as named, which is what a consumer filters every record of this control

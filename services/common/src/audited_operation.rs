@@ -1768,6 +1768,44 @@ impl<S: AuditedService> AuditedTable<S> {
         self
     }
 
+    /// Serve `operation` audited as a MANAGEMENT call of `kind` — recorded in event history
+    /// exactly as [`serve`](Self::serve) records it — with the DATA events that call also holds
+    /// delivered through `delivery` ([`crate::data_events`]).
+    ///
+    /// The row for a call that is BOTH: an API call of the account, which event history holds,
+    /// whose serving service answered it by reaching into the contents of one of its own
+    /// resources — so the call is one management record and the reach into those contents is a
+    /// data event of that resource, the two joined by the request id the caller was answered
+    /// under. Either sink alone would lose one of them: event history holds no data event, and a
+    /// trail's data-event selectors admit no management record.
+    ///
+    /// The delivery wrapper is OUTERMOST, which is what makes the composition safe: the records
+    /// a call holds for it travel with the TASK serving that call
+    /// ([`crate::data_events::hold_data_events`]), while the management record is handed to
+    /// [`RecordedCall`] across a single poll (see `PENDING_RECORD`) — so the layer that may
+    /// await after the handler returns has to be the one reading the task-local slot.
+    pub fn serve_also_delivering_data_events<O, D>(
+        &mut self,
+        operation: O,
+        kind: CallKind,
+        delivery: &Arc<D>,
+    ) -> &mut Self
+    where
+        O: Operation + ErasedOperation,
+        D: crate::data_events::DataEventDelivery,
+    {
+        let audited = self.audited(operation, kind, RecordedAs::Management);
+        let recorded = RecordedCall::new(audited, Arc::clone(&self.service));
+        self.table.add_operation(
+            O::NAME,
+            Box::new(crate::data_events::DeliveringDataEvents::new(
+                recorded,
+                Arc::clone(delivery),
+            )),
+        );
+        self
+    }
+
     /// The table, for the service to hold and route from.
     #[must_use]
     pub fn finish(self) -> OperationRoutingTable {

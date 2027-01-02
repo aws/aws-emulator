@@ -66,7 +66,8 @@ const REPLICAS_PER_REGION: &str = "3";
 /// rather than after the API operation that submitted it: an update of a table is recorded as
 /// the `ALTER TABLE` it ran, a delete as the `DROP`. So the name is the statement's own leading
 /// keywords in CloudTrail's PascalCase, and a call that runs no statement of its own — every
-/// read of what the account holds — keeps the operation's modelled name.
+/// read of what the account holds, whose own `SELECT` is reported as a data event of the catalog
+/// it read ([`super::data_events`]) — keeps the operation's modelled name.
 ///
 /// The two tag operations are named by [`recorded_event_name_of`] instead, which statement they
 /// run being a property of the resource they addressed rather than of the operation; this
@@ -260,6 +261,120 @@ pub fn statement_for(operation: &str, parameters: &Value) -> Option<String> {
         "DeleteType" => Some(format!("DROP TYPE {}", qualified_type(parameters))),
         _ => None,
     }
+}
+
+/// The keyspace of the catalog this control plane answers a READ of what the account holds
+/// from.
+///
+/// Amazon Keyspaces publishes its own copy of the Cassandra schema catalog and documents reading
+/// it as CQL (`SELECT * FROM system_schema_mcs.keyspaces`, `… .tables`, `… .columns` in the
+/// Amazon Keyspaces Developer Guide, whose multi-Region and settings sections read that
+/// keyspace's other views the same way). Its views are the ones this service publishes for that
+/// keyspace (`crate::state::SYSTEM_SCHEMA_MCS_TABLES`), over the very keyspaces, tables and
+/// types a control-plane read reports — so the statement rendered here names the catalog this
+/// service holds rather than one assembled for a record.
+pub const CATALOG_KEYSPACE: &str = "system_schema_mcs";
+
+/// The name a record carries for the statement a read runs: CQL's `SELECT`, in the PascalCase
+/// CloudTrail spells a statement name in — the same rule [`recorded_event_name`] applies to the
+/// data-definition statements.
+pub const SELECT_STATEMENT_NAME: &str = "Select";
+
+/// The view of [`CATALOG_KEYSPACE`] each reporting operation's statement reads.
+///
+/// One row per operation that REPORTS what the account holds, and the view is the one holding
+/// what that operation answers with: the keyspace catalog for a read of keyspaces, the table
+/// catalog for a read of tables, the type catalog for a read of user-defined types, and the two
+/// Keyspaces-specific views for the auto scaling settings and the tags of a resource. Every name
+/// is a table of that keyspace's published catalog (`crate::state::SYSTEM_SCHEMA_MCS_TABLES`).
+const CATALOG_VIEWS: &[(&str, &str)] = &[
+    ("GetKeyspace", "keyspaces"),
+    ("ListKeyspaces", "keyspaces"),
+    ("GetTable", "tables"),
+    ("ListTables", "tables"),
+    ("GetType", "types"),
+    ("ListTypes", "types"),
+    ("GetTableAutoScalingSettings", "autoscaling"),
+    ("ListTagsForResource", "tags"),
+];
+
+/// The catalog view a call to `operation` reads, or `None` for an operation that reads none —
+/// every call that CHANGES what the account holds, which runs a data-definition statement
+/// ([`statement_for`]) instead.
+#[must_use]
+pub fn catalog_view(operation: &str) -> Option<&'static str> {
+    CATALOG_VIEWS
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, view)| *view)
+}
+
+/// The `SELECT` a read of what the account holds ran, rendered from `parameters` — the document
+/// the record of that read carries — or `None` for a call that reads no catalog view.
+///
+/// The statement restricts the view to the rows the call addressed: the keyspace, table and type
+/// the request named, each compared against the catalog column holding it. A read that names
+/// none reads the whole view, which is what a listing does.
+#[must_use]
+pub fn select_statement(operation: &str, parameters: &Value) -> Option<String> {
+    let view = catalog_view(operation)?;
+    let restrictions: Vec<String> = addressed_rows(parameters)
+        .into_iter()
+        .map(|(column, value)| format!("{} = {}", quoted(column), literal(value)))
+        .collect();
+    let selected = format!(
+        "SELECT * FROM {}.{}",
+        quoted(CATALOG_KEYSPACE),
+        quoted(view)
+    );
+    match restrictions.is_empty() {
+        true => Some(selected),
+        false => Some(format!("{selected} WHERE {}", restrictions.join(" AND "))),
+    }
+}
+
+/// The catalog columns a read restricts the view by, each with the value the request named it
+/// with: the keyspace, table and type members a request carries, and — for a call that addresses
+/// its resource by ARN — the keyspace and table that ARN names.
+fn addressed_rows(parameters: &Value) -> Vec<(&'static str, String)> {
+    let mut addressed: Vec<(&'static str, String)> = Vec::new();
+    for (member, column) in [
+        ("keyspaceName", "keyspace_name"),
+        ("tableName", "table_name"),
+        ("typeName", "type_name"),
+    ] {
+        let named = text(parameters.get(member));
+        if !named.is_empty() {
+            addressed.push((column, named.to_string()));
+        }
+    }
+    if !addressed.is_empty() {
+        return addressed;
+    }
+    // A call that addresses its resource by ARN names the same rows: the ARN's own keyspace and,
+    // for a table or one of its streams, that table ([`addressed_resource`]). An ARN naming no
+    // resource of this service restricts nothing rather than a row nothing resolved.
+    match addressed_resource(parameters) {
+        Some(crate::state::ResourceRef::Keyspace { keyspace_name }) => {
+            addressed.push(("keyspace_name", keyspace_name));
+        }
+        Some(
+            crate::state::ResourceRef::Table {
+                keyspace_name,
+                table_name,
+            }
+            | crate::state::ResourceRef::Stream {
+                keyspace_name,
+                table_name,
+                ..
+            },
+        ) => {
+            addressed.push(("keyspace_name", keyspace_name));
+            addressed.push(("table_name", table_name));
+        }
+        None => {}
+    }
+    addressed
 }
 
 /// The identifiers a record of `operation` states BESIDE the members the call carried: the
@@ -1208,5 +1323,113 @@ mod tests {
             ),
             "expected the embedded apostrophe doubled, got {tagged:?}"
         );
+    }
+
+    /// RULE: a call that REPORTS what the account holds runs a `SELECT` over this service's own
+    /// published catalog, restricted to the rows the request addressed, and a call that changes
+    /// what the account holds runs none.
+    ///
+    /// The rows span what the rule generalises over: each catalog view a read answers from, a
+    /// read of one resource against an enumeration of many, the two forms a read addresses its
+    /// resource in (by name and by ARN, including one table's stream), an ARN naming no resource
+    /// of this service, and a call that runs a data-definition statement instead.
+    #[test]
+    fn a_read_runs_a_select_over_the_published_catalog() {
+        let table_arn = crate::state::table_arn("us-west-2", "shop", "orders");
+        let rows: Vec<(&str, &str, Value, Option<&str>)> = vec![
+            (
+                "a read of one keyspace",
+                "GetKeyspace",
+                json!({"keyspaceName": "shop"}),
+                Some(
+                    "SELECT * FROM \"system_schema_mcs\".\"keyspaces\" \
+                     WHERE \"keyspace_name\" = 'shop'",
+                ),
+            ),
+            (
+                "an enumeration of every keyspace",
+                "ListKeyspaces",
+                json!({}),
+                Some("SELECT * FROM \"system_schema_mcs\".\"keyspaces\""),
+            ),
+            (
+                "a read of one type",
+                "GetType",
+                json!({"keyspaceName": "shop", "typeName": "address"}),
+                Some(
+                    "SELECT * FROM \"system_schema_mcs\".\"types\" \
+                     WHERE \"keyspace_name\" = 'shop' AND \"type_name\" = 'address'",
+                ),
+            ),
+            (
+                "a read of one table's auto scaling settings",
+                "GetTableAutoScalingSettings",
+                json!({"keyspaceName": "shop", "tableName": "orders"}),
+                Some(
+                    "SELECT * FROM \"system_schema_mcs\".\"autoscaling\" \
+                     WHERE \"keyspace_name\" = 'shop' AND \"table_name\" = 'orders'",
+                ),
+            ),
+            (
+                "the tags of a table, addressed by its ARN",
+                "ListTagsForResource",
+                json!({"resourceArn": table_arn}),
+                Some(
+                    "SELECT * FROM \"system_schema_mcs\".\"tags\" \
+                     WHERE \"keyspace_name\" = 'shop' AND \"table_name\" = 'orders'",
+                ),
+            ),
+            (
+                "the tags of one table's stream, addressed by the stream's ARN",
+                "ListTagsForResource",
+                json!({"resourceArn": format!("{table_arn}/stream/2026-01-01T00:00:00.000")}),
+                Some(
+                    "SELECT * FROM \"system_schema_mcs\".\"tags\" \
+                     WHERE \"keyspace_name\" = 'shop' AND \"table_name\" = 'orders'",
+                ),
+            ),
+            (
+                "an ARN naming no resource of this service",
+                "ListTagsForResource",
+                json!({"resourceArn": "arn:aws:s3:::a-bucket"}),
+                Some("SELECT * FROM \"system_schema_mcs\".\"tags\""),
+            ),
+            (
+                "a create, which runs a data-definition statement",
+                "CreateKeyspace",
+                json!({"keyspaceName": "shop"}),
+                None,
+            ),
+            (
+                "a tag attached, which runs no statement of its own",
+                "TagResource",
+                json!({"resourceArn": table_arn}),
+                None,
+            ),
+        ];
+        for (case, operation, parameters, expected) in rows {
+            let actual = select_statement(operation, &parameters);
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // Every view a read answers from is a table of the catalog this service publishes, and
+        // every operation that reads one keeps its own name — the name [`select_of`] looks the
+        // view up by ([`super::data_events`]).
+        for (operation, view) in CATALOG_VIEWS {
+            assert!(
+                crate::state::SYSTEM_SCHEMA_MCS_TABLES.contains(view),
+                "case {operation:?}: the view {view:?} must be one this service publishes, which \
+                 holds {:?}",
+                crate::state::SYSTEM_SCHEMA_MCS_TABLES
+            );
+            assert_eq!(
+                recorded_event_name(operation),
+                *operation,
+                "case {operation:?}: a call that reads a catalog view keeps its own name"
+            );
+        }
     }
 }
