@@ -704,32 +704,25 @@ async fn a_batched_write_states_each_request_map_constraint_where_it_belongs() {
 
     // The VALUE half: the bound the map's value shape declares
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
-    // gives a value of `WriteRequests`, `@length` 1..25) is that LIST's own constraint, so its
-    // clause names the path down to the ENTRY that held it, echoes nothing of the request and
-    // states the one END of the bound the list left — where the KEY half above names the map and
-    // quotes it, the key form being a constraint of the map itself.
-    for (case, count, requirement) in [
-        ("an empty list", 0_usize, "Member must have length greater than or equal to 1"),
-        (
-            "a list past the bound",
-            26_usize,
-            "Member must have length less than or equal to 25",
-        ),
-    ] {
+    // gives a value of `WriteRequests`, `@length` 1..25) is a constraint of the MAP MEMBER, so
+    // its clause names that member and quotes the submitted map exactly as the KEY half above
+    // does, and states the whole requirement set the value shape declares — both ends of the
+    // bound, whichever end the list left.
+    for (case, count) in [("an empty list", 0_usize), ("a list past the bound", 26_usize)] {
         let requests: Vec<Value> = (0..count)
             .map(|at| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}}))
             .collect();
+        let request_items = json!({"RefusalTextBatched": requests});
         let stated = refusal(
             &router,
             case,
             "BatchWriteItem",
-            json!({"RequestItems": {"RefusalTextBatched": requests}}),
+            json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        let expected = validation_envelope(&[format!(
-            "Value at 'RequestItems.RefusalTextBatched.member' failed to satisfy constraint: \
-             {requirement}"
-        )]);
+        let expected = validation_envelope(&[
+            crate::coral_value_rendering::write_request_value_bound_clause(&request_items),
+        ]);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"

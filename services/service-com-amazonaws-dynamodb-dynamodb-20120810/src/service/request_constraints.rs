@@ -76,9 +76,16 @@ const BATCH_GET_KEYS_MEMBER: &str = crate::state::KEYS_WIRE_MEMBER;
 /// such a list never reaches that walk's refusal at all, and is answered by the handler's own
 /// clause about the map (`crate::state::batch_write_requests_outside_bound`).
 ///
-/// The entry named is the first one the body states, which is the order a caller wrote them
-/// in.
-pub fn empty_request_items_list_clause(operation: &str, req: &RtRequest) -> Option<String> {
+/// The batched READ's clause names an ENTRY — the bound it broke is declared on a list NESTED
+/// inside that entry's own structure — and the entry named is the first one the body states,
+/// which is the order a caller wrote them in. The batched WRITE's is a constraint of the MAP
+/// itself, so it names no entry and quotes the whole submitted map
+/// (`crate::state::batch_write_request_value_bound_clause`).
+pub fn empty_request_items_list_clause(
+    operation: &str,
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Option<String> {
     if operation != BATCH_WRITE_ITEM && operation != BATCH_GET_ITEM {
         return None;
     }
@@ -98,14 +105,25 @@ pub fn empty_request_items_list_clause(operation: &str, req: &RtRequest) -> Opti
             })
             .map(|(key, _)| crate::state::empty_batch_get_keys_clause(key));
     }
+    // The batched WRITE's bound is declared on its map's VALUE shape, so the clause names the
+    // MAP and quotes it, whichever of its lists carried no write
+    // (`crate::state::batch_write_request_value_bound_clause`). The map is quoted in the
+    // rendering every clause about that member carries, read back through the framework's own
+    // deserializer for this input — so this layer cannot disagree with the handler that renders
+    // the same map — and a body no input can be read from has no map to render, which states
+    // the member and the requirement set alone.
     entries
-        .iter()
-        .find(|(_, requests)| {
-            requests
-                .as_array()
-                .is_some_and(|requests| requests.is_empty())
+        .values()
+        .any(|requests| requests.as_array().is_some_and(Vec::is_empty))
+        .then(|| {
+            let quoted = decoded::<crate::ops::types::BatchWriteItemInput>(
+                protocol,
+                req,
+                crate::ops::types::BATCH_WRITE_ITEM_INPUT_SCHEMA,
+            )
+            .map(|input| crate::state::rendered_batch_write_request_items(&input.request_items));
+            crate::state::batch_write_request_value_bound_clause(quoted.as_deref())
         })
-        .map(|(key, _)| crate::state::empty_write_request_list_clause(key))
 }
 
 /// The clauses the `TableName` of a request that NAMES the table it creates earns, read off

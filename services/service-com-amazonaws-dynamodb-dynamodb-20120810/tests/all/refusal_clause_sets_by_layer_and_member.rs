@@ -376,42 +376,16 @@ async fn the_capacity_report_member_follows_the_selector_on_the_operations_that_
 }
 
 /// The bound the model declares on the map's values (the module doc names the shape).
-const LEAST_REQUESTS: usize = 1;
 const MOST_REQUESTS: usize = 25;
 
-/// The whole message a map holding a list outside that bound earns: one clause per entry whose
-/// list left it, at the path down to that entry's collection, echoing nothing.
+/// The whole message a map holding a list outside that bound earns: ONE clause, at the MAP
+/// member whose value shape declares the bound, quoting the submitted map and stating that
+/// shape's whole requirement set — whichever end a list left and however many of the map's
+/// lists left it.
 fn map_value_refusal(request_items: &Value) -> String {
-    let held: std::collections::BTreeMap<String, usize> = request_items
-        .as_object()
-        .into_iter()
-        .flat_map(serde_json::Map::iter)
-        .map(|(key, requests)| (key.clone(), requests.as_array().map_or(0, Vec::len)))
-        .collect();
-    let clauses: Vec<String> = held
-        .into_iter()
-        .filter(|(_, count)| !(LEAST_REQUESTS..=MOST_REQUESTS).contains(count))
-        .map(|(key, count)| {
-            let requirement = if count > MOST_REQUESTS {
-                format!("Member must have length less than or equal to {MOST_REQUESTS}")
-            } else {
-                format!("Member must have length greater than or equal to {LEAST_REQUESTS}")
-            };
-            format!(
-                "Value at 'RequestItems.{key}.member' failed to satisfy constraint: {requirement}"
-            )
-        })
-        .collect();
-    validation_envelope(&clauses)
-}
-
-/// The whole message a map one of whose entries ran PAST that maximum earns: the clause names
-/// the element path down to that entry's collection and the maximum it broke, echoing nothing.
-fn past_the_maximum_refusal(table: &str) -> String {
-    validation_envelope(&[format!(
-        "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must have \
-         length less than or equal to {MOST_REQUESTS}"
-    )])
+    validation_envelope(&[
+        crate::coral_value_rendering::write_request_value_bound_clause(request_items),
+    ])
 }
 
 /// `count` puts of distinct items for `table`.
@@ -428,49 +402,42 @@ fn deletes(count: usize) -> Vec<Value> {
         .collect()
 }
 
-/// RULE 3: a clause at the entry whose own list left the bound, naming the end it left.
+/// RULE 3: one clause at the MAP member whose value shape declares the bound, quoting the map.
 #[tokio::test]
-async fn a_request_items_value_outside_its_bound_is_stated_at_its_own_entry() {
+async fn a_request_items_value_outside_its_bound_is_stated_at_the_map() {
     let router = emulator();
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "ClauseSetsByLayer2", &[("pk", "HASH", "S")]).await;
 
-    // Each row: the case, the map the request sends and the clause that map earns. The rows span
-    // which END of the bound the entry left, how far past the maximum it went, whether the writes
-    // are puts or deletes, how many entries the map carries and how many of them left the bound —
-    // each earning a clause at its own entry, naming the end that entry left.
-    let rows: Vec<(&str, Value, String)> = vec![
+    // Each row: the case and the map the request sends. The rows span which END of the bound the
+    // entry left, how far past the maximum it went, whether the writes are puts or deletes, how
+    // many entries the map carries and how many of them left the bound — every one earning the
+    // SAME one clause about the member, because the bound belongs to the map's value shape.
+    let rows: Vec<(&str, Value)> = vec![
         (
             "one entry one request past the maximum",
             json!({TABLE: puts(MOST_REQUESTS + 1)}),
-            past_the_maximum_refusal(TABLE),
         ),
         (
             "one entry twice the maximum, deletes",
             json!({TABLE: deletes(MOST_REQUESTS * 2)}),
-            past_the_maximum_refusal(TABLE),
         ),
         (
             "one entry given no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            map_value_refusal(&json!({TABLE: Vec::<Value>::new()})),
         ),
         (
             "two entries, one past the maximum and one inside the bound",
             json!({TABLE: puts(MOST_REQUESTS + 1), "ClauseSetsByLayer2": deletes(1)}),
-            past_the_maximum_refusal(TABLE),
         ),
         (
             "two entries, both outside the bound at opposite ends",
             json!({TABLE: puts(MOST_REQUESTS + 1), "ClauseSetsByLayer2": Vec::<Value>::new()}),
-            map_value_refusal(
-                &json!({TABLE: puts(MOST_REQUESTS + 1),
-                        "ClauseSetsByLayer2": Vec::<Value>::new()}),
-            ),
         ),
     ];
 
-    for (case, request_items, expected) in rows {
+    for (case, request_items) in rows {
+        let expected = map_value_refusal(&request_items);
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -483,25 +450,18 @@ async fn a_request_items_value_outside_its_bound_is_stated_at_its_own_entry() {
             (400, "ValidationException", expected.as_str()),
             "case {case:?}: expected {expected:?}, got {status} with {stated:?}"
         );
-        // The frame a clause about this bound takes: the path down to the entry, with no value
-        // of the request quoted ahead of it.
+        // The frame a clause about this bound takes: the map member, with the submitted map
+        // quoted ahead of it.
         assert!(
-            stated.contains(".member' failed to satisfy constraint: ")
-                && !stated.contains("Value '"),
-            "case {case:?}: expected the entry path with nothing of the request echoed, got \
+            stated.contains("Value '{") && stated.contains("' at 'requestItems' failed"),
+            "case {case:?}: expected the map member with the submitted map echoed, got \
              {stated:?}"
         );
+        // ONE clause however many of the map's lists left the bound: the member is violated
+        // once.
         assert_eq!(
             counted(&stated),
-            request_items
-                .as_object()
-                .into_iter()
-                .flat_map(serde_json::Map::iter)
-                .filter(|(_, requests)| {
-                    !(LEAST_REQUESTS..=MOST_REQUESTS)
-                        .contains(&requests.as_array().map_or(0, Vec::len))
-                })
-                .count(),
+            1,
             "case {case:?}: the envelope counts the clauses stated, got {stated:?}"
         );
     }

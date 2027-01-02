@@ -207,7 +207,7 @@ async fn a_token_that_is_no_key_of_the_paged_schema_states_the_verdict_and_its_r
 }
 
 // ===========================================================================
-// RULE B. A write list past its maximum names its own entry's collection
+// RULE B. A write list outside its bound names the map and quotes it
 // ===========================================================================
 
 /// The maximum the model declares for the list one table is given (`smithy_query(query="shape",
@@ -219,13 +219,11 @@ const MOST_WRITES: usize = 25;
 const BATCHED: &str = "FiveClassesBatched";
 const BATCHED_TOO: &str = "FiveClassesBatched2";
 
-/// The clause that bound earns for the entry held under `table`: the element path the request
-/// validator builds down to that entry's collection, the maximum, and nothing echoed.
-fn past_the_maximum(table: &str) -> String {
-    format!(
-        "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must have \
-         length less than or equal to {MOST_WRITES}"
-    )
+/// The clause that bound earns, over the map the request sent: the bound is declared on the
+/// map's VALUE shape, so the clause names the MAP member, quotes the submitted map and states
+/// the whole requirement set that shape declares.
+fn outside_the_bound(request_items: &Value) -> String {
+    crate::coral_value_rendering::write_request_value_bound_clause(request_items)
 }
 
 /// `count` puts of distinct items for a table keyed on `pk`.
@@ -243,43 +241,38 @@ fn deletes(count: usize) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn a_write_list_past_its_maximum_names_the_entry_that_carried_it() {
+async fn a_write_list_outside_its_bound_names_the_map_that_carried_it() {
     let router = emulator();
     create_active_table(&router, BATCHED, &[("pk", "HASH", "S")]).await;
     create_active_table(&router, BATCHED_TOO, &[("pk", "HASH", "S")]).await;
 
-    // Each row: the map the request sends and the clauses it earns, counted by the envelope. The
-    // rows span how far past the maximum a list runs, whether it carries puts or deletes, and how
-    // many of the map's entries broke the bound.
-    let rows: Vec<(&str, Value, Vec<String>)> = vec![
+    // Each row: the map the request sends. The rows span how far past the maximum a list runs,
+    // whether it carries puts or deletes, and how many of the map's entries broke the bound —
+    // every one earning the one clause the member is violated by.
+    let rows: Vec<(&str, Value)> = vec![
         (
             "one entry one put past the maximum",
             json!({BATCHED: puts(MOST_WRITES + 1)}),
-            vec![past_the_maximum(BATCHED)],
         ),
         (
             "one entry one delete past the maximum",
             json!({BATCHED: deletes(MOST_WRITES + 1)}),
-            vec![past_the_maximum(BATCHED)],
         ),
         (
             "one entry twice the maximum",
             json!({BATCHED: puts(MOST_WRITES * 2)}),
-            vec![past_the_maximum(BATCHED)],
         ),
         (
             "the other table's entry past the maximum, the first inside the bound",
             json!({BATCHED: puts(1), BATCHED_TOO: deletes(MOST_WRITES + 1)}),
-            vec![past_the_maximum(BATCHED_TOO)],
         ),
         (
             "both entries past the maximum, counted in one envelope",
             json!({BATCHED: puts(MOST_WRITES + 1), BATCHED_TOO: puts(MOST_WRITES + 2)}),
-            vec![past_the_maximum(BATCHED), past_the_maximum(BATCHED_TOO)],
         ),
     ];
 
-    for (case, request_items, clauses) in rows {
+    for (case, request_items) in rows {
         let stated = refused(
             &router,
             case,
@@ -287,19 +280,16 @@ async fn a_write_list_past_its_maximum_names_the_entry_that_carried_it() {
             json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        let expected = match clauses.len() {
-            1 => format!("{ONE_VIOLATION}{}", clauses[0]),
-            several => format!("{several} validation errors detected: {}", clauses.join("; ")),
-        };
+        let expected = format!("{ONE_VIOLATION}{}", outside_the_bound(&request_items));
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
-        // Nothing of the rejected request stands in the message: the clause names the member and
-        // the bound, so its length is the member path's and not the batch's.
+        // The map the request submitted stands in the message, in the object rendering every
+        // clause about that member quotes it in.
         assert!(
-            !stated.contains("WriteRequest(") && !stated.contains("AttributeValue("),
-            "case {case:?}: the clause echoes no part of the submitted map, got {stated:?}"
+            stated.contains("WriteRequest(") && stated.contains("AttributeValue("),
+            "case {case:?}: the clause quotes the submitted map, got {stated:?}"
         );
     }
 

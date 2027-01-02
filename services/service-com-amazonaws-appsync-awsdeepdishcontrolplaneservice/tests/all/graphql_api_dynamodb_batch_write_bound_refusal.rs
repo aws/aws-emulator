@@ -11,8 +11,9 @@
 //! > given runs past the maximum that service's request map declares for its VALUES is reported
 //! > to the client as EXACTLY ONE error of the field's own path, carrying the service-qualified
 //! > class of the refusal and that service's sentence WORD FOR WORD: the counting envelope, the
-//! > path that service's request validator builds down to the ENTRY whose list left the bound,
-//! > no value of the request echoed beside it, and the one end of the bound that list left. So a
+//! > map the call submitted quoted in that service's own request-model rendering, the member
+//! > path its request validator builds for that map, and the whole requirement set the map's
+//! > VALUE shape declares. So a
 //! > resolver or handler reading that sentence reads the constraint clause whole; the field
 //! > resolves to nothing, and the refused batch applies none of its writes.
 //!
@@ -390,12 +391,14 @@ async fn a_batch_past_the_request_maps_value_bound_is_reported_as_that_service_w
         ),
     ];
 
-    // The clause the refusing service states for a value outside that bound: the path down to
-    // the entry whose list left it, with nothing of the request echoed ahead of it, and the one
-    // end that list left.
-    let clause = format!(
-        "1 validation error detected: Value at 'RequestItems.{TABLE}.member' failed to satisfy \
-         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
+    // The clause the refusing service states for a value outside that bound: the counting
+    // envelope over the map the call submitted, quoted in that service's request-model
+    // rendering, then the map's own member path and the whole set its value shape declares.
+    let head = format!("1 validation error detected: Value '{{{TABLE}=[");
+    let requirement = format!(
+        "' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: \
+         [Member must have length less than or equal to {MOST_REQUESTS}, Member must have length \
+         greater than or equal to 1]"
     );
 
     for (case, field, count) in rows {
@@ -407,17 +410,19 @@ async fn a_batch_past_the_request_maps_value_bound_is_reported_as_that_service_w
              {class:?} with {stated:?}"
         );
         assert!(
-            stated.starts_with(&clause),
-            "case {case:?}: expected the sentence to open with the clause {clause:?}, got \
-             {stated:?}"
+            stated.starts_with(&head),
+            "case {case:?}: expected the sentence to open with {head:?}, got {stated:?}"
         );
-        // Nothing of the request is echoed in it: neither the entries the call asked for nor the
-        // attribute their items carry.
+        assert!(
+            stated.contains(&requirement),
+            "case {case:?}: expected the sentence to state {requirement:?}, got {stated:?}"
+        );
+        // The map the call submitted is quoted in it: every entry the call asked for stands in
+        // the sentence, down to the last one.
         let last = ids.last().cloned().unwrap_or_default();
         assert!(
-            !stated.contains(&last) && !stated.contains(BATCHED_NOTE),
-            "case {case:?}: expected the sentence to echo no part of the submitted map, got \
-             {stated:?}"
+            stated.contains(&last),
+            "case {case:?}: expected the sentence to quote the submitted map, got {stated:?}"
         );
         // One `at '` frame, so the path a reader recovers from it is the one the clause names.
         assert_eq!(

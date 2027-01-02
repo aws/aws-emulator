@@ -151,6 +151,29 @@ pub(crate) fn write_request_items(request_items: &Value) -> String {
     format!("{{{}}}", rendered.join(", "))
 }
 
+/// The requirement set the `@length` on a batched write's request-list shape states, as the
+/// clause about that bound lists it: the maximum first, then the minimum
+/// (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")`
+/// gives a value target of `WriteRequests`, `@length{min:1,max:25}`).
+pub(crate) const WRITE_REQUEST_BOUND_SET: &str =
+    "[Member must have length less than or equal to 25, Member must have length greater than \
+     or equal to 1]";
+
+/// The clause a batched write whose `RequestItems` VALUES left that bound earns, over the map
+/// the request sent.
+///
+/// The bound is declared on the map's VALUE shape, so what it constrains is the MAP MEMBER:
+/// the clause names that member, quotes the submitted map in the object rendering every clause
+/// about it carries ([`write_request_items`]) and states the whole set the value shape declares
+/// — whichever end a list left and however many of the map's lists left it.
+pub(crate) fn write_request_value_bound_clause(request_items: &Value) -> String {
+    format!(
+        "Value '{}' at 'requestItems' failed to satisfy constraint: Map value must satisfy \
+         constraint: {WRITE_REQUEST_BOUND_SET}",
+        write_request_items(request_items)
+    )
+}
+
 /// One map's entries in name order.
 fn ordered(map: &Value) -> Vec<(&String, &Value)> {
     let mut entries: Vec<(&String, &Value)> = map

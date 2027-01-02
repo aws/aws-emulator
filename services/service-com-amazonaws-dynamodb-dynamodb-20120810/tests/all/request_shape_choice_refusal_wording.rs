@@ -766,14 +766,13 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
     create_active_table(&router, TABLE, &[("pk", "HASH", "S")]).await;
 
     // An entry given NO WRITE AT ALL asks that table for nothing, and the refusal states
-    // that clause and nothing of any other member the same request got wrong — at the path
-    // down to the list, echoing nothing. The rows differ in what else the request breaks and
-    // in how many entries the map carries.
-    let empty_list = |table: &str| {
-        validation_envelope(&[format!(
-            "Value at 'RequestItems.{table}.member' failed to satisfy constraint: Member must \
-             have length greater than or equal to 1"
-        )])
+    // that clause and nothing of any other member the same request got wrong — at the MAP
+    // member whose value shape declares the bound, quoting the submitted map. The rows differ
+    // in what else the request breaks and in how many entries the map carries.
+    let empty_list = |request_items: &serde_json::Value| {
+        validation_envelope(&[
+            crate::coral_value_rendering::write_request_value_bound_clause(request_items),
+        ])
     };
     for (case, request) in [
         (
@@ -787,8 +786,8 @@ async fn a_batched_writes_request_map_decides_which_clauses_its_refusal_counts()
                    "ReturnItemCollectionMetrics": "NOPE"}),
         ),
     ] {
+        let expected = empty_list(&request["RequestItems"]);
         let stated = refusal(&router, case, "BatchWriteItem", request).await;
-        let expected = empty_list(TABLE);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"

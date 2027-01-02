@@ -670,17 +670,10 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
     create_active_table(&router, "Bounded", &[("pk", "HASH", "S")]).await;
     create_active_table(&router, "Bounded2", &[("pk", "HASH", "S")]).await;
 
-    // The member path the request validator builds for the map, which the clause about a list
-    // OUTSIDE the bound its values are held to names — the lowerCamel path of the map itself,
-    // because the bound is declared on its VALUE SHAPE.
     // The bound the model declares for the list one table is given
     // (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#WriteRequests")` gives
     // @length min 1 max 25, and `BatchWriteItemRequestMap` the same for its entries).
-    let (least, most) = (1usize, 25usize);
-    // The requirement a clause states for a list outside that bound: the one end the list left,
-    // stated at the path down to the entry that held it.
-    let below = format!("Member must have length greater than or equal to {least}");
-    let above = format!("Member must have length less than or equal to {most}");
+    let most = 25usize;
 
     // Each row: the case, the map the request sends, and the refusal it must earn — `None`
     // for a map inside both the bound and the ceiling, which is served. The rows span both
@@ -706,8 +699,8 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         ),
         (
             // One entry inside the value bound and one below it: the bound is on EVERY
-            // value of the map, so the entry that broke it is refused beside one that did
-            // not — and the clause names the ENTRY whose own list left the bound.
+            // value of the map, so a map holding such an entry is refused beside one that did
+            // not break it — and the clause names the MAP, whose value shape declares it.
             "a map whose second table was given no request",
             json!({"Bounded": write_requests(1), "Bounded2": []}),
             Some(Refusal::ValueBound),
@@ -775,34 +768,13 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
         let stated = message(&answered);
         match refusal {
             Refusal::ValueBound => {
-                // The constraint the LIST's own shape declares: one clause per entry whose
-                // list left the bound, at the path down to that entry's collection, echoing
-                // nothing and naming the end that list left.
-                let clauses: Vec<String> = request_items
-                    .as_object()
-                    .into_iter()
-                    .flat_map(serde_json::Map::iter)
-                    .map(|(key, requests)| {
-                        (key.clone(), requests.as_array().map_or(0, Vec::len))
-                    })
-                    .collect::<std::collections::BTreeMap<String, usize>>()
-                    .into_iter()
-                    .filter(|(_, held)| !(least..=most).contains(held))
-                    .map(|(key, held)| {
-                        let requirement = if held > most { &above } else { &below };
-                        format!(
-                            "Value at 'RequestItems.{key}.member' failed to satisfy constraint: \
-                             {requirement}"
-                        )
-                    })
-                    .collect();
-                let expected = match clauses.len() {
-                    1 => format!("1 validation error detected: {}", clauses[0]),
-                    count => format!(
-                        "{count} validation errors detected: {}",
-                        clauses.join("; ")
-                    ),
-                };
+                // The constraint the map's VALUE shape declares: ONE clause at the MAP member,
+                // quoting the submitted map and stating that shape's whole requirement set,
+                // whichever end a list left and however many of the map's lists left it.
+                let expected = format!(
+                    "1 validation error detected: {}",
+                    crate::coral_value_rendering::write_request_value_bound_clause(&request_items)
+                );
                 assert_eq!(
                     stated, expected,
                     "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -818,9 +790,9 @@ async fn a_batched_write_holds_its_request_map_to_the_declared_bound() {
 
 /// What a refused batched write's message must be.
 enum Refusal {
-    /// A clause per ENTRY whose own list left the bound, at the path down to that entry's
-    /// collection, naming the end it left: the refusal a list outside that bound earns, at
-    /// either end of it and however many of the map's entries left it.
+    /// ONE clause at the MAP member whose value shape declares the bound, quoting the submitted
+    /// map and stating that shape's whole requirement set: the refusal a list outside that bound
+    /// earns, at either end of it and however many of the map's entries left it.
     ValueBound,
     /// The whole message, fixed text: the call's own aggregate ceiling, which names no
     /// member and echoes nothing of the request.

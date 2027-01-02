@@ -510,40 +510,35 @@ const REQUEST_ITEMS_PATH: &str = "requestItems";
 async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
     let router = seeded().await;
 
-    // Each row: the case, the map the request sends and the requirement its list broke. The two
-    // constraints of the member are facts of DIFFERENT things — the form its KEYS must take is the
-    // map's own, and the bound its values are held to is each LIST's own — so the key clause
-    // quotes the submitted map at the map's member path, in the one rendering every clause about
-    // that member carries, while a list outside its bound is stated at the path down to its own
-    // entry and echoes nothing.
+    // Each row: the case and the map the request sends. BOTH constraints of the member are facts
+    // of the MAP — the form its KEYS must take is declared on the key shape and the bound its
+    // lists are held to on the value shape — so each clause quotes the submitted map at the map's
+    // member path, in the one rendering every clause about that member carries, and states the
+    // whole requirement set the shape it belongs to declares.
     let put = |at: usize| json!({"PutRequest": {"Item": {"pk": {"S": format!("k{at}")}}}});
     let delete = |at: usize| json!({"DeleteRequest": {"Key": {"pk": {"S": format!("k{at}")}}}});
-    let rows: Vec<(&str, Value, &str)> = vec![
+    let rows: Vec<(&str, Value)> = vec![
         (
             "one entry one put past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(put).collect::<Vec<Value>>()}),
-            "Member must have length less than or equal to 25",
         ),
         (
             "one entry one delete past the maximum",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS).map(delete).collect::<Vec<Value>>()}),
-            "Member must have length less than or equal to 25",
         ),
         (
             "one entry past the maximum mixing puts and deletes",
             json!({TABLE: (0..=MOST_WRITE_REQUESTS)
                 .map(|at| if at % 2 == 0 { put(at) } else { delete(at) })
                 .collect::<Vec<Value>>()}),
-            "Member must have length less than or equal to 25",
         ),
         (
             "one entry carrying no write at all",
             json!({TABLE: Vec::<Value>::new()}),
-            "Member must have length greater than or equal to 1",
         ),
     ];
 
-    for (case, request_items, requirement) in rows {
+    for (case, request_items) in rows {
         let (status, body) = call(
             &router,
             "BatchWriteItem",
@@ -556,12 +551,11 @@ async fn a_refused_request_items_map_states_each_constraint_where_it_belongs() {
             (400, "ValidationException"),
             "case {case:?}: expected the constraint refusal, got {status} with {body}"
         );
-        // The template a constraint on one ENTRY's collection takes: the counting envelope, the
-        // path down to that entry with no value ahead of it, and the one requirement the list
-        // broke.
+        // The template a constraint on the map's VALUE shape takes: the counting envelope, the
+        // submitted map quoted, the map's member path and the whole set that shape declares.
         let expected = format!(
-            "1 validation error detected: Value at 'RequestItems.{TABLE}.member' failed to \
-             satisfy constraint: {requirement}"
+            "1 validation error detected: {}",
+            crate::coral_value_rendering::write_request_value_bound_clause(&request_items)
         );
         assert_eq!(
             stated, expected,

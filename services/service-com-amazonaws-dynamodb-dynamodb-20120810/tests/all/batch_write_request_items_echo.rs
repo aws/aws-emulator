@@ -4,20 +4,18 @@
 //! of that member and over the datatypes its write requests can carry.
 //!
 //! ONE RULE, driven over tables of inputs rather than one recorded request: every clause this
-//! service states about that member's KEYS QUOTES the map the request submitted, at the
-//! lowerCamel
+//! service states about that member QUOTES the map the request submitted, at the lowerCamel
 //! member path the request validator builds for it, `requestItems`, in the DESERIALIZED REQUEST
 //! MODEL of that map and not as the wire JSON it arrived as. That rendering is
 //! `{<key>=[WriteRequest(putRequest=PutRequest(item={<attribute>=
 //! AttributeValue(<frame>)}, workloadProfileName=null), deleteRequest=null), …]}`, the entries in
-//! name order and each entry's requests in the order the request listed them. Whichever rule of
-//! the table-name form a key breaks (`Map keys must satisfy constraint: [ … ]`) one and the same
-//! rendering of one submitted map is quoted. The clause about the member's VALUES is the other
-//! half, and it echoes NOTHING: a list outside the bound its own shape declares is stated at the
-//! path down to that ENTRY's collection
-//! (`tests/all/map_value_bound_clause.rs` drives both ends). The batched READ's map of the same
-//! name is a different value shape and is quoted as the JSON the request carried, which this
-//! suite reads back beside the write's.
+//! name order and each entry's requests in the order the request listed them. Whichever
+//! constraint of the member was broken — the rule of the table-name form its KEYS must satisfy
+//! (`Map keys must satisfy constraint: [ … ]`) or the bound declared on its VALUES
+//! (`Map value must satisfy constraint: [ … ]`) — one and the same rendering of one submitted map
+//! is quoted, and the requirement set stated is the whole set declared by the shape that
+//! constraint belongs to. The batched READ's map of the same name is a different value shape and
+//! is quoted as the JSON the request carried, which this suite reads back beside the write's.
 //!
 //! The bound on the values comes from the model: `smithy_query(query="shape",
 //! shape="com.amazonaws.dynamodb#BatchWriteItemRequestMap")` gives a value target of
@@ -45,16 +43,10 @@ use crate::emulator::{call, describe_when_active, emulator, error_code, message,
 /// The table the rows that address a real one name.
 const TABLE: &str = "EchoedWrites";
 
-/// The member path the request validator builds for the map, which every clause about its KEYS
-/// names.
+/// The member path the request validator builds for the map, which every clause about it names.
 const MEMBER: &str = "requestItems";
 
-/// The same member as the model spells it on the wire, which the path down to one of its entries
-/// is built from.
-const WIRE_MEMBER: &str = "RequestItems";
-
 /// The bound the model declares on the map's VALUES (the shape named in the module doc).
-const LEAST_REQUESTS: usize = 1;
 const MOST_REQUESTS: usize = 25;
 
 /// The ends of the table-name rule a `RequestItems` KEY is held to, as the clause about a refused
@@ -62,17 +54,16 @@ const MOST_REQUESTS: usize = 25;
 const SHORTEST_KEY: usize = 3;
 const LONGEST_KEY: usize = 255;
 
-/// Which constraint of the member a row breaks, and so which clause it states.
+/// Which constraint of the member a row breaks, and so which requirement set it states.
 #[derive(Clone, Copy, Debug)]
 enum Broken {
     /// The form the map's KEYS must take.
     KeyForm,
-    /// The bound declared on the map's VALUES, broken by a list carrying no write at all — one
-    /// clause about the map, quoting it and stating both ends of that bound.
+    /// The bound declared on the map's VALUES, broken by a list carrying no write at all.
     ValueBound,
-    /// That same bound broken at the MAXIMUM, which is a fact of the entry that carried the list:
-    /// one clause per such entry, at its element path, echoing nothing.
-    PastTheMaximum(&'static str),
+    /// That same bound broken at the MAXIMUM, which the same clause states: the requirement set
+    /// belongs to the value shape, not to the end a list left.
+    PastTheMaximum,
 }
 
 impl Broken {
@@ -80,8 +71,7 @@ impl Broken {
     fn message(self, request_items: &Value) -> String {
         match self {
             Self::KeyForm => map_key_refusal(&rendered_request_items(request_items)),
-            Self::ValueBound => map_value_refusal(request_items),
-            Self::PastTheMaximum(table) => past_the_maximum(table),
+            Self::ValueBound | Self::PastTheMaximum => map_value_refusal(request_items),
         }
     }
 }
@@ -97,50 +87,13 @@ fn map_key_refusal(rendered: &str) -> String {
     )
 }
 
-/// The whole message a list OUTSIDE the declared bound earns: the constraint that list's own
-/// shape declares, at the path down to THAT entry's collection, echoing nothing of the request
-/// and naming the one end of the bound the list left.
+/// The whole message a list OUTSIDE the declared bound earns: the bound is declared on the map's
+/// VALUE shape, so the clause names the MAP member, quotes the submitted map in the same
+/// rendering the key clause does, and states the whole requirement set that shape declares.
 fn map_value_refusal(request_items: &Value) -> String {
-    let held: std::collections::BTreeMap<String, usize> = request_items
-        .as_object()
-        .into_iter()
-        .flat_map(serde_json::Map::iter)
-        .map(|(key, requests)| {
-            (
-                key.clone(),
-                requests.as_array().map_or(0, Vec::len),
-            )
-        })
-        .collect();
-    let clauses: Vec<String> = held
-        .into_iter()
-        .filter(|(_, count)| !(LEAST_REQUESTS..=MOST_REQUESTS).contains(count))
-        .map(|(key, count)| {
-            let requirement = if count > MOST_REQUESTS {
-                format!("Member must have length less than or equal to {MOST_REQUESTS}")
-            } else {
-                format!("Member must have length greater than or equal to {LEAST_REQUESTS}")
-            };
-            format!(
-                "Value at '{WIRE_MEMBER}.{key}.member' failed to satisfy constraint: {requirement}"
-            )
-        })
-        .collect();
-    match clauses.len() {
-        1 => format!("1 validation error detected: {}", clauses[0]),
-        count => format!(
-            "{count} validation errors detected: {}",
-            clauses.join("; ")
-        ),
-    }
-}
-
-/// The whole message a list PAST that maximum earns: the element path the request validator
-/// builds down to that entry's collection and the maximum it broke, echoing nothing of the map.
-fn past_the_maximum(table: &str) -> String {
     format!(
-        "1 validation error detected: Value at 'RequestItems.{table}.member' failed to satisfy \
-         constraint: Member must have length less than or equal to {MOST_REQUESTS}"
+        "1 validation error detected: {}",
+        crate::coral_value_rendering::write_request_value_bound_clause(request_items)
     )
 }
 
@@ -374,14 +327,14 @@ async fn each_constraint_of_the_member_states_its_clause_where_it_belongs() {
         (
             "one entry one request past the maximum, its items of three datatypes",
             json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)}),
-            Broken::PastTheMaximum(TABLE),
+            Broken::PastTheMaximum,
         ),
         (
             "one entry past the maximum with deletes addressing numeric keys",
             json!({TABLE: (0..MOST_REQUESTS + 1)
                 .map(|at| delete(json!({"pk": {"N": at.to_string()}})))
                 .collect::<Vec<Value>>()}),
-            Broken::PastTheMaximum(TABLE),
+            Broken::PastTheMaximum,
         ),
         (
             "one entry carrying no write at all",
@@ -454,8 +407,8 @@ async fn the_two_renderings_of_one_member_follow_the_constraint_and_neither_writ
 
     // And a refused batch writes nothing, whichever constraint refused it: the map that broke the
     // value bound addresses the real table, so its writes would have landed had it been served.
-    // That clause names the entry whose list left the bound and echoes nothing of the request,
-    // which is what this test reads back beside the key clause's quoting of it.
+    // That clause names the map and quotes it exactly as the key clause does, each over the
+    // requirement set of the shape its constraint belongs to, which is what this test reads back.
     let past_the_bound = json!({TABLE: puts_past_the_bound(MOST_REQUESTS + 1)});
     let stated = refused(&router, "a batch past the value bound", &past_the_bound).await;
     let bound_expected = map_value_refusal(&past_the_bound);

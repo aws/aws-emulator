@@ -2304,16 +2304,23 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // which is the elapsed time its latency series reports
             // ([`request_latency_metrics`]).
             let started = ::std::time::Instant::now();
-            // The clause a capped list past its maximum earns, and the clause a member this
-            // service checks itself earns, both read off the request while it is still in
-            // hand ([`request_constraints::capped_list_clause`],
-            // [`request_constraints::service_checked_clauses`] — the second quotes a refused
-            // member back through the framework's own reader for the served input).
-            let (capped_list, service_checked) = {
+            // The clause a capped list past its maximum earns, the clause a member this
+            // service checks itself earns, and the clause a batched call asking one of its
+            // tables for nothing earns, all read off the request while it is still in hand
+            // ([`request_constraints::capped_list_clause`],
+            // [`request_constraints::service_checked_clauses`],
+            // [`request_constraints::empty_request_items_list_clause`] — the last two quote a
+            // refused member back through the framework's own reader for the served input).
+            let (capped_list, service_checked, masking) = {
                 let protocol = svc.definition().wire_protocol(req);
                 (
                     request_constraints::capped_list_clause(operation, protocol.protocol(), req),
                     request_constraints::service_checked_clauses(
+                        operation,
+                        protocol.protocol(),
+                        req,
+                    ),
+                    request_constraints::empty_request_items_list_clause(
                         operation,
                         protocol.protocol(),
                         req,
@@ -2349,9 +2356,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         SERVED_SERVICE_CHECKED_CLAUSES.scope(
                                             service_checked,
                                             SERVED_MASKING_CLAUSE.scope(
-                                            request_constraints::empty_request_items_list_clause(
-                                                operation, req,
-                                            ),
+                                            masking,
                                             SERVED_CAPPED_LIST_CLAUSE.scope(
                                                 capped_list,
                                                 SERVED_BODY_READ_END.scope(
@@ -2494,7 +2499,7 @@ fn body_violation_refusal(
                                 || {
                                     SERVED_MASKING_CLAUSE.sync_scope(
                                         request_constraints::empty_request_items_list_clause(
-                                            operation, req,
+                                            operation, protocol, req,
                                         ),
                                         || {
                                             SERVED_BODY_READ_END.sync_scope(

@@ -237,13 +237,19 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             // in a sentence of its own, which names the operation
             // (`tests/all/batch_write_table_key_forms.rs` pins it) rather than a bound.
             // The same member reached by giving the one table it names an empty list: that
-            // is the bound the LIST's own shape declares rather than the one on the map's
-            // entries, so the clause names the path down to that entry's collection
+            // bound is declared on the map's VALUE shape rather than on its entries, so the
+            // clause names the map itself, quotes the submitted map and states the whole set
+            // that value shape declares
             // (`tests/all/map_value_bound_clause.rs` drives both ends).
             "a batched write whose only table was given no request, below the value bound",
             "BatchWriteItem",
             json!({"RequestItems": for_table(json!([]))}),
-            report(&format!("RequestItems.{TABLE}.member"), &at_least(1)),
+            format!(
+                "1 validation error detected: {}",
+                crate::coral_value_rendering::write_request_value_bound_clause(&for_table(
+                    json!([])
+                ))
+            ),
         ),
     ];
 

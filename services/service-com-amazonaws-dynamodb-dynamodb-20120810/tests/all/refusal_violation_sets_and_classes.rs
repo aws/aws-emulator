@@ -357,12 +357,11 @@ async fn a_batch_write_list_past_its_bound_states_the_bound_at_its_own_entry() {
             json!({"RequestItems": request_items.clone()}),
         )
         .await;
-        // The whole message: the counting envelope, the path the validator builds down to the
-        // entry whose list left the bound, nothing of the request echoed, and the one end that
-        // list left.
+        // The whole message: the counting envelope, the MAP member whose value shape declares
+        // the bound, the submitted map quoted, and the whole requirement set that shape states.
         let expected = format!(
-            "{ONE_CLAUSE}Value at 'RequestItems.{PAIR}.member' failed to satisfy constraint: \
-             Member must have length less than or equal to {MAX_WRITE_REQUESTS}"
+            "{ONE_CLAUSE}{}",
+            crate::coral_value_rendering::write_request_value_bound_clause(&request_items)
         );
         assert_eq!(
             stated, expected,

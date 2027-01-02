@@ -1380,29 +1380,30 @@ async fn a_batched_write_states_its_modelled_bounds_and_absorbs_a_full_batch() {
 
     // Smithy models `BatchWriteItemInput$RequestItems` with `@length{min:1,max:25}` over
     // the write requests it carries (`smithy_query(query="operation",
-    // operation="BatchWriteItem")`). A list OUTSIDE that bound is a fact of the ENTRY that
-    // carried it, so the clause names the element path down to that entry's collection, states
-    // the one end of the bound the list left and echoes nothing. The rows are both
-    // ends of it. A
+    // operation="BatchWriteItem")`). That bound is declared on the map's VALUE shape, so a list
+    // outside it is a fact of the MAP MEMBER: the clause names that member, quotes the submitted
+    // map and states the whole set the value shape declares. The rows are both ends of it. A
     // map with no entry at all is not among them: this operation requires the parameter of
     // its own accord and words that absence itself
     // (`tests/all/batch_write_table_key_forms.rs` pins the sentence).
-    for (case, body, requirement) in [
+    for (case, request_items) in [
         (
             "a batched write whose only table was given no request",
-            json!({"RequestItems": {BATCH: []}}),
-            "Member must have length greater than or equal to 1",
+            json!({BATCH: []}),
         ),
         (
             "a batched write one request past the 25-request bound",
-            json!({"RequestItems": {BATCH: write_requests(26)}}),
-            "Member must have length less than or equal to 25",
+            json!({BATCH: write_requests(26)}),
         ),
     ] {
-        let stated = refused(&router, case, "BatchWriteItem", body).await;
-        let clause = format!(
-            "Value at 'RequestItems.{BATCH}.member' failed to satisfy constraint: {requirement}"
-        );
+        let stated = refused(
+            &router,
+            case,
+            "BatchWriteItem",
+            json!({"RequestItems": request_items.clone()}),
+        )
+        .await;
+        let clause = crate::coral_value_rendering::write_request_value_bound_clause(&request_items);
         assert!(
             stated.starts_with(ENVELOPE) && stated.ends_with(&clause),
             "case {case:?}: expected the counted envelope over the clause {clause:?}, got \

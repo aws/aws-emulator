@@ -271,10 +271,9 @@ async fn a_write_list_past_its_maximum_states_the_bound_at_its_own_entry() {
         )
         .await;
         let stated = message(&body);
-        let expected = validation_envelope(&[format!(
-            "Value at 'RequestItems.{BATCHED}.member' failed to satisfy constraint: Member must \
-             have length less than or equal to {MOST_REQUESTS}"
-        )]);
+        let expected = validation_envelope(&[
+            crate::coral_value_rendering::write_request_value_bound_clause(&request_items),
+        ]);
         assert_eq!(
             (status, error_code(&body).as_str(), stated.as_str()),
             (400, "ValidationException", expected.as_str()),
