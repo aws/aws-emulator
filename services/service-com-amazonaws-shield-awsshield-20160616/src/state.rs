@@ -137,11 +137,11 @@ pub const PROTECTION_GROUP_FIELD_MISSING_MESSAGE: &str =
 
 /// The `ValidationExceptionField$message` for a `Members` list that names a resource the
 /// account does not protect. A protection group groups *protected* resources, so a
-/// member that is not one of them is a value this member cannot carry. CHOSEN wording,
-/// like the other fixed refusal sentences of this service: it names no ARN from the
-/// request.
+/// member that is not one of them is a value this member cannot carry. Fixed text for
+/// this error class: the entry's `name` is what localizes it, so the sentence names no
+/// member and carries no ARN from the request.
 pub const PROTECTION_GROUP_MEMBER_UNPROTECTED_MESSAGE: &str =
-    "This field should name only resources that this account protects";
+    "One or more member resources are not protected";
 
 /// How this service states that a `ResourceARN` names no Shield resource it holds.
 pub const INVALID_RESOURCE_MESSAGE: &str = "The referenced resource is invalid.";

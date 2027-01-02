@@ -14,9 +14,10 @@
 //! * a request that breaks one of the model's own rules — an absent required member, a
 //!   value outside a declared length or range, a string outside its pattern, a value
 //!   outside an enum — is refused with HTTP 400 `ValidationException` and ONE sentence:
-//!   `Error validating the following inputs: ` followed by the refused inputs, named in
-//!   lowerCamel and comma-separated, with no submitted value and no constraint from the
-//!   model in it;
+//!   `Error validating the following inputs: ` followed by the refused inputs, each named
+//!   by its whole path in the request — the chain of lowerCamel members, a list element
+//!   as its 1-based position and the step into the list — comma-separated, with no
+//!   submitted value and no constraint from the model in it;
 //! * an `InvalidParameterException` this service raises because a particular input
 //!   member is at fault says so in the modelled members it has for the purpose: `reason`
 //!   is `FIELD_VALIDATION_FAILED` and `fields` carries one entry per member at fault,
@@ -300,8 +301,7 @@ const FIELD_MISSING_MESSAGE: &str = "This field should be defined for this patte
 
 /// The `ValidationExceptionField$message` for a `Members` list that names a resource the
 /// account does not protect.
-const MEMBER_UNPROTECTED_MESSAGE: &str =
-    "This field should name only resources that this account protects";
+const MEMBER_UNPROTECTED_MESSAGE: &str = "One or more member resources are not protected";
 
 /// How this service states that a `NextToken` is not one it issued.
 const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token.";
@@ -789,7 +789,7 @@ async fn a_model_rule_refusal_names_only_the_inputs_it_refused() {
                     "Tags": [{ "Key": "", "Value": "v" }],
                 })
             },
-            inputs: "tags",
+            inputs: "tags.1.member.key",
         },
         Refused {
             case: "a protection id shorter than ProtectionId's fixed length",
@@ -838,6 +838,154 @@ async fn a_model_rule_refusal_names_only_the_inputs_it_refused() {
             operation: "ListProtections",
             request: || json!({ "MaxResults": -1 }),
             inputs: "maxResults",
+        },
+    ];
+
+    for row in table {
+        // A subscribed account, so nothing but the model's own rules can decide the
+        // answer.
+        let emulator = Emulator::new();
+        emulator.subscribe().await;
+
+        let reply = emulator.call(row.operation, &(row.request)()).await;
+        let expected = format!("{VALIDATION_MESSAGE_PREFIX}{}", row.inputs);
+        assert_eq!(
+            (reply.status, reply.error_code(), reply.error_message()),
+            (400, "ValidationException", expected.as_str()),
+            "case {}: expected HTTP 400 ValidationException {expected:?}, got {reply:?}",
+            row.case
+        );
+    }
+}
+
+/// A tag key one character past `TagKey`'s `@length(max: 128)`.
+fn over_long_tag_key() -> String {
+    "k".repeat(129)
+}
+
+/// A tag value one character past `TagValue`'s `@length(max: 256)`.
+fn over_long_tag_value() -> String {
+    "v".repeat(257)
+}
+
+#[tokio::test]
+async fn a_model_rule_refusal_names_the_whole_path_of_a_nested_input() {
+    // The refusal names each refused input by its FULL path in the request: the chain of
+    // lowerCamel members from the request's root, a list element as its 1-based position
+    // followed by the step into the list, down to the member that failed. The table
+    // spans what that path generalises over — the operation, the depth (a member of a
+    // list element against a member of a nested structure), which element of a list is at
+    // fault (the first, a later one), which member of an element (both halves of a tag's
+    // key:value pair, each member of a contact), the constraint kind (length minimum,
+    // length maximum, pattern, enum, element count, absent required member) and one
+    // refused path against two. A scalar element carries the constraint declared on its
+    // collection member, so that member is the input at fault and the path stops there.
+    let table: &[Refused] = &[
+        Refused {
+            case: "a tag key past TagKey's length maximum in the second tag",
+            operation: "CreateProtection",
+            request: || {
+                json!({
+                    "Name": "well-formed",
+                    "ResourceArn": PROTECTED_RESOURCE_ARN,
+                    "Tags": [
+                        { "Key": "kept", "Value": "v" },
+                        { "Key": over_long_tag_key(), "Value": "v" },
+                    ],
+                })
+            },
+            inputs: "tags.2.member.key",
+        },
+        Refused {
+            case: "a tag value past TagValue's length maximum",
+            operation: "CreateProtection",
+            request: || {
+                json!({
+                    "Name": "well-formed",
+                    "ResourceArn": PROTECTED_RESOURCE_ARN,
+                    "Tags": [{ "Key": "kept", "Value": over_long_tag_value() }],
+                })
+            },
+            inputs: "tags.1.member.value",
+        },
+        Refused {
+            case: "one tag's key and a later tag's value refused at once",
+            operation: "CreateProtection",
+            request: || {
+                json!({
+                    "Name": "well-formed",
+                    "ResourceArn": PROTECTED_RESOURCE_ARN,
+                    "Tags": [
+                        { "Key": "", "Value": "v" },
+                        { "Key": "kept", "Value": over_long_tag_value() },
+                    ],
+                })
+            },
+            inputs: "tags.1.member.key, tags.2.member.value",
+        },
+        Refused {
+            case: "a contact email outside EmailAddress's pattern in the second contact",
+            operation: "UpdateEmergencyContactSettings",
+            request: || {
+                json!({
+                    "EmergencyContactList": [
+                        { "EmailAddress": "kept@example.com" },
+                        { "EmailAddress": "not-an-email" },
+                    ],
+                })
+            },
+            inputs: "emergencyContactList.2.member.emailAddress",
+        },
+        Refused {
+            case: "a contact phone outside PhoneNumber's pattern",
+            operation: "AssociateProactiveEngagementDetails",
+            request: || {
+                json!({
+                    "EmergencyContactList": [
+                        { "EmailAddress": "kept@example.com", "PhoneNumber": "555-0100" },
+                    ],
+                })
+            },
+            inputs: "emergencyContactList.1.member.phoneNumber",
+        },
+        Refused {
+            case: "a contact that leaves EmergencyContact's required email unset",
+            operation: "AssociateProactiveEngagementDetails",
+            request: || json!({ "EmergencyContactList": [{ "PhoneNumber": "+15550100" }] }),
+            inputs: "emergencyContactList.1.member.emailAddress",
+        },
+        Refused {
+            case: "an inclusion filter pattern outside ProtectionGroupPattern's values",
+            operation: "ListProtectionGroups",
+            request: || json!({ "InclusionFilters": { "Patterns": ["EVERY-RESOURCE"] } }),
+            inputs: "inclusionFilters.patterns",
+        },
+        Refused {
+            case: "an inclusion filter resource type outside ProtectedResourceType's values",
+            operation: "ListProtectionGroups",
+            request: || json!({ "InclusionFilters": { "ResourceTypes": ["TOASTER"] } }),
+            inputs: "inclusionFilters.resourceTypes",
+        },
+        Refused {
+            case: "more inclusion filter group ids than the one the filter admits",
+            operation: "ListProtectionGroups",
+            request: || {
+                json!({ "InclusionFilters": { "ProtectionGroupIds": ["first", "second"] } })
+            },
+            inputs: "inclusionFilters.protectionGroupIds",
+        },
+        Refused {
+            case: "a member resource arn outside the ResourceArn pattern Members declares",
+            operation: "CreateProtectionGroup",
+            request: || {
+                json!({
+                    "ProtectionGroupId": "group",
+                    "Aggregation": "SUM",
+                    "Pattern": "ARBITRARY",
+                    "Members": ["not-an-arn"],
+                })
+            },
+            inputs: "members",
         },
     ];
 

@@ -72,16 +72,32 @@ const CLOUDFRONT_DISTRIBUTION: &str = "CLOUDFRONT_DISTRIBUTION";
 const GLOBAL_ACCELERATOR: &str = "GLOBAL_ACCELERATOR";
 const ROUTE_53_HOSTED_ZONE: &str = "ROUTE_53_HOSTED_ZONE";
 
-/// One protectable resource class: how Shield's refusal names it, and the name of the SDK
-/// client its validation is made through.
+/// How Shield words the refusal of a resource the service that owns it holds nothing
+/// under. The two forms are the service's own: which one a class is refused with belongs
+/// to that class, not to the request.
+#[derive(Debug, Clone, Copy)]
+enum RefusalWording {
+    /// Shield's own sentence for a resource it could not reach: fixed text and the ARN the
+    /// request carried, with nothing of the owning service's answer in it.
+    Inaccessible,
+    /// The owning service's answer, relayed as the SDK client the validation is made
+    /// through renders it — `label` names the class being validated and `sdk_service` the
+    /// client that asked. See [`failed_to_validate_message`].
+    Relayed {
+        label: &'static str,
+        sdk_service: &'static str,
+    },
+}
+
+/// One protectable resource class: the `ProtectedResourceType` it is reported as, and how
+/// its refusal is worded.
 #[derive(Debug, Clone, Copy)]
 struct ProtectableClass {
     /// The `ProtectedResourceType` of the class.
     resource_type: &'static str,
-    /// How the refusal names the class being validated.
-    label: &'static str,
-    /// The SDK client the owning service is read through, as that client names itself.
-    sdk_service: &'static str,
+    /// How a resource of this class that the owning service holds nothing under is
+    /// refused.
+    wording: RefusalWording,
 }
 
 /// Every protectable resource class, with the read that resolves one and the absence that
@@ -102,40 +118,44 @@ struct ProtectableClass {
 /// * `ROUTE_53_HOSTED_ZONE` — Amazon Route 53 `GetHostedZone`, refused with
 ///   `NoSuchHostedZone`.
 ///
-/// The `label` and `sdk_service` of the Elastic IP class are the RECORDED ones (see
-/// [`failed_to_validate_message`]); the other five name their class the way the service
-/// that owns it is named, and carry the simple name of that service's SDK client — which is
-/// what `AmazonEC2` is for the recorded one.
+/// The Elastic IP class is the one whose refusal RELAYS the owning service's answer, in
+/// the form recorded for it (see [`failed_to_validate_message`]); every other class is
+/// refused with the service's own sentence for a resource it could not reach (see
+/// [`inaccessible_resource_message`]), which names the ARN and nothing else.
+///
+/// Two of the six forms are READ FROM A RECORDING: the Elastic IP class's relayed sentence,
+/// and the Route 53 class's `Resource inaccessible` one. The other four classes —
+/// `APPLICATION_LOAD_BALANCER`, `CLASSIC_LOAD_BALANCER`, `CLOUDFRONT_DISTRIBUTION` and
+/// `GLOBAL_ACCELERATOR` — take the service's own sentence because that is the form this
+/// service words itself, the relayed one being particular to the Elastic IP read; a later
+/// recording of one of those four is what would correct it.
 const PROTECTABLE_CLASSES: &[ProtectableClass] = &[
     ProtectableClass {
         resource_type: ELASTIC_IP_ALLOCATION,
-        label: "EIP",
-        sdk_service: "AmazonEC2",
+        wording: RefusalWording::Relayed {
+            label: "EIP",
+            sdk_service: "AmazonEC2",
+        },
     },
     ProtectableClass {
         resource_type: APPLICATION_LOAD_BALANCER,
-        label: "ELB",
-        sdk_service: "AmazonElasticLoadBalancing",
+        wording: RefusalWording::Inaccessible,
     },
     ProtectableClass {
         resource_type: CLASSIC_LOAD_BALANCER,
-        label: "ELB",
-        sdk_service: "AmazonElasticLoadBalancing",
+        wording: RefusalWording::Inaccessible,
     },
     ProtectableClass {
         resource_type: CLOUDFRONT_DISTRIBUTION,
-        label: "CloudFront",
-        sdk_service: "AmazonCloudFront",
+        wording: RefusalWording::Inaccessible,
     },
     ProtectableClass {
         resource_type: GLOBAL_ACCELERATOR,
-        label: "GlobalAccelerator",
-        sdk_service: "AWSGlobalAccelerator",
+        wording: RefusalWording::Inaccessible,
     },
     ProtectableClass {
         resource_type: ROUTE_53_HOSTED_ZONE,
-        label: "Route53",
-        sdk_service: "AmazonRoute53",
+        wording: RefusalWording::Inaccessible,
     },
 ];
 
@@ -157,10 +177,21 @@ struct OwningServiceRefusal {
     request_id: String,
 }
 
-/// How Shield words the failure to validate the resource a request named, as AWS words it:
-/// which class of resource was being validated, the ARN the REQUEST carried, the Region
-/// that ARN names, and the answer the owning service gave, rendered the way the SDK client
-/// the validation is made through raises it.
+/// The fixed text of the sentence Shield words a resource it could not reach with. What
+/// follows it is the ARN the REQUEST carried, which is the one variable part: the sentence
+/// states nothing of the owning service's answer, so a caller is told which address of its
+/// own did not resolve and nothing about the internal read that established it.
+const INACCESSIBLE_RESOURCE_PREFIX: &str = "Resource inaccessible, ARN: ";
+
+/// That sentence for `resource_arn`.
+fn inaccessible_resource_message(resource_arn: &str) -> String {
+    format!("{INACCESSIBLE_RESOURCE_PREFIX}{resource_arn}")
+}
+
+/// How Shield words the failure to validate an Elastic IP allocation, the one class whose
+/// refusal relays the owning service's answer: which class of resource was being validated,
+/// the ARN the REQUEST carried, the Region that ARN names, and the answer Amazon EC2 gave,
+/// rendered the way the SDK client the validation is made through raises it.
 ///
 /// Read from the recorded refusal of a `CreateProtection` against an Elastic IP allocation
 /// that does not exist, whose message is `Failed to validate EIP resource: <arn> in
@@ -169,21 +200,17 @@ struct OwningServiceRefusal {
 /// null)` — fixed text apart from the ARN and the Region the request carried, the sentence
 /// Amazon EC2 answered, and the per-call values of that internal call.
 fn failed_to_validate_message(
-    class: &ProtectableClass,
+    label: &str,
+    sdk_service: &str,
     resource_arn: &str,
     region: &str,
     refusal: &OwningServiceRefusal,
 ) -> String {
     format!(
-        "Failed to validate {} resource: {resource_arn} in region: {region}, error: {} \
-         (Service: {}; Status Code: {}; Error Code: {}; Request ID: {}; \
+        "Failed to validate {label} resource: {resource_arn} in region: {region}, error: {} \
+         (Service: {sdk_service}; Status Code: {}; Error Code: {}; Request ID: {}; \
          Proxy: {DIRECT_CALL_PROXY})",
-        class.label,
-        refusal.message,
-        class.sdk_service,
-        refusal.status,
-        refusal.code,
-        refusal.request_id,
+        refusal.message, refusal.status, refusal.code, refusal.request_id,
     )
 }
 
@@ -200,12 +227,19 @@ pub async fn unresolvable_protected_resource(
     // carried, empty for a partition-global resource.
     let stated_region = ::service_common::arn::parse(resource_arn)?.region;
     let refusal = reported_absence(ctx, class, resource_arn, stated_region).await?;
-    Some(failed_to_validate_message(
-        class,
-        resource_arn,
-        stated_region,
-        &refusal,
-    ))
+    Some(match class.wording {
+        RefusalWording::Inaccessible => inaccessible_resource_message(resource_arn),
+        RefusalWording::Relayed {
+            label,
+            sdk_service,
+        } => failed_to_validate_message(
+            label,
+            sdk_service,
+            resource_arn,
+            stated_region,
+            &refusal,
+        ),
+    })
 }
 
 /// The owning service's answer that it holds no such resource, or `None` for every other
@@ -570,7 +604,7 @@ mod tests {
                 Some(expected),
                 "case {case:?}: expected the ARN to be placed in {expected:?}, got {placed:?}"
             );
-            let resolved = placed.and_then(protectable_class).map(|class| class.label);
+            let resolved = placed.and_then(protectable_class);
             assert!(
                 resolved.is_some(),
                 "case {case:?}: expected a resolving read for the class, got none"
@@ -578,14 +612,23 @@ mod tests {
         }
     }
 
-    /// The refusal states the class, the ARN and Region the REQUEST carried, and the
-    /// owning service's own answer, in the one form AWS words it in.
+    /// The refusal of the one class that relays the owning service's answer states the
+    /// class, the ARN and Region the REQUEST carried, and that answer, in the one form AWS
+    /// words it in.
     #[test]
-    fn the_refusal_states_the_class_the_arn_and_the_owning_service_s_answer() {
+    fn the_relayed_refusal_states_the_class_the_arn_and_the_owning_service_s_answer() {
         let class = protectable_class(ELASTIC_IP_ALLOCATION).expect("the Elastic IP class");
+        let RefusalWording::Relayed {
+            label,
+            sdk_service,
+        } = class.wording
+        else {
+            panic!("case the Elastic IP class: expected a relayed refusal, got {class:?}");
+        };
         let arn = "arn:aws:ec2:eu-west-2:111122223333:eip-allocation/eipalloc-0123456789abcdef0";
         let message = failed_to_validate_message(
-            class,
+            label,
+            sdk_service,
             arn,
             "eu-west-2",
             &OwningServiceRefusal {
@@ -606,5 +649,53 @@ mod tests {
             message, expected,
             "case an absent Elastic IP allocation: expected {expected:?}, got {message:?}"
         );
+    }
+
+    /// Every other class is refused with the service's own sentence: the fixed text and the
+    /// ARN the request carried, and nothing else — no class, no Region, and nothing of the
+    /// internal read that established the absence. The rows span the classes worded this
+    /// way and the ARN layouts they come in (regional and partition-global).
+    #[test]
+    fn an_inaccessible_resource_is_refused_with_the_arn_the_request_carried() {
+        // (case, ARN in the layout `CreateProtectionRequest$ResourceArn` documents)
+        let rows: [(&str, &str); 5] = [
+            (
+                "an Application Load Balancer",
+                "arn:aws:elasticloadbalancing:eu-west-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188",
+            ),
+            (
+                "a Classic Load Balancer",
+                "arn:aws:elasticloadbalancing:ap-south-1:000000000000:loadbalancer/legacy-web",
+            ),
+            (
+                "a CloudFront distribution",
+                "arn:aws:cloudfront::000000000000:distribution/E1XMPLDISTRIBUTION",
+            ),
+            (
+                "a Global Accelerator standard accelerator",
+                "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
+            ),
+            (
+                "a Route 53 hosted zone",
+                "arn:aws:route53:::hostedzone/Z1XMPLHOSTEDZONE",
+            ),
+        ];
+
+        for (case, arn) in rows {
+            let class = super::super::protected_resource_type(arn)
+                .and_then(protectable_class)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a resolving read"));
+            assert!(
+                matches!(class.wording, RefusalWording::Inaccessible),
+                "case {case:?}: expected the service's own sentence, got {:?}",
+                class.wording
+            );
+            let message = inaccessible_resource_message(arn);
+            let expected = format!("Resource inaccessible, ARN: {arn}");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
     }
 }

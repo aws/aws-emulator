@@ -55,22 +55,31 @@ const VALIDATION_ERROR_CODE: &str = "ValidationException";
 /// model — goes into it.
 const VALIDATION_MESSAGE_PREFIX: &str = "Error validating the following inputs: ";
 
+/// The input ONE refusal names: the dotted request path of the position that was
+/// refused, as the framework spelled it — every member in lowerCamel, a list element as
+/// its 1-based position followed by the step into the list, so a leaf inside an element
+/// is named down to that leaf.
+///
+/// The one step that is dropped is a trailing step into a list's own element
+/// ([`service_common::validation::list_of_element`], the one place that spelling is
+/// recognised): a scalar element carries the constraint declared on the list member
+/// itself, so the member is the input at fault and there is no position below it to name.
+///
+/// Nothing the caller sent goes into the path: every segment is a member name from the
+/// model, and a position is a count of elements rather than one of their values. That
+/// holds for this service because its model declares no map shape — a map entry's path
+/// carries the key the CALLER chose — so were one ever added, the segment it contributes
+/// would have to be dropped here too.
+fn refused_input(path: &str) -> &str {
+    ::service_common::validation::list_of_element(path).unwrap_or(path)
+}
+
 /// The inputs a validation refusal names: one entry per refused input, in the order the
 /// refusals were found and without repeats.
-///
-/// A refusal carries the dotted path of the offending position, which the framework
-/// spells in lowerCamel and may extend into a collection — where the following segments
-/// are an index or a key the CALLER chose. This service names the request's own inputs,
-/// so only the leading segment is kept, which is also what keeps every value the caller
-/// sent out of the message.
 fn refused_inputs(violations: &[Violation]) -> Vec<&str> {
     let mut inputs: Vec<&str> = Vec::new();
     for violation in violations {
-        let input = violation
-            .path
-            .split('.')
-            .next()
-            .unwrap_or(violation.path.as_str());
+        let input = refused_input(&violation.path);
         if !input.is_empty() && !inputs.contains(&input) {
             inputs.push(input);
         }

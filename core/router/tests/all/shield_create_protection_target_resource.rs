@@ -9,11 +9,12 @@
 //! Balancer, or a Classic Load Balancer", and `CreateProtectionRequest$ResourceArn`
 //! documents the ARN layout of each. Shield holds none of those resources, so a create
 //! RESOLVES the ARN in the service that owns it first: an ARN that service reports holding
-//! nothing under is refused with the modelled `InvalidResourceException` (HTTP 400) stating
-//! the class it failed to validate, the ARN and Region the request carried and the answer
-//! the owning service gave — ahead of the account-level subscription gate, so a caller that
-//! sent a stale or wrong ARN is told about its ARN. An ARN that DOES resolve passes that
-//! gate and is judged on the account alone.
+//! nothing under is refused with the modelled `InvalidResourceException` (HTTP 400) — with
+//! the service's own sentence naming the ARN the request carried, and, for the Elastic IP
+//! class, with the answer Amazon EC2 gave relayed as the SDK client that asked renders it.
+//! The refusal comes ahead of the account-level subscription gate, so a caller that sent a
+//! stale or wrong ARN is told about its ARN. An ARN that DOES resolve passes that gate and
+//! is judged on the account alone.
 //!
 //! The refusal is GROUNDED in the owning service's answer: an ARN in no documented layout
 //! and an emulator with no such service mounted establish nothing, so neither is refused
@@ -61,6 +62,10 @@ const SUBSCRIPTION_NOT_FOUND: &str = "The subscription does not exist.";
 /// The prefix of the sentence a request refused at the modelled-constraint boundary
 /// carries, which is what a `Name` outside `ProtectionName`'s pattern is refused with.
 const VALIDATION_PREFIX: &str = "Error validating the following inputs: ";
+
+/// The fixed text of Shield's own sentence for a resource it could not reach; what follows
+/// it is the ARN the request carried.
+const INACCESSIBLE_PREFIX: &str = "Resource inaccessible, ARN: ";
 
 /// One answer: the HTTP status, the wire error code and the parsed body.
 #[derive(Debug)]
@@ -381,20 +386,31 @@ enum Owner {
     Route53,
 }
 
+/// How Shield words the refusal of a class: with its own sentence naming the ARN, or with
+/// the owning service's answer relayed as the SDK client that asked renders it.
+#[derive(Debug, Clone, Copy)]
+enum Wording {
+    Inaccessible,
+    Relayed {
+        /// How the relayed refusal names the class being validated.
+        label: &'static str,
+        /// The SDK client the owning service is read through, as the refusal names it.
+        sdk_service: &'static str,
+    },
+}
+
 /// One protectable resource class, named by an ARN the owning service holds nothing under.
 struct AbsentResource {
     case: &'static str,
     /// The ARN, in the layout `CreateProtectionRequest$ResourceArn` documents for the class.
     resource_arn: &'static str,
-    /// The Region field of that ARN, which the refusal states — empty for a
+    /// The Region field of that ARN, which a relayed refusal states — empty for a
     /// partition-global resource.
     region: &'static str,
-    /// How Shield's refusal names the class being validated.
-    label: &'static str,
-    /// The SDK client the owning service is read through, as the refusal names it.
-    sdk_service: &'static str,
+    /// How this class's refusal is worded.
+    wording: Wording,
     /// The service that owns the class, asked the SAME question directly by this suite, so
-    /// what the refusal embeds is compared with what that service itself answers rather
+    /// what the refusal rests on is compared with what that service itself answers rather
     /// than with a copy of it kept here.
     owner: Owner,
     /// The identifier that owner's own read takes out of the ARN.
@@ -408,8 +424,10 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "an Elastic IP allocation no address of the account has",
         resource_arn: "arn:aws:ec2:us-east-1:000000000000:eip-allocation/eipalloc-0123456789abcdef0",
         region: "us-east-1",
-        label: "EIP",
-        sdk_service: "AmazonEC2",
+        wording: Wording::Relayed {
+            label: "EIP",
+            sdk_service: "AmazonEC2",
+        },
         owner: Owner::Ec2,
         resource_id: "eipalloc-0123456789abcdef0",
     },
@@ -417,8 +435,10 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "a value that is not an allocation id at all, in another Region",
         resource_arn: "arn:aws:ec2:eu-west-2:000000000000:eip-allocation/not-an-allocation",
         region: "eu-west-2",
-        label: "EIP",
-        sdk_service: "AmazonEC2",
+        wording: Wording::Relayed {
+            label: "EIP",
+            sdk_service: "AmazonEC2",
+        },
         owner: Owner::Ec2,
         resource_id: "not-an-allocation",
     },
@@ -426,8 +446,7 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "an Application Load Balancer the account does not hold",
         resource_arn: "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188",
         region: "us-east-1",
-        label: "ELB",
-        sdk_service: "AmazonElasticLoadBalancing",
+        wording: Wording::Inaccessible,
         owner: Owner::LoadBalancingV2,
         resource_id: "arn:aws:elasticloadbalancing:us-east-1:000000000000:loadbalancer/app/web/50dc6c495c0c9188",
     },
@@ -435,8 +454,7 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "a Classic Load Balancer the account does not hold, in another Region",
         resource_arn: "arn:aws:elasticloadbalancing:us-west-2:000000000000:loadbalancer/legacy-web",
         region: "us-west-2",
-        label: "ELB",
-        sdk_service: "AmazonElasticLoadBalancing",
+        wording: Wording::Inaccessible,
         owner: Owner::LoadBalancing,
         resource_id: "legacy-web",
     },
@@ -444,8 +462,7 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "a CloudFront distribution the account does not hold",
         resource_arn: "arn:aws:cloudfront::000000000000:distribution/E1XMPLDISTRIBUTION",
         region: "",
-        label: "CloudFront",
-        sdk_service: "AmazonCloudFront",
+        wording: Wording::Inaccessible,
         owner: Owner::CloudFront,
         resource_id: "E1XMPLDISTRIBUTION",
     },
@@ -453,8 +470,7 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "a Global Accelerator standard accelerator the account does not hold",
         resource_arn: "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
         region: "",
-        label: "GlobalAccelerator",
-        sdk_service: "AWSGlobalAccelerator",
+        wording: Wording::Inaccessible,
         owner: Owner::GlobalAccelerator,
         resource_id: "arn:aws:globalaccelerator::000000000000:accelerator/1234abcd-abcd-1234-abcd-1234abcdefgh",
     },
@@ -462,8 +478,7 @@ const ABSENT_RESOURCES: &[AbsentResource] = &[
         case: "a Route 53 hosted zone the account does not hold",
         resource_arn: "arn:aws:route53:::hostedzone/Z1XMPLHOSTEDZONE",
         region: "",
-        label: "Route53",
-        sdk_service: "AmazonRoute53",
+        wording: Wording::Inaccessible,
         owner: Owner::Route53,
         resource_id: "Z1XMPLHOSTEDZONE",
     },
@@ -559,12 +574,12 @@ fn xml_message(body: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// What the refusal of `row` must open with: the class, the ARN and the Region the request
-/// carried.
-fn refusal_opening(row: &AbsentResource) -> String {
+/// What a RELAYED refusal of `row` must open with: the class, the ARN and the Region the
+/// request carried.
+fn refusal_opening(row: &AbsentResource, label: &str) -> String {
     format!(
-        "Failed to validate {} resource: {} in region: {}, error: ",
-        row.label, row.resource_arn, row.region
+        "Failed to validate {label} resource: {} in region: {}, error: ",
+        row.resource_arn, row.region
     )
 }
 
@@ -572,11 +587,15 @@ fn refusal_opening(row: &AbsentResource) -> String {
 /// status and code THAT SERVICE answered, the id of the internal call and the proxy it was
 /// made through. The call's id is per call, so it is read out of the message rather than
 /// predicted — and asserted to be there and non-empty.
-fn refusal_closing(row: &AbsentResource, status: u16, code: &str, message: &str) -> String {
-    let opening = format!(
-        "(Service: {}; Status Code: {status}; Error Code: {code}; Request ID: ",
-        row.sdk_service
-    );
+fn refusal_closing(
+    row: &AbsentResource,
+    sdk_service: &str,
+    status: u16,
+    code: &str,
+    message: &str,
+) -> String {
+    let opening =
+        format!("(Service: {sdk_service}; Status Code: {status}; Error Code: {code}; Request ID: ");
     let request_id = message
         .rsplit_once(&opening)
         .map(|(_, tail)| tail.trim_end_matches("; Proxy: null)").to_string())
@@ -587,6 +606,29 @@ fn refusal_closing(row: &AbsentResource, status: u16, code: &str, message: &str)
         row.case
     );
     format!("{opening}{request_id}; Proxy: null)")
+}
+
+/// The whole sentence `row`'s refusal must carry, given what the owning service answered.
+fn expected_refusal(
+    row: &AbsentResource,
+    status: u16,
+    code: &str,
+    answered: &str,
+    message: &str,
+) -> String {
+    match row.wording {
+        // The service's own sentence: the ARN the request carried, and nothing of the
+        // answer that established the absence.
+        Wording::Inaccessible => format!("{INACCESSIBLE_PREFIX}{}", row.resource_arn),
+        Wording::Relayed {
+            label,
+            sdk_service,
+        } => format!(
+            "{}{answered} {}",
+            refusal_opening(row, label),
+            refusal_closing(row, sdk_service, status, code, message)
+        ),
+    }
 }
 
 #[tokio::test]
@@ -605,15 +647,9 @@ async fn every_protectable_class_is_refused_where_the_service_that_owns_it_holds
             row.case
         );
         let message = reply.message().to_string();
-        let opening = refusal_opening(row);
-        assert!(
-            message.starts_with(&opening),
-            "case {}: expected the refusal to open {opening:?}, got {message:?}",
-            row.case
-        );
         // What the owning service answers when THIS suite asks it the same question, over
-        // that service's own wire: the refusal has to carry that answer rather than a
-        // sentence, status or code of Shield's own.
+        // that service's own wire: the refusal rests on that answer, and a relayed one
+        // carries it rather than a sentence, status or code of Shield's own.
         let (status, code, answered) = owner_answer(&router, row).await;
         assert!(
             !code.is_empty() && !answered.is_empty(),
@@ -621,8 +657,7 @@ async fn every_protectable_class_is_refused_where_the_service_that_owns_it_holds
              {code:?} {answered:?}",
             row.case
         );
-        let closing = refusal_closing(row, status, &code, &message);
-        let expected = format!("{opening}{answered} {closing}");
+        let expected = expected_refusal(row, status, &code, &answered, &message);
         assert_eq!(
             message, expected,
             "case {}: expected the refusal {expected:?}, got {message:?}",
@@ -651,10 +686,17 @@ async fn the_elastic_ip_refusal_states_the_answer_amazon_ec2_gave() {
     let reply = create_protection(&router, "recorded-leg", row.resource_arn).await;
     let message = reply.message().to_string();
     let (status, code, _) = owner_answer(&router, row).await;
+    let Wording::Relayed {
+        label,
+        sdk_service,
+    } = row.wording
+    else {
+        panic!("case an Elastic IP allocation that does not exist: expected a relayed refusal");
+    };
     let expected = format!(
         "{}The allocation ID '{allocation_id}' does not exist {}",
-        refusal_opening(row),
-        refusal_closing(row, status, &code, &message)
+        refusal_opening(row, label),
+        refusal_closing(row, sdk_service, status, &code, &message)
     );
     assert_eq!(
         (reply.status, reply.code.as_str(), message.as_str()),
