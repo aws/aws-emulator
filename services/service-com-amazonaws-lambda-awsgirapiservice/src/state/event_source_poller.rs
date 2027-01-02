@@ -108,10 +108,15 @@
 //!   next, and halves again while the half it attempts is errored on too, down to the single
 //!   record — so the records of a batch its function can process are processed and the
 //!   record it cannot is attempted, and given up on, on its own
-//!   ([`PollerWork::bisect`]). Each half is a batch of its own, so it gets the mapping's own
-//!   allowance of attempts. A report that fails the WHOLE batch is such an error; one that
-//!   names a suffix of it has already said which records to read again, and is read again as
-//!   it stands.
+//!   ([`PollerWork::bisect`]). The split DIVIDES the batch the error was answered for: BOTH
+//!   halves stay the mapping's to attempt, so the half the split left behind is attempted as
+//!   it stands once the half in front of it is through, rather than being re-read from the
+//!   shard at the mapping's own `BatchSize` — which would GROW the batch carrying the record
+//!   the function cannot process and hand the records of the half that succeeded over a
+//!   second time ([`BisectedBatch`]). Each half is a batch of its own, so it gets the
+//!   mapping's own allowance of attempts. A report that fails the WHOLE batch is such an
+//!   error; one that names a suffix of it has already said which records to read again, and
+//!   is read again as it stands.
 //! * THE BATCH A MAPPING GAVE UP ON IS RECORDED WHERE IT SAYS. The records a mapping
 //!   discards are gone from its function's reach, so the only thing a client can still learn
 //!   about them is what its `DestinationConfig$OnFailure` names: where it names a
@@ -823,9 +828,10 @@ struct PollerWork {
     /// the one stream this poller reads, and an entry is given up as soon as its shard moves
     /// on.
     attempts: BTreeMap<String, BatchAttempts>,
-    /// How many records the next batch of a shard holds while a batch its function errored
-    /// on is being SPLIT, keyed by shard id ([`BisectedBatch`]). Bounded and given up like
-    /// [`Self::attempts`], and empty for a mapping that does not ask for the split.
+    /// What is left of a batch its function errored on while that batch is being SPLIT, and
+    /// how the splits have partitioned it, keyed by shard id ([`BisectedBatch`]). Bounded and
+    /// given up like [`Self::attempts`], and empty for a mapping that does not ask for the
+    /// split.
     bisected: BTreeMap<String, BisectedBatch>,
     /// The tumbling window each shard is aggregating into, keyed by shard id
     /// ([`tumbling_window`]). Bounded like [`Self::attempts`] by the shards of the one
@@ -872,26 +878,86 @@ struct GatheringBatch {
     opened_at: SystemTime,
 }
 
-/// How many records one batch of ONE shard holds while the mapping is splitting a batch its
-/// function errored on, and which batch that is.
+/// What is left of the batch ONE shard's function errored on while the mapping is SPLITTING
+/// it, and how the splits have partitioned those records.
 ///
 /// "BisectBatchOnFunctionError – If the function returns an error, split the batch in two
-/// before retrying": the split is a fact about the batch the error was answered for, so it
-/// is keyed by the position that batch starts at and is given up as soon as the shard has
-/// moved on — a batch read from a moved position is a different batch and is read at the
-/// mapping's own `BatchSize` again.
+/// before retrying": the split DIVIDES the batch the error was answered for — it does not
+/// re-read the shard — so both halves are work this mapping still owes, and what is held is
+/// the records of that batch the shard has not moved past yet together with the units the
+/// splits have made of them. The unit at the head is the batch attempted next, and a unit its
+/// function errors on is itself split in two, so the batch carrying the record the function
+/// cannot process never holds more records than the one before it and no record of a unit
+/// that got through is handed over again. The records are given up as the shard moves past
+/// them, and the whole split is given up as soon as the shard is no longer at its head — a
+/// batch read from a moved position is a different batch and is read at the mapping's own
+/// `BatchSize` again.
 #[derive(Debug)]
 struct BisectedBatch {
-    /// The sequence number of the first record of the batch that was split, which is the
-    /// position the shard is still at.
-    head: String,
-    /// How many records each half of it holds.
-    half: usize,
+    /// The records of the split batch the shard has not moved past yet, by sequence number,
+    /// in the order the shard holds them. The first of them is the position the shard is
+    /// still at.
+    remaining: Vec<String>,
+    /// How many records each pending unit of [`Self::remaining`] holds, in shard order, which
+    /// together come to all of them: the first is the batch attempted next, and the ones
+    /// behind it are the halves earlier splits left to attempt after it.
+    units: Vec<usize>,
+}
+
+impl BisectedBatch {
+    /// How many records the batch attempted NEXT holds: the unit at the head of what is left.
+    fn next_unit(&self) -> usize {
+        self.units.first().copied().unwrap_or(self.remaining.len())
+    }
+
+    /// Split the unit at the head in two, the `attempted` records of it the error was answered
+    /// for halved, and answer how many records the first half holds.
+    ///
+    /// The half left behind stays a unit of its own, so it is attempted as it stands once the
+    /// one in front of it is through rather than re-read at the mapping's `BatchSize`.
+    fn split(&mut self, attempted: usize) -> usize {
+        let held = self.next_unit().max(1);
+        // Never more than the unit the error was answered for: an invocation the payload quota
+        // made smaller than the unit is the batch that errored.
+        let half = attempted.clamp(1, held).div_ceil(2);
+        let rest = held.saturating_sub(half);
+        if self.units.is_empty() {
+            self.units.push(held);
+        }
+        self.units[0] = half;
+        if rest > 0 {
+            self.units.insert(1, rest);
+        }
+        half
+    }
+
+    /// Give up the records of this split the shard has moved PAST — those of `handled` at the
+    /// head of what is left — answering whether nothing of the split is left to attempt.
+    fn consume(&mut self, handled: &[String]) -> bool {
+        let moved_past = self
+            .remaining
+            .iter()
+            .take_while(|sequence_number| handled.contains(sequence_number))
+            .count();
+        self.remaining.drain(..moved_past);
+        for _ in 0..moved_past {
+            match self.units.first_mut() {
+                // The unit at the head loses a record with the shard's position.
+                Some(unit) if *unit > 1 => *unit -= 1,
+                // Its last record: that unit is through.
+                Some(_) => {
+                    self.units.remove(0);
+                }
+                None => break,
+            }
+        }
+        self.remaining.is_empty() || self.units.is_empty()
+    }
 }
 
 impl PollerWork {
     /// How many records one batch read at `head` of `shard` holds: the `configured` size, the
-    /// half a batch the function errored on was split into, or — while a batch read at that
+    /// unit a batch the function errored on was split into, or — while a batch read at that
     /// position is still being ATTEMPTED — the records that batch was read with, whichever of
     /// them is smallest.
     ///
@@ -906,7 +972,9 @@ impl PollerWork {
     /// again.
     fn batch_limit(&self, shard: &str, head: &str, configured: usize) -> usize {
         let split = match self.bisected.get(shard) {
-            Some(held) if held.head == head => held.half.clamp(1, configured.max(1)),
+            Some(held) if held.remaining.first().is_some_and(|first| first == head) => {
+                held.next_unit().clamp(1, configured.max(1))
+            }
             _ => configured,
         };
         match self.attempts.get(shard) {
@@ -915,8 +983,8 @@ impl PollerWork {
         }
     }
 
-    /// Record that the batch of `held` records at `head` of `shard` is to be SPLIT before it
-    /// is attempted again, and answer how many records each half holds.
+    /// Record that the batch `attempted` names at `head` of `shard` is to be SPLIT before it
+    /// is attempted again, and answer how many records the first half holds.
     ///
     /// A split batch is a DIFFERENT batch — it holds other records than the one the error was
     /// answered for — so the attempts the mapping allows one batch start again for it.
@@ -928,15 +996,29 @@ impl PollerWork {
     /// which is what splitting the batch is for. So a mapping that allows no retry still
     /// attempts each half once, and the record that survives the halving is the one that is
     /// discarded and recorded, rather than the whole batch it arrived in.
-    fn bisect(&mut self, shard: &str, head: &str, held: usize) -> usize {
-        let half = held.div_ceil(2).max(1);
-        self.bisected.insert(
-            shard.to_string(),
-            BisectedBatch {
-                head: head.to_string(),
-                half,
-            },
-        );
+    ///
+    /// The half the split leaves behind is kept as a unit of its own ([`BisectedBatch`]), so
+    /// the mapping attempts it as it stands once the half in front of it is through.
+    fn bisect(&mut self, shard: &str, head: &str, attempted: &[String]) -> usize {
+        // A batch the error was answered for that is not the head of a split already in hand is
+        // where a split STARTS: the records of that batch are what it divides.
+        let starting = self
+            .bisected
+            .get(shard)
+            .is_none_or(|held| held.remaining.first().is_none_or(|first| first != head));
+        if starting {
+            self.bisected.insert(
+                shard.to_string(),
+                BisectedBatch {
+                    remaining: attempted.to_vec(),
+                    units: vec![attempted.len().max(1)],
+                },
+            );
+        }
+        let half = self
+            .bisected
+            .get_mut(shard)
+            .map_or(1, |held| held.split(attempted.len()));
         self.attempts.remove(shard);
         half
     }
@@ -963,13 +1045,31 @@ impl PollerWork {
         now.duration_since(opened_at).unwrap_or_default()
     }
 
-    /// The shard has MOVED ON, so neither the attempts spent on the batch it was at nor the
-    /// split that batch was being read in says anything about what it reads next, and the
-    /// window the batch it handed over was gathered over is over with it.
-    fn moved_on(&mut self, shard: &str) {
+    /// The shard has MOVED ON past `handled`, so the attempts spent on the batch it was at say
+    /// nothing about what it reads next and the window the batch it handed over was gathered
+    /// over is over with it. The records of a split it is still working through that it has
+    /// moved past are given up with them ([`Self::consumed_split`]).
+    fn moved_on(&mut self, shard: &str, handled: &[String]) {
         self.attempts.remove(shard);
-        self.bisected.remove(shard);
         self.gathering.remove(shard);
+        self.consumed_split(shard, handled);
+    }
+
+    /// Give up the records of `shard`'s split that `handled` has moved the shard past, and the
+    /// split itself once nothing of it is left to attempt.
+    ///
+    /// What is left of the split is the rest of the batch the function errored on, which this
+    /// mapping still owes as the units the splits made of it ([`BisectedBatch`]): a half that
+    /// got through costs the split its own records and nothing more, so the half behind it is
+    /// attempted as it stands.
+    fn consumed_split(&mut self, shard: &str, handled: &[String]) {
+        if self
+            .bisected
+            .get_mut(shard)
+            .is_some_and(|held| held.consume(handled))
+        {
+            self.bisected.remove(shard);
+        }
     }
 
     /// Which of `aged_out` this poller has NOT yet recorded the expiry of for `shard`, claiming
@@ -1339,10 +1439,15 @@ async fn move_batches(
                 },
             )
             .await;
-            // The batch is gone from the shard's reach, so a split it was being read in is
-            // over with it: the records behind it are read at the mapping's own `BatchSize`.
+            // The records of that batch are gone from the shard's reach, so a split this
+            // mapping was working through gives them up: what is left of it — the units behind
+            // the one that expired — is still attempted as it stands.
             if starts_at_the_position {
-                work.bisected.remove(shard);
+                let expired: Vec<String> = discarded
+                    .iter()
+                    .map(|record| record.sequence_number.clone())
+                    .collect();
+                work.consumed_split(shard, &expired);
             }
         }
         // What the mapping's criteria admit of the records it did not discard, decided
@@ -1429,7 +1534,7 @@ async fn move_batches(
                 sequence_numbers.last().cloned(),
                 super::LAST_PROCESSING_RESULT_OK,
             );
-            work.moved_on(shard);
+            work.moved_on(shard, &sequence_numbers);
             delivered = true;
             continue;
         };
@@ -1532,18 +1637,23 @@ async fn move_batches(
             })
             .flatten();
         if let Some(sequence_number) = through {
+            // The records the shard has moved PAST: the run at its head this pass got through,
+            // which is what a split this mapping is working through gives up
+            // ([`PollerWork::moved_on`]).
+            let moved_past = read_through(&sequence_numbers, &sequence_number);
             checkpoint(
                 state,
                 uuid,
                 run,
                 shard,
-                Some(sequence_number),
+                Some(sequence_number.clone()),
                 super::LAST_PROCESSING_RESULT_OK,
             );
             // The shard has moved on, so the attempts the batch it was at had are spent on
-            // nothing further, and a split it was being read in is over: the next batch
-            // starts its own count at the mapping's own `BatchSize`.
-            work.moved_on(shard);
+            // nothing further, and the records of a split it got through are no part of it any
+            // more: what is left of that split — the half the split left behind — is attempted
+            // as it stands, and a shard at no split reads at the mapping's own `BatchSize`.
+            work.moved_on(shard, moved_past);
             delivered = true;
             continue;
         }
@@ -1580,7 +1690,7 @@ async fn move_batches(
             && attempt.answered.is_some()
             && given_up_sequence_numbers.len() > 1
         {
-            let half = work.bisect(shard, position, given_up_sequence_numbers.len());
+            let half = work.bisect(shard, position, given_up_sequence_numbers);
             checkpoint(
                 state,
                 uuid,
@@ -1623,9 +1733,11 @@ async fn move_batches(
             detail,
         );
         if let Some(attempts) = failed.discarded {
-            // The batch is gone from the shard's reach, so a split it was being read in is
-            // over too: the records behind it are read at the mapping's own `BatchSize`.
-            work.bisected.remove(shard);
+            // The records of that batch are gone from the shard's reach, so a split this
+            // mapping was working through gives them up: what is left of it — the half the
+            // split left behind — is still attempted as it stands, and a shard at no split
+            // reads at the mapping's own `BatchSize`.
+            work.consumed_split(shard, &accounted);
             // What the invocation of that batch was MADE WITH, which a BUCKET destination's
             // record carries whole beside the pointer to the batch
             // ([`failure_destination::object_record`]): the event as the function was handed
@@ -2469,8 +2581,23 @@ fn checkpointed_through(sequence_numbers: &[String], processed: &[String]) -> Op
         .cloned()
 }
 
-/// Hand one batch to the function, synchronously, as a stream event source's invocation is,
-/// and answer with everything the invocation reported about it.
+/// The records of one read the shard has moved PAST once it is checkpointed `through`: the run
+/// at the head of what was read up to and including that record.
+///
+/// A shard has ONE position, so what it has moved past is a prefix of what the pass read —
+/// which is what the records of a split the mapping is still working through are given up by
+/// ([`PollerWork::moved_on`]).
+fn read_through<'pass>(sequence_numbers: &'pass [String], through: &str) -> &'pass [String] {
+    match sequence_numbers
+        .iter()
+        .position(|sequence_number| sequence_number == through)
+    {
+        Some(index) => &sequence_numbers[..=index],
+        None => sequence_numbers,
+    }
+}
+
+
 async fn invoke_function(
     client: &::aws_sdk_lambda::Client,
     run: &ShardSourcedMapping,
@@ -2613,10 +2740,165 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        batch_event, checkpointed_through, iterator_age_millis, position_key,
-        stamped_with_the_write, undelivered_backoff, HeldIterators, ShardCursor, ShardRecord,
-        ShardSource, ShardSourcedMapping, MAX_UNDELIVERED_BACKOFF, POLL_INTERVAL, RETRY_BACKOFF,
+        batch_event, checkpointed_through, iterator_age_millis, position_key, read_through,
+        stamped_with_the_write, undelivered_backoff, HeldIterators, PollerWork, ShardCursor,
+        ShardRecord, ShardSource, ShardSourcedMapping, MAX_UNDELIVERED_BACKOFF, POLL_INTERVAL,
+        RETRY_BACKOFF,
     };
+
+    /// The shard every row below reads, which is the one a stream of one shard has.
+    const SHARD: &str = "shardId-000000000000";
+
+    /// What one pass of a mapping that SPLITS a batch its function errors on came to: the batch
+    /// it handed over and whether the function processed it.
+    type Handed = (Vec<String>, bool);
+
+    /// Read `held` records off one shard the way [`super::move_batches`] does, with a function
+    /// that errors on every batch holding the record at `poison` and a mapping that asks for
+    /// such a batch to be SPLIT, answering every batch that was handed over in order.
+    ///
+    /// `attempts` is how many attempts the mapping allows ONE batch: a batch of a single record
+    /// the function errors on is given up on once they are spent, which is what lets the shard
+    /// read on past it ([`super::failed_attempt`]).
+    fn bisecting_trail(held: usize, poison: usize, attempts: u32, batch_size: usize) -> Vec<Handed> {
+        // The records the shard holds, by the sequence numbers a stream of them carries.
+        let records: Vec<String> = (0..held).map(|index| format!("{index:021}")).collect();
+        let mut work = PollerWork::default();
+        let mut trail: Vec<Handed> = Vec::new();
+        // The record the shard reads next, which is the position its cursor stands at.
+        let mut position = 0usize;
+        // How many attempts have been made at the batch of a single record the shard is at.
+        let mut spent = 0u32;
+        while position < records.len() {
+            let head = records[position].clone();
+            // What one batch holds here, which is what a pass reads at that position.
+            let limit = work.batch_limit(SHARD, &head, batch_size);
+            let batch: Vec<String> = records[position..].iter().take(limit).cloned().collect();
+            let errored = batch.contains(&records[poison]);
+            trail.push((batch.clone(), !errored));
+            if !errored {
+                // The function processed it, so the shard reads on from past those records.
+                work.moved_on(SHARD, &batch);
+                position += batch.len();
+                spent = 0;
+            } else if batch.len() > 1 {
+                // "If the function returns an error, split the batch in two before retrying".
+                work.bisect(SHARD, &head, &batch);
+                spent = 0;
+            } else {
+                // A batch of one record cannot be split: it is attempted until the allowance is
+                // spent and then given up on, and the shard reads on past it.
+                spent += 1;
+                if spent >= attempts {
+                    work.consumed_split(SHARD, &batch);
+                    position += batch.len();
+                    spent = 0;
+                }
+            }
+            assert!(
+                trail.len() < 256,
+                "{held} record(s) with the refused one at {poison} never settled: {trail:?}"
+            );
+        }
+        trail
+    }
+
+    /// RULE: "If the function returns an error, split the batch in two before retrying"
+    /// (`BisectBatchOnFunctionError`) divides the batch the error was answered for and keeps
+    /// BOTH halves as the mapping's own work, so every batch attempted after a split holds at
+    /// most half the records of the batch that errored — the batch carrying the record the
+    /// function cannot process never grows — the halves partition that batch in shard order, and
+    /// a record of a half that got through is handed over no second time.
+    ///
+    /// The rows differ along what the rule generalises over: how many records the batch holds
+    /// (even, odd, two, one), where in it the record the function errors on sits (its first, its
+    /// middle, its last), and how many attempts the mapping allows one batch.
+    #[test]
+    fn a_split_divides_the_failing_batch_and_keeps_both_halves() {
+        // (case, records in the shard, the one the function errors on, attempts one batch gets)
+        let rows: [(&str, usize, usize, u32); 7] = [
+            ("an even batch, the refused record in its second half", 8, 3, 5),
+            ("an even batch, its first record refused", 8, 0, 5),
+            ("an even batch, its last record refused", 8, 7, 1),
+            ("an odd batch", 7, 4, 2),
+            ("a batch of three", 3, 1, 1),
+            ("a batch of two", 2, 1, 3),
+            ("a batch of one", 1, 0, 1),
+        ];
+        // Well above every row, so the records sitting in the shard are read as ONE batch until
+        // a split narrows it.
+        const BATCH_SIZE: usize = 10;
+        for (case, held, poison, attempts) in rows {
+            let trail = bisecting_trail(held, poison, attempts, BATCH_SIZE);
+            let refused = format!("{poison:021}");
+            // The batches the function errored on, narrowest last: each of them holds the record
+            // the function cannot process.
+            let failing: Vec<&Vec<String>> = trail
+                .iter()
+                .filter(|(_, processed)| !processed)
+                .map(|(batch, _)| batch)
+                .collect();
+            let sizes: Vec<usize> = failing.iter().map(|batch| batch.len()).collect();
+            for window in sizes.windows(2) {
+                let (before, after) = (window[0], window[1]);
+                assert!(
+                    after <= before.div_ceil(2),
+                    "case {case:?}: a split attempts at most half of the batch that errored, so \
+                     {after} must be at most {}, got sizes {sizes:?} over trail {trail:?}",
+                    before.div_ceil(2)
+                );
+            }
+            assert_eq!(
+                failing.last().map(|batch| batch.as_slice()),
+                Some(&[refused.clone()][..]),
+                "case {case:?}: the narrowest batch the function errored on must be the refused \
+                 record alone, got trail {trail:?}"
+            );
+            // Every record the function can process is handed over EXACTLY once, and the batches
+            // it processed concatenate to the shard's own order with only the refused record
+            // missing.
+            let processed: Vec<String> = trail
+                .iter()
+                .filter(|(_, processed)| *processed)
+                .flat_map(|(batch, _)| batch.iter().cloned())
+                .collect();
+            let expected: Vec<String> = (0..held)
+                .map(|index| format!("{index:021}"))
+                .filter(|sequence_number| *sequence_number != refused)
+                .collect();
+            assert_eq!(
+                processed, expected,
+                "case {case:?}: every record the function processes is delivered once, in shard \
+                 order, got trail {trail:?}"
+            );
+        }
+    }
+
+    /// RULE: the records one pass has moved the shard PAST are the run at the head of what it
+    /// read up to and including the record it was checkpointed through — which is what a split
+    /// the mapping is still working through gives up ([`PollerWork::moved_on`]).
+    #[test]
+    fn a_pass_moves_the_shard_past_the_run_it_was_checkpointed_through() {
+        let read: Vec<String> = ["1", "2", "3", "4"].iter().map(|s| s.to_string()).collect();
+        // (case, the record the pass was checkpointed through, the records moved past)
+        let rows: [(&str, &str, &[&str]); 4] = [
+            ("the first record of the read", "1", &["1"]),
+            ("a record inside it", "3", &["1", "2", "3"]),
+            ("its last record", "4", &["1", "2", "3", "4"]),
+            ("a record the pass did not read", "9", &["1", "2", "3", "4"]),
+        ];
+        for (case, through, expected) in rows {
+            let moved_past = read_through(&read, through);
+            assert_eq!(
+                moved_past,
+                expected
+                    .iter()
+                    .map(|held| held.to_string())
+                    .collect::<Vec<String>>(),
+                "case {case:?}: expected the run up to {through:?}, got {moved_past:?}"
+            );
+        }
+    }
 
     /// RULE: a reader CARRIES the iterator it reads a shard with and asks the shard for a new
     /// one only where no reader stands where the next read starts — "GetShardIterator has a

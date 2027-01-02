@@ -70,7 +70,7 @@ const FUNCTION_TIMEOUT: u64 = 30;
 /// The `StartingPosition` that reads the records already sitting in the stream: "Required for
 /// Amazon Kinesis and Amazon DynamoDB Stream event sources"
 /// (`CreateEventSourceMappingInput$StartingPosition`).
-const TRIM_HORIZON: &str = "TRIM_HORIZON";
+pub(crate) const TRIM_HORIZON: &str = "TRIM_HORIZON";
 
 /// The `StartingPosition` that reads only the records written after the mapping was created —
 /// "just after the most recent record in the shard" — which a row states to have its records
@@ -83,7 +83,7 @@ const BATCH_SIZE: i64 = 10;
 
 /// The `MaximumBatchingWindowInSeconds` every mapping below states: the stream default, which
 /// asks for no wait before a batch is handed over.
-const BATCHING_WINDOW: i64 = 0;
+pub(crate) const BATCHING_WINDOW: i64 = 0;
 
 /// The `MaximumRetryAttempts` every mapping below states: none, so one attempt is all a batch
 /// gets and the records that survive the narrowing are discarded as soon as they have had it
@@ -104,13 +104,13 @@ const ENTRIES_ATTRIBUTE: &str = "entries";
 
 /// The marker a record carries to be one the handler will not process. Nothing in the emulator
 /// reads it: it is read by the handler, out of the record's own data.
-const POISON: &str = "poison";
+pub(crate) const POISON: &str = "poison";
 
 /// What the handler does with a batch holding [`POISON`], passed to it through its environment:
 /// raise, report the empty identifier, or report the sequence number of the record itself.
 const REFUSAL_MODE: &str = "REFUSAL_MODE";
 /// See [`REFUSAL_MODE`]: the handler raises, which is a function error.
-const MODE_RAISE: &str = "raise";
+pub(crate) const MODE_RAISE: &str = "raise";
 /// See [`REFUSAL_MODE`]: the handler answers one `batchItemFailures` entry whose
 /// `itemIdentifier` is the empty string.
 const MODE_BLANK: &str = "blank";
@@ -124,14 +124,14 @@ const MODE_NAMED: &str = "named";
 ///
 /// A ceiling on PATIENCE, never a span anything counts on: every wait looks again until what it
 /// waits for is there or this deadline passes.
-const BUDGET: Duration = Duration::from_secs(90);
+pub(crate) const BUDGET: Duration = Duration::from_secs(90);
 
 /// Lambda, Kinesis, DynamoDB, Amazon SQS and IAM over ONE shared engine, as
 /// `core/router/src/lib.rs` mounts them: the records are put where a client puts them, the role
 /// Lambda reads the stream and writes the destination as is the one IAM holds, and the handler's
 /// own SDK call is dispatched back into this same router — so the audit item this suite reads is
 /// the item the handler wrote.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -172,7 +172,7 @@ async fn dynamodb_ok(
 
 /// The audit table the handler appends its entries to, seeded with the one item it updates and
 /// an empty list in it; answers the ARN DynamoDB persisted for the table.
-async fn given_audit_table(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+pub(crate) async fn given_audit_table(router: &MultiServiceRouter, case: &str, name: &str) -> String {
     given_table(router, case, name, None).await;
     let described = dynamodb_ok(router, case, "DescribeTable", &json!({ "TableName": name })).await;
     let arn = described["Table"]["TableArn"]
@@ -244,7 +244,7 @@ def lambda_handler(event, context):
 /// A function whose package RUNS [`handler_source`], running as `role_arn` and told through its
 /// environment which item to append its entries to and how to say it will not process a batch,
 /// waited out to `Active`.
-async fn given_function(
+pub(crate) async fn given_function(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -308,7 +308,7 @@ async fn given_function(
 /// Put one record per entry of `data` on the stream `stream` names, as ONE `PutRecords` call,
 /// and answer the sequence number the stream reported for each of them, in the order they were
 /// written — which is what the record of a discarded batch has to bound that batch by.
-async fn put_records(
+pub(crate) async fn put_records(
     router: &MultiServiceRouter,
     case: &str,
     stream: &str,
@@ -448,7 +448,7 @@ async fn given_mapping(
 
 /// The entries the handler has appended to the audit item so far, in order: the records one
 /// invocation was handed, and whether that invocation processed them.
-async fn recorded_invocations(
+pub(crate) async fn recorded_invocations(
     router: &MultiServiceRouter,
     case: &str,
     table: &str,
