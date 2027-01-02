@@ -43,10 +43,12 @@ use super::application_lifecycle::{
 
 /// The interval a client that watches a job run looks at it on.
 ///
-/// A client drives a job-run lifecycle with a waiter or a hand-written loop that looks every
-/// few seconds, not every few milliseconds, and what it is told must not depend on how finely
-/// it asks. This is the interval every poll in this suite takes.
-const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// A client drives a job-run lifecycle with a waiter or a hand-written loop that looks about
+/// this often, not every few milliseconds, and what it is told must not depend on how finely it
+/// asks. This is the interval every poll in this suite takes: more than one of its looks lands
+/// inside the one span a run's admission takes, which is what makes the run observable in
+/// flight to it at all.
+const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How many of those looks must find a run the client left alone still in flight.
 ///

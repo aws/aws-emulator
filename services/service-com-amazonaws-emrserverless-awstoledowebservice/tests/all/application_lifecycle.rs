@@ -2046,25 +2046,27 @@ const IN_FLIGHT_POLL: Duration = Duration::from_millis(50);
 
 /// The interval a client that watches a job run on its OWN schedule looks at it on.
 ///
-/// Such a client looks far more coarsely than this suite does — an SDK waiter and a
-/// hand-written `GetJobRun` or `ListJobRuns` loop both look every few seconds — and what it is
-/// told must not depend on how finely it asks: a run in flight is reported in flight to a
-/// client looking this coarsely, not only to one looking every few milliseconds.
-const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Such a client looks far more coarsely than this suite does — a hand-written `GetJobRun` or
+/// `ListJobRuns` loop looks about this often — and what it is told must not depend on how
+/// finely it asks: a run in flight is reported in flight to a client looking this coarsely, not
+/// only to one looking every few milliseconds.
+const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// The span this service may hold a job run in ONE of the states its admission passes through
-/// for, on the CLOCK's own account and whatever the submitted work turns out to be — both ends
-/// of it.
+/// The span this service may hold a job run in flight for on the CLOCK's own account — its
+/// whole ADMISSION, from the submit to the state its own work answered — whatever the
+/// submitted work turns out to be: both ends of it.
 ///
-/// A span an emulator CHOOSES stands for work whose duration nothing documents, and it is a
-/// span of a few seconds: long enough that a client watching the run on an interval of its own
-/// ([`CLIENT_POLL_INTERVAL`]) is told the run is in that state rather than finding it already
-/// past it, and short enough that a client waiting for the run's outcome is waiting on the
-/// run's own WORK rather than on this emulator. A run stays non-terminal past its whole
-/// admission only while its work is still in flight.
-const SHORTEST_CHOSEN_SPAN: Duration = Duration::from_secs(2);
-/// See [`SHORTEST_CHOSEN_SPAN`].
-const LONGEST_CHOSEN_SPAN: Duration = Duration::from_secs(5);
+/// A span an emulator CHOOSES stands for work whose duration nothing documents, and an
+/// admission is ONE such span however many states the run is admitted through: long enough
+/// that a client watching the run on an interval of its own ([`CLIENT_POLL_INTERVAL`]) is told
+/// the run is in flight rather than finding it already past, and short enough that a client
+/// waiting for the run's outcome to a deadline of its own is given that outcome rather than a
+/// timeout — which is what a ladder costing this span per state it passes through would hand
+/// it. A run stays non-terminal past its whole admission only while its work is still in
+/// flight.
+const SHORTEST_CHOSEN_ADMISSION: Duration = Duration::from_secs(2);
+/// See [`SHORTEST_CHOSEN_ADMISSION`].
+const LONGEST_CHOSEN_ADMISSION: Duration = Duration::from_secs(5);
 
 /// The non-terminal `JobRunState` values a client filters a listing on to find work in
 /// flight. Source: `smithy_query(query="shape",shape="JobRunState")` — the enum's values
@@ -3008,11 +3010,11 @@ async fn a_submitted_spark_program_matches_two_datasets_on_the_column_they_share
 }
 
 /// RULE: a submitted job run passes through the non-terminal `JobRunState` values — `RUNNING`
-/// among them — before it comes to REST, spending longer in each of them than a client
-/// watching it looks, so such a client observes the run IN FLIGHT: `GetJobRun` reports a
-/// non-terminal state and a `ListJobRuns` filtered on the non-terminal states reports the run,
-/// whatever the run's own workload turns out to be, and every run then reaches a terminal
-/// state.
+/// among them — before it comes to REST, spending long enough in each of them that a client
+/// watching the run is told it is in every one: `GetJobRun` reports a non-terminal state and a
+/// `ListJobRuns` filtered on the non-terminal states reports the run, whatever the run's own
+/// workload turns out to be, and every run then reaches a terminal state within the one span
+/// its admission takes.
 ///
 /// The rows differ along what the rule generalises over: what the submitted work IS — an entry
 /// point the object store holds nothing at, a program that computes and ends at once, and one
@@ -3022,20 +3024,22 @@ async fn a_submitted_spark_program_matches_two_datasets_on_the_column_they_share
 #[tokio::test]
 async fn a_submitted_job_run_is_observable_in_flight_past_a_client_poll_interval() {
     assert!(
-        (SHORTEST_CHOSEN_SPAN..=LONGEST_CHOSEN_SPAN).contains(&JOB_RUN_STAGE_TRANSITION)
-            && JOB_RUN_STAGE_TRANSITION > IN_FLIGHT_POLL,
-        "a run must spend a span this emulator chooses in each state it passes through, \
-         between {SHORTEST_CHOSEN_SPAN:?} and {LONGEST_CHOSEN_SPAN:?} and longer than the \
-         {IN_FLIGHT_POLL:?} this suite looks at, got {JOB_RUN_STAGE_TRANSITION:?}"
+        (SHORTEST_CHOSEN_ADMISSION..=LONGEST_CHOSEN_ADMISSION)
+            .contains(&non_terminal_job_run_window())
+            && non_terminal_job_run_window() > CLIENT_POLL_INTERVAL.saturating_mul(2),
+        "a run's whole admission must take a span this emulator chooses, between \
+         {SHORTEST_CHOSEN_ADMISSION:?} and {LONGEST_CHOSEN_ADMISSION:?} and outlasting two \
+         looks a client takes every {CLIENT_POLL_INTERVAL:?}, got {:?}",
+        non_terminal_job_run_window()
     );
     assert!(
-        non_terminal_job_run_window()
-            >= JOB_RUN_STAGE_TRANSITION
-                .saturating_mul(u32::try_from(JOB_RUN_STAGES.len()).unwrap_or(1))
-            && non_terminal_job_run_window() > CLIENT_POLL_INTERVAL.saturating_mul(2),
-        "the whole admission is one such span per state the run passes through, which must \
-         outlast two looks a client takes every {CLIENT_POLL_INTERVAL:?}, got {:?}",
-        non_terminal_job_run_window()
+        JOB_RUN_STAGE_TRANSITION
+            .saturating_mul(u32::try_from(JOB_RUN_STAGES.len()).unwrap_or(1))
+            < non_terminal_job_run_window()
+            && JOB_RUN_STAGE_TRANSITION > IN_FLIGHT_POLL,
+        "the states the run is admitted through share that one admission span, each of them \
+         lasting longer than the {IN_FLIGHT_POLL:?} this suite looks at, got \
+         {JOB_RUN_STAGE_TRANSITION:?} each"
     );
     assert!(
         JOB_RUN_STAGES

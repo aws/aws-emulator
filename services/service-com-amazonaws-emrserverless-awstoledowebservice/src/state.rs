@@ -221,47 +221,27 @@ pub const EXTENDED_SUPPORT_SOURCE: &str = "ACCOUNT";
 /// its budget.
 pub const LIFECYCLE_TRANSITION: Duration = Duration::from_millis(500);
 
-/// How long a submitted job run spends in EACH of the states it passes through on the way to
-/// rest: ONE state change of the clock's, and the span this emulator CHOOSES for it.
+/// How long a submitted job run whose own work answers at once is NON-TERMINAL for, in all:
+/// from the submit to the state the run comes to rest in.
 ///
-/// `PENDING`, `QUEUED` and `SCHEDULED` are states a run is ADMITTED through —
+/// A run's ADMISSION is ONE piece of work the submit started — the application places the run
+/// and brings its driver up — so it is ONE transition of the clock's, and this is the span
+/// this emulator CHOOSES for it, the same span it gives every other transition a call of this
+/// service starts. The `JobRunState` values the run is admitted THROUGH are stations inside
+/// that one transition rather than pieces of work that each take a transition of their own:
 /// `JobRun$queuedDurationMilliseconds` is "the total time for a job in the QUEUED state",
-/// `startedAt` is "the date and time when the job moved to the RUNNING state" and `endedAt`
-/// is "when the job was terminated" — so each of them is a state a run is READ in and then
-/// LEAVES, which makes every move out of one a change of its own rather than a share of a
-/// single one.
-///
-/// It is therefore the span a client watching the run has to be able to READ it in that state
-/// over, and it is sized for the interval such a client watches on: a job run's lifecycle is
-/// driven by polling `GetJobRun`, or by listing the runs filtered on the non-terminal states,
-/// on an interval of SECONDS, so a state that lasts a fraction of one is a state no client is
-/// ever told the run is in — and a whole ladder of states squeezed into one such span leaves
-/// the run's entire in-flight window unobservable, so that a dashboard listing what is
-/// running now, a submit-then-watch driver, or a gate counting the runs in flight before it
-/// submits another, is answered as if nothing had been submitted at all. EMR Serverless keeps
-/// a run non-terminal for tens of seconds to minutes while the application brings up capacity,
-/// so this is the short end of what the service itself takes.
+/// `startedAt` is "the date and time when the job moved to the RUNNING state" and `endedAt` is
+/// "when the job was terminated", so each of them is a state the run is READ in and then
+/// LEAVES — all of them inside this span ([`JOB_RUN_STAGE_TRANSITION`] is the share of it each
+/// one takes).
 ///
 /// Deliberately not zero, so a caller acting straight after the submit still observes the run
-/// in flight and the state errors of a run that has not finished. The due instants are stored
-/// on the record and materialised by whichever later call reads it — nothing sleeps, and no
-/// call is held for any of it.
-pub const JOB_RUN_STAGE_TRANSITION: Duration = Duration::from_secs(JOB_RUN_STAGE_SECONDS);
-
-/// The whole seconds [`JOB_RUN_STAGE_TRANSITION`] is, which [`JOB_RUN_SETTLING_SPAN`] is a
-/// whole multiple of.
-const JOB_RUN_STAGE_SECONDS: u64 = 3;
-
-/// How long a submitted job run whose own work answers at once is NON-TERMINAL for, in all:
-/// one [`JOB_RUN_STAGE_TRANSITION`] for every state change a run's admission owes, from the
-/// submit to the state the run comes to rest in.
-///
-/// A run's admission is a LADDER of state changes the clock owes one after the other — every
-/// stage of [`JOB_RUN_STAGES`], and then the state the run's own execution answered, which
-/// falls due one such span after the last of them
-/// ([`spark_job_run::JobRunRecord::record_execution`]) — and each rung is a state a client
-/// reads the run in, so the admission takes one span per rung rather than one span divided
-/// between them.
+/// in flight and the state errors of a run that has not finished, and deliberately no longer
+/// than one transition: what a client that submits work does next is WAIT for the run's
+/// verdict, to a deadline of its own — an SDK waiter, a `.sync` task, a sensor or a polling
+/// shell driver all do — and an admission costing a whole transition per state it passes
+/// through outlasts that deadline, so such a client is told a timeout instead of the outcome
+/// the run came to. EMR Serverless itself takes tens of seconds to minutes over the same work.
 ///
 /// A run stays non-terminal PAST this for exactly one reason — its own work is still in
 /// flight ([`spark_job_run`]) — which is the reason AWS keeps one non-terminal too, so the
@@ -270,8 +250,22 @@ const JOB_RUN_STAGE_SECONDS: u64 = 3;
 ///
 /// The due instants are stored on the record and materialised by whichever later call
 /// reads it — nothing sleeps, and no call is held for any of it.
-pub const JOB_RUN_SETTLING_SPAN: Duration =
-    Duration::from_secs(JOB_RUN_STAGE_SECONDS * JOB_RUN_STATES_TO_REST);
+pub const JOB_RUN_SETTLING_SPAN: Duration = Duration::from_millis(JOB_RUN_SETTLING_MILLIS);
+
+/// The milliseconds [`JOB_RUN_SETTLING_SPAN`] is, which [`JOB_RUN_STAGE_TRANSITION`] is a
+/// whole fraction of.
+const JOB_RUN_SETTLING_MILLIS: u64 = 3_000;
+
+/// How long a submitted job run spends in EACH of the states it passes through on the way to
+/// rest: the [`JOB_RUN_SETTLING_SPAN`] its whole admission takes, divided between the state
+/// changes that admission owes ([`JOB_RUN_STATES_TO_REST`]).
+///
+/// Each of those states is therefore a state a client watching the run is TOLD the run is in —
+/// none of them is skipped, and the move out of each one is a change of its own, stamped at the
+/// instant it fell due — while the ladder as a whole still ends one settling span after the
+/// submit rather than one span per rung.
+pub const JOB_RUN_STAGE_TRANSITION: Duration =
+    Duration::from_millis(JOB_RUN_SETTLING_MILLIS / JOB_RUN_STATES_TO_REST);
 
 /// How many states a submitted job run passes through before it is at rest: every stage of
 /// [`JOB_RUN_STAGES`], and the state its own execution answered.
@@ -289,7 +283,7 @@ const JOB_RUN_STATES_TO_REST: u64 = JOB_RUN_STAGES.len() as u64 + 1;
 #[must_use]
 pub fn non_terminal_job_run_window() -> Duration {
     JOB_RUN_STAGE_TRANSITION
-        .saturating_mul(u32::try_from(JOB_RUN_STAGES.len()).unwrap_or(1).saturating_add(1))
+        .saturating_mul(u32::try_from(JOB_RUN_STATES_TO_REST).unwrap_or(1))
 }
 
 /// How long this emulator holds a resource idle for, per MINUTE of idle time the
@@ -3323,21 +3317,23 @@ mod tests {
         }
     }
 
-    /// The span a submitted job run spends in EACH state on the way to rest, and the span its
-    /// whole ADMISSION therefore takes — from the submit to the state the run comes to rest
-    /// in, for a run whose own work has answered.
+    /// The span a submitted job run's whole ADMISSION takes — from the submit to the state the
+    /// run comes to rest in, for a run whose own work has answered — and the span it spends in
+    /// EACH state on the way there, which is that one span divided between the five state
+    /// changes the admission owes.
     ///
-    /// Written out here rather than imported, so a ladder in `src/` that moves a run out of a
-    /// state faster than a client watching it on an interval of seconds can read it there
-    /// cannot make this test pass.
-    const CHOSEN_STATE_SPAN: Duration = Duration::from_secs(3);
-    const CHOSEN_SETTLING_SPAN: Duration = Duration::from_secs(15);
+    /// Written out here rather than imported, so a ladder in `src/` that holds a run past the
+    /// one transition its admission is — long enough that a client waiting for the run's
+    /// verdict to a deadline of its own is told a timeout instead of the state the run came to
+    /// — cannot make this test pass.
+    const CHOSEN_SETTLING_SPAN: Duration = Duration::from_secs(3);
+    const CHOSEN_STATE_SPAN: Duration = Duration::from_millis(600);
 
     /// RULE: the non-terminal `JobRunState` values are states a submitted run is ADMITTED
-    /// through and LEAVES, each of them for one span of the clock, so a run whose own work has
-    /// answered is at REST one such span per state after its submit — carrying the instants its
-    /// transitions stamp (`startedAt` at the move to `RUNNING`, `endedAt` at the termination,
-    /// `queuedDurationMilliseconds` for the span it was queued and
+    /// through and LEAVES, each of them for a share of the one span that admission takes, so a
+    /// run whose own work has answered is at REST one such span after its submit — carrying the
+    /// instants its transitions stamp (`startedAt` at the move to `RUNNING`, `endedAt` at the
+    /// termination, `queuedDurationMilliseconds` for the span it was queued and
     /// `totalExecutionDurationSeconds` for the span it executed) — and a run stays
     /// non-terminal past that only while its own work is still in flight.
     ///
@@ -3452,16 +3448,16 @@ mod tests {
         }
     }
 
-    /// RULE: every state a submitted job run passes through lasts one whole span of the clock
-    /// — one per stage, plus the one the state its own execution answered falls due after them
-    /// — so the window even the smallest run of all is non-terminal for is that span once per
-    /// state and not one span divided between them.
+    /// RULE: a submitted job run's whole admission is ONE transition of the clock's, so a run
+    /// whose own work has answered is at REST one such span after its submit, and the states it
+    /// is admitted through SHARE that span — each of them lasting it divided between the state
+    /// changes the admission owes — rather than taking one such span each.
     #[test]
-    fn each_state_a_run_passes_through_lasts_one_whole_span() {
+    fn a_runs_admission_is_one_span_shared_between_the_states_it_passes_through() {
         assert_eq!(
-            JOB_RUN_STAGE_TRANSITION, CHOSEN_STATE_SPAN,
-            "each state a run passes through must last {CHOSEN_STATE_SPAN:?}, got {:?}",
-            JOB_RUN_STAGE_TRANSITION
+            JOB_RUN_SETTLING_SPAN, CHOSEN_SETTLING_SPAN,
+            "a run's whole admission must take one {CHOSEN_SETTLING_SPAN:?} transition, got {:?}",
+            JOB_RUN_SETTLING_SPAN
         );
         assert_eq!(
             non_terminal_job_run_window(),
@@ -3471,16 +3467,16 @@ mod tests {
             non_terminal_job_run_window()
         );
         assert_eq!(
-            JOB_RUN_SETTLING_SPAN, CHOSEN_SETTLING_SPAN,
-            "the span a run's admission takes is one state span per state it passes through, \
-             got {:?}",
-            JOB_RUN_SETTLING_SPAN
+            JOB_RUN_STAGE_TRANSITION, CHOSEN_STATE_SPAN,
+            "each state a run passes through must last {CHOSEN_STATE_SPAN:?}, the admission's \
+             span divided between the states it owes, got {:?}",
+            JOB_RUN_STAGE_TRANSITION
         );
         assert_eq!(
-            JOB_RUN_SETTLING_SPAN,
             CHOSEN_STATE_SPAN * (u32::try_from(JOB_RUN_STAGES.len()).unwrap_or(1) + 1),
-            "the admission is one span per stage of {:?} and one for the state the run's own \
-             execution answered, got {JOB_RUN_SETTLING_SPAN:?}",
+            CHOSEN_SETTLING_SPAN,
+            "the admission's span is shared between the stages of {:?} and the state the run's \
+             own execution answered, got {JOB_RUN_STAGE_TRANSITION:?} each",
             JOB_RUN_STAGES
                 .iter()
                 .map(|(state, _details)| *state)
