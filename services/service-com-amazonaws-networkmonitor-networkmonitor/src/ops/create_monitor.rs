@@ -33,7 +33,12 @@
 //! modelled 400 `ValidationException` and creates nothing; a key outside the
 //! bounds the modelled `TagKey` declares is refused at the service's front door
 //! ([`tag_key_bounds`]), since a map's KEY is the one constrained leaf the
-//! framework's own walk does not report.
+//! framework's own walk does not report. Each of those maps is the whole tag set
+//! of one resource this create would store, so each is held to the per-resource
+//! user-tag ceiling ([`crate::state::MAX_USER_TAGS_PER_RESOURCE`]) the same way
+//! every other tag write is ([`crate::state::check_new_tag_count`]): a create
+//! past it is refused with that same 400, stated as the sentence for the limit,
+//! and stores neither the monitor nor any of its probes.
 //!
 //! WHAT THE REQUEST SAYS IS JUDGED BEFORE WHAT IT NAMES: every requested probe
 //! is held to the rules that need nothing but the request
@@ -192,6 +197,16 @@ fn validation(message: String) -> CreateMonitorError {
     .into()
 }
 
+/// How a tag write this operation refuses on the per-resource tag ceiling is
+/// stated: the tags a caller assigns are installed by the tagging front end
+/// sitting in front of the service, so its refusal carries THAT layer's error
+/// code ([`crate::scaffolded::BAD_REQUEST_EXCEPTION`], HTTP 400) rather than one
+/// of the operation's own modelled errors — the same taxonomy the tag APIs'
+/// not-found answer comes from.
+fn tag_limit_exceeded(message: String) -> CreateMonitorError {
+    crate::scaffolded::Scaffolded::tag_limit_exceeded(message)
+}
+
 /// This operation's answer, read out of the STORED monitor record through the
 /// one projection every monitor read path shares
 /// ([`crate::state::monitor_report`]).
@@ -309,6 +324,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             monitor_tags.keys().map(String::as_str),
         )
         .map_err(validation)?;
+        // How many tags of its own a caller may leave a resource carrying is
+        // bounded for every resource this service stores, so the monitor this
+        // create would store is judged by that one rule
+        // ([`crate::state::check_new_tag_count`]) before anything is written: a
+        // create past the ceiling is refused and stores no monitor, so no later
+        // read reports one.
+        crate::state::check_new_tag_count(&monitor_tags).map_err(tag_limit_exceeded)?;
         // Each requested probe carries its OWN tags (`probeTags`); the
         // request-level `tags` are the monitor's.
         let specs: Vec<crate::state::ProbeSpec> = input
@@ -324,8 +346,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: probe.probe_tags.unwrap_or_default().into_iter().collect(),
             })
             .collect();
-        // The same rule over each probe's own tag map, named where the caller
-        // sent it (`probes.1.member.probeTags`).
+        // The same two tag rules over each probe's own tag map, named where the
+        // caller sent it (`probes.1.member.probeTags`): a probe is a resource of
+        // its own, so it carries its own tag ceiling.
         for (position, spec) in specs.iter().enumerate() {
             crate::state::check_tag_keys(
                 &crate::state::probe_member_path(
@@ -335,6 +358,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 spec.tags.keys().map(String::as_str),
             )
             .map_err(validation)?;
+            crate::state::check_new_tag_count(&spec.tags).map_err(tag_limit_exceeded)?;
         }
 
         // What each requested probe SAYS is judged on the request alone, before

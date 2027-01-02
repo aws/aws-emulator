@@ -222,20 +222,35 @@ pub const TAG_NOT_FOUND_STATUS: u16 = 404;
 /// The text that refusal carries: a CONSTANT, naming nothing from the request.
 pub const TAG_NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
+/// The wire error code this service answers for a request its front end refused
+/// — the layer in front of the application code, which has its own error
+/// taxonomy and names every refusal it owns `BadRequestException`, a code this
+/// service's model does not declare. Answered both for a BODY that breaks a
+/// modelled constraint (see [`crate::service`]) and for a tag write the tagging
+/// front end refuses ([`UnmodeledRefusal::tag_limit_exceeded`]).
+pub const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
+
+/// The HTTP status those refusals carry: 400, the status of a request the front
+/// end would not pass on.
+pub const BAD_REQUEST_STATUS: u16 = 400;
+
 /// One refusal this service states with an error code its model does not declare.
 ///
 /// It carries its own wire code, HTTP status and message precisely because the shape is
 /// not in the model, so there is no `#[operation_error]` variant that could render it. The
-/// one this service states is [`tag_not_found`](Self::tag_not_found) (HTTP 404
-/// `NotFoundException`).
+/// ones this service states are [`tag_not_found`](Self::tag_not_found) (HTTP 404
+/// `NotFoundException`) and
+/// [`tag_limit_exceeded`](Self::tag_limit_exceeded) (HTTP 400
+/// `BadRequestException`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnmodeledRefusal {
     /// The wire error code (`__type`, and `x-amzn-errortype` where the protocol sets it).
     pub code: &'static str,
     /// The HTTP status.
     pub status: u16,
-    /// The message this refusal carries.
-    pub message: &'static str,
+    /// The message this refusal carries — a constant for a refusal whose wording
+    /// is fixed, or a sentence the service composed.
+    pub message: ::std::borrow::Cow<'static, str>,
 }
 
 impl UnmodeledRefusal {
@@ -245,7 +260,19 @@ impl UnmodeledRefusal {
         Self {
             code: TAG_NOT_FOUND_CODE,
             status: TAG_NOT_FOUND_STATUS,
-            message: TAG_NOT_FOUND_MESSAGE,
+            message: ::std::borrow::Cow::Borrowed(TAG_NOT_FOUND_MESSAGE),
+        }
+    }
+
+    /// The tagging front end's refusal of a write that would leave a resource
+    /// carrying more tags than it may: HTTP 400 `BadRequestException`, stating
+    /// `message`. The tags a caller assigns are installed by that front end, so
+    /// a refusal of them carries its code rather than one of the operation's own.
+    pub fn tag_limit_exceeded(message: impl Into<String>) -> Self {
+        Self {
+            code: BAD_REQUEST_EXCEPTION,
+            status: BAD_REQUEST_STATUS,
+            message: ::std::borrow::Cow::Owned(message.into()),
         }
     }
 }
@@ -260,7 +287,7 @@ impl std::error::Error for UnmodeledRefusal {}
 
 impl SerializableStruct for UnmodeledRefusal {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        s.write_string(&UNMODELED_REFUSAL_MESSAGE, self.message)?;
+        s.write_string(&UNMODELED_REFUSAL_MESSAGE, &self.message)?;
         Ok(())
     }
 }
@@ -300,6 +327,13 @@ impl<E> Scaffolded<E> {
     /// monitor and no probe of this account: HTTP 404 `NotFoundException`.
     pub const fn tag_not_found() -> Self {
         Self::Unmodeled(UnmodeledRefusal::tag_not_found())
+    }
+
+    /// Refuse the request the way the tagging front end refuses a write that
+    /// would leave a resource carrying more tags than it may: HTTP 400
+    /// `BadRequestException`, stating `message`.
+    pub fn tag_limit_exceeded(message: impl Into<String>) -> Self {
+        Self::Unmodeled(UnmodeledRefusal::tag_limit_exceeded(message))
     }
 
     /// Refuse the request as invalid, with HTTP 400 `ValidationException`.

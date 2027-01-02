@@ -8,27 +8,27 @@
 //! (`router`/`call`/…) is the one `monitor_and_probe` owns, the tagging requests
 //! are `resource_tags`', and the probe read is `probe_teardown`'s.
 //!
-//! THE RULE: the per-resource tag maximum bounds the ONE tag map a write leaves
-//! on a resource, so an operation that composes that map out of more than one
-//! map judges the MERGED set against the maximum — not each map on its own. Here
-//! the two maps are both the request's (`tags` and `probe.tags`), each inside the
-//! modelled `TagMap` `@length(min: 0, max: 200)` that the front door applies to
-//! a member, so their union is a count only the handler can judge: a union past
-//! the maximum is refused with HTTP 400 `ValidationException` stated in AWS's
-//! constraint-violation construction (the same clause the merged set is refused
-//! with through `TagResource`, see `tag_count_ceiling_refusal`) and mints no
-//! probe, while a union at or under it is stored whole and is what every later
-//! read of the probe reports.
+//! THE RULE: the per-resource user-tag ceiling bounds the ONE tag map a write
+//! leaves on a resource, so an operation that composes that map out of more than
+//! one map judges the MERGED set against the ceiling — not each map on its own.
+//! Here the two maps are both the request's (`tags` and `probe.tags`), each
+//! inside the modelled `TagMap` `@length(min: 0, max: 200)` that the front door
+//! applies to a member, so their union is a count only the handler can judge: a
+//! union past the ceiling is refused with HTTP 400 `ValidationException` stating
+//! the sentence for the limit (the same sentence the merged set is refused with
+//! through `TagResource`, see `tag_count_ceiling_refusal`) and mints no probe,
+//! while a union at or under it is stored whole and is what every later read of
+//! the probe reports.
 //!
-//! Two consequences of the stored map obeying the bound are pinned beside it: no
-//! read can report more pairs than the modelled `TagMap` admits, and a probe the
-//! service created is still taggable — a later `TagResource` that only
+//! Two consequences of the stored map obeying the ceiling are pinned beside it:
+//! no read can report more pairs than the modelled `TagMap` admits, and a probe
+//! the service created is still taggable — a later `TagResource` that only
 //! overwrites keys the probe already carries adds nothing and is accepted.
 //!
 //! The table spans the class the rule covers: how the union is divided between
 //! the two members (all in one, split evenly, lopsided, neither), whether the
 //! halves share keys (an overlapping key is one pair, not two), and where the
-//! union lands relative to the maximum (far under, exactly at it, one past, far
+//! union lands relative to the ceiling (far under, exactly at it, one past, far
 //! past).
 
 use serde_json::{json, Map, Value};
@@ -39,8 +39,10 @@ use super::monitor_and_probe::{
     source_arn, string_at,
 };
 use super::probe_teardown::get_probe;
-use super::resource_tags::{list_tags, tag_resource, MAX_TAGS, TAG_MUTATION_STATUS};
-use super::tag_count_ceiling_refusal::one_error;
+use super::resource_tags::{
+    list_tags, tag_resource, user_tags_message, MAX_TAGS, MAX_USER_TAGS, TAG_LIMIT_CODE,
+    TAG_MUTATION_STATUS,
+};
 
 /// `count` distinct pairs whose keys carry `prefix`, so two maps built with
 /// different prefixes share no key and two built with the same prefix overlap.
@@ -96,7 +98,7 @@ fn create_probe_body(request_tags: &Value, probe_tags: &Value) -> String {
 }
 
 /// One row: what it exercises, the request's `tags`, the request's `probe.tags`,
-/// and whether the union they compose is past the maximum.
+/// and whether the union they compose is past the ceiling.
 struct Case {
     case: &'static str,
     request_tags: Value,
@@ -104,66 +106,78 @@ struct Case {
     refused: bool,
 }
 
+/// The key `pairs("key", count)` puts at `index`.
+fn key_at(index: usize) -> String {
+    format!("key-{index:03}")
+}
+
 /// The rows, in one table both tests walk: each is judged by whether its union
-/// is past the maximum, not by which member carried what.
+/// is past the ceiling, not by which member carried what.
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            case: "the reported case: the maximum in each member, every key distinct",
-            request_tags: pairs("req", MAX_TAGS),
-            probe_tags: pairs("prb", MAX_TAGS),
+            case: "the reported case: the ceiling in each member, every key distinct",
+            request_tags: pairs("req", MAX_USER_TAGS),
+            probe_tags: pairs("prb", MAX_USER_TAGS),
             refused: true,
         },
         Case {
-            case: "one past the maximum: the maximum in tags, one new key in probe.tags",
-            request_tags: pairs("req", MAX_TAGS),
+            case: "one past the ceiling: the ceiling in tags, one new key in probe.tags",
+            request_tags: pairs("req", MAX_USER_TAGS),
             probe_tags: pairs("prb", 1),
             refused: true,
         },
         Case {
-            case: "well past: a little over half the maximum in each member",
-            request_tags: pairs("req", MAX_TAGS / 2 + 20),
-            probe_tags: pairs("prb", MAX_TAGS / 2 + 20),
+            case: "well past: a little over half the ceiling in each member",
+            request_tags: pairs("req", MAX_USER_TAGS / 2 + 20),
+            probe_tags: pairs("prb", MAX_USER_TAGS / 2 + 20),
             refused: true,
         },
         Case {
-            case: "an overlapping key counts once: the maximum in tags, probe.tags \
+            case: "an overlapping key counts once: the ceiling in tags, probe.tags \
                    overwriting one of them beside one new key",
-            request_tags: pairs("key", MAX_TAGS),
-            probe_tags: exact(&[("key-199", "overwritten"), ("prb-000", "new")]),
+            request_tags: pairs("key", MAX_USER_TAGS),
+            probe_tags: {
+                let mut map = Map::new();
+                map.insert(key_at(MAX_USER_TAGS - 1), json!("overwritten"));
+                map.insert("prb-000".to_string(), json!("new"));
+                Value::Object(map)
+            },
             refused: true,
         },
         Case {
-            case: "exactly the maximum, split evenly across the two members",
-            request_tags: pairs("req", MAX_TAGS / 2),
-            probe_tags: pairs("prb", MAX_TAGS / 2),
+            case: "exactly the ceiling, split evenly across the two members",
+            request_tags: pairs("req", MAX_USER_TAGS / 2),
+            probe_tags: pairs("prb", MAX_USER_TAGS / 2),
             refused: false,
         },
         Case {
-            case: "exactly the maximum: the maximum in tags, probe.tags only overwriting \
+            case: "exactly the ceiling: the ceiling in tags, probe.tags only overwriting \
                    keys it already names",
-            request_tags: pairs("key", MAX_TAGS),
-            probe_tags: exact(&[
-                ("key-000", "overwritten"),
-                ("key-100", "overwritten"),
-                ("key-199", "overwritten"),
-            ]),
+            request_tags: pairs("key", MAX_USER_TAGS),
+            probe_tags: {
+                let mut map = Map::new();
+                for index in [0, MAX_USER_TAGS / 2, MAX_USER_TAGS - 1] {
+                    map.insert(key_at(index), json!("overwritten"));
+                }
+                Value::Object(map)
+            },
             refused: false,
         },
         Case {
-            case: "one under the maximum in tags, one new key in probe.tags fills the last slot",
-            request_tags: pairs("req", MAX_TAGS - 1),
+            case: "one under the ceiling in tags, one new key in probe.tags fills the last slot",
+            request_tags: pairs("req", MAX_USER_TAGS - 1),
             probe_tags: pairs("prb", 1),
             refused: false,
         },
         Case {
-            case: "only probe.tags, at the maximum: tags is absent",
+            case: "only probe.tags, at the ceiling: tags is absent",
             request_tags: Value::Null,
-            probe_tags: pairs("prb", MAX_TAGS),
+            probe_tags: pairs("prb", MAX_USER_TAGS),
             refused: false,
         },
         Case {
-            case: "only tags, well under the maximum: probe.tags is absent",
+            case: "only tags, well under the ceiling: probe.tags is absent",
             request_tags: pairs("req", 3),
             probe_tags: Value::Null,
             refused: false,
@@ -204,9 +218,8 @@ async fn listed_tags(router: &MultiServiceRouter, resource_arn: &str) -> Value {
     listed.get("tags").cloned().unwrap_or(Value::Null)
 }
 
-/// A request whose two tag maps compose a union past the maximum is refused with
-/// the clause for that bound, naming the merged count the probe would have been
-/// left with — and mints no probe at all.
+/// A request whose two tag maps compose a union past the ceiling is refused with
+/// the sentence for the limit — and mints no probe at all.
 #[tokio::test]
 async fn a_tag_union_past_the_maximum_is_refused_and_mints_nothing() {
     let router = router();
@@ -214,8 +227,8 @@ async fn a_tag_union_past_the_maximum_is_refused_and_mints_nothing() {
         let case = row.case;
         let merged = entries_of(&union_of(&row.request_tags, &row.probe_tags)).len();
         assert!(
-            merged > MAX_TAGS,
-            "case {case:?}: the row must land past the maximum, got a union of {merged} pairs"
+            merged > MAX_USER_TAGS,
+            "case {case:?}: the row must land past the ceiling, got a union of {merged} pairs"
         );
         let name = format!("union-past-{index}");
         monitor_for(&router, &name).await;
@@ -232,10 +245,10 @@ async fn a_tag_union_past_the_maximum_is_refused_and_mints_nothing() {
         );
         assert_eq!(
             error_code(&refused),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {refused:?}"
+            TAG_LIMIT_CODE,
+            "case {case:?}: expected {TAG_LIMIT_CODE}, got {refused:?}"
         );
-        let expected = one_error(merged);
+        let expected = user_tags_message();
         let message = error_message(&refused);
         assert_eq!(
             message, expected,
@@ -247,7 +260,7 @@ async fn a_tag_union_past_the_maximum_is_refused_and_mints_nothing() {
         );
 
         // The refused create minted nothing: the monitor holds no probe, and it
-        // still accepts one whose union is inside the maximum.
+        // still accepts one whose union is inside the ceiling.
         let (status, got) = get_monitor(&router, &name).await;
         assert_eq!(
             status, 200,
@@ -262,13 +275,13 @@ async fn a_tag_union_past_the_maximum_is_refused_and_mints_nothing() {
         let (status, created) = create_probe(&router, &name, &accepted).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: a later create inside the maximum must be accepted, got {status} \
+            "case {case:?}: a later create inside the ceiling must be accepted, got {status} \
              {created:?}"
         );
     }
 }
 
-/// A request whose union is at or under the maximum stores that union whole: it
+/// A request whose union is at or under the ceiling stores that union whole: it
 /// is what the create answers, what every later read of the probe reports, and a
 /// map no read has to report more pairs of than the model admits — so the probe
 /// is still taggable by a write that only overwrites keys it carries.
@@ -280,8 +293,8 @@ async fn a_tag_union_within_the_maximum_is_stored_whole_and_read_back() {
         let expected = union_of(&row.request_tags, &row.probe_tags);
         let merged = entries_of(&expected).len();
         assert!(
-            merged <= MAX_TAGS,
-            "case {case:?}: the row must stay inside the maximum, got a union of {merged} pairs"
+            merged <= MAX_USER_TAGS,
+            "case {case:?}: the row must stay inside the ceiling, got a union of {merged} pairs"
         );
         let name = format!("union-within-{index}");
         monitor_for(&router, &name).await;

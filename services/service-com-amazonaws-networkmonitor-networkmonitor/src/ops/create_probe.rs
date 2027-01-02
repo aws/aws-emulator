@@ -36,11 +36,11 @@
 //! ([`tag_key_bounds`]), since a map's KEY is the one constrained leaf the
 //! framework's own walk does not report. Those two maps are UNIONED into the
 //! probe's one tag map, so the per-resource tag maximum
-//! ([`crate::state::MAX_TAGS_PER_RESOURCE`]) is judged on that union rather than
-//! on either half — each is inside the modelled `TagMap` maximum on its own, so
-//! the union is the only count this operation can judge
+//! ([`crate::state::MAX_USER_TAGS_PER_RESOURCE`]) is judged on that union rather
+//! than on either half — each is inside the modelled `TagMap` maximum on its
+//! own, so the union is the only count this operation can judge
 //! ([`crate::state::check_tag_count`]) — and a request whose union is past it is
-//! refused with the clause for the bound and mints nothing.
+//! refused with the sentence for the limit and mints nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -192,6 +192,16 @@ fn output_for(probe: &crate::state::Probe) -> CreateProbeOutput {
     crate::state::probe_report!(CreateProbeOutput, probe)
 }
 
+/// How a tag write this operation refuses on the per-resource tag ceiling is
+/// stated: the tags a caller assigns are installed by the tagging front end
+/// sitting in front of the service, so its refusal carries THAT layer's error
+/// code ([`crate::scaffolded::BAD_REQUEST_EXCEPTION`], HTTP 400) rather than one
+/// of the operation's own modelled errors — the same taxonomy the tag APIs'
+/// not-found answer comes from.
+fn tag_limit_exceeded(message: String) -> CreateProbeError {
+    crate::scaffolded::Scaffolded::tag_limit_exceeded(message)
+}
+
 /// How this operation's request body breaks the bounds the modelled `TagKey`
 /// declares, if it does: over the request's own `tags` and then the probe's,
 /// the two maps whose union the probe carries. Read by the service's front door
@@ -294,17 +304,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::check_tag_count`]). Judged BEFORE a probe id is
         // minted, so a refused create stores none of the pairs it carried.
         //
-        // The clause names `tags`, the member documented as the pairs assigned
-        // to the probe: the count that failed is the union's and sits at no
-        // single member, so the rule is stated at the one member every tag-count
-        // refusal this service raises names, and a caller reads one sentence for
-        // the ceiling whichever operation applied it.
-        crate::state::check_tag_count(
-            &crate::state::member_path("tags"),
-            &requested_tags,
-            probe_tags.keys().map(String::as_str),
-        )
-        .map_err(validation)?;
+        // The refusal is the whole sentence for the limit: the count that failed
+        // is the resultant set's and sits at no single member, so a caller reads
+        // one sentence for the ceiling whichever operation applied it.
+        crate::state::check_tag_count(&requested_tags, probe_tags.keys().map(String::as_str))
+            .map_err(tag_limit_exceeded)?;
         let mut tags = requested_tags;
         tags.extend(probe_tags);
         let spec = crate::state::ProbeSpec {

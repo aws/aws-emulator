@@ -33,12 +33,12 @@
 //! since a map's KEY is the one constrained leaf the framework's own walk does
 //! not report.
 //!
-//! The pairs the resource would be left carrying are bounded by the modelled
-//! `TagMap`'s own maximum ([`crate::state::MAX_TAGS_PER_RESOURCE`]), applied to
-//! the MERGED set this write would store, so a write past it is refused with
-//! that same modelled 400 `ValidationException` — stated as the constraint
-//! clause for the bound ([`crate::state::check_tag_count`]) — and stores none
-//! of the pairs it carried either.
+//! The tags of a caller's own the resource would be left carrying are bounded
+//! ([`crate::state::MAX_USER_TAGS_PER_RESOURCE`]), applied to the MERGED set
+//! this write would store, so a write past it is refused with that same modelled
+//! 400 `ValidationException` — stated as the sentence for the limit
+//! ([`crate::state::check_tag_count`]) — and stores none of the pairs it carried
+//! either.
 //!
 //! The write reports nothing back, so a success is answered with the no-content
 //! status ([`crate::state::TAG_MUTATION_SUCCESS_STATUS`]) rather than the
@@ -163,6 +163,16 @@ fn validation(message: String) -> TagResourceError {
     .into()
 }
 
+/// How a write this operation refuses on the per-resource tag ceiling is stated:
+/// the tags a caller assigns are installed by the tagging front end sitting in
+/// front of the service, so its refusal carries THAT layer's error code
+/// ([`crate::scaffolded::BAD_REQUEST_EXCEPTION`], HTTP 400) rather than the
+/// modelled `ValidationException` — the same taxonomy this operation's not-found
+/// answer comes from.
+fn tag_limit_exceeded(message: String) -> TagResourceError {
+    crate::scaffolded::Scaffolded::tag_limit_exceeded(message)
+}
+
 /// How this operation's request body breaks the bounds the modelled `TagKey`
 /// declares, if it does. Read by the service's front door ([`crate::service`])
 /// before this handler runs, since a map's KEY is the one constrained leaf the
@@ -270,17 +280,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // The merged set is what the resource will carry, so it is the set the
-        // modelled `TagMap` bound applies to — checked before anything is
-        // written, so a refused call stores none of the pairs it carried. The
-        // bound is a MODELLED constraint this handler applies itself, so the
-        // refusal is stated through the shared clause renderer, exactly like the
-        // reserved-key refusal above.
-        crate::state::check_tag_count(
-            &crate::state::member_path("tags"),
-            tags,
-            input.tags.keys().map(String::as_str),
-        )
-        .map_err(validation)?;
+        // per-resource user-tag ceiling applies to — checked before anything is
+        // written, so a refused call stores none of the pairs it carried.
+        crate::state::check_tag_count(tags, input.tags.keys().map(String::as_str))
+            .map_err(tag_limit_exceeded)?;
 
         // Add or overwrite the named keys, in place: a key the request does not
         // name keeps the value it had, which is what makes two tag writes of

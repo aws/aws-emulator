@@ -27,10 +27,10 @@
 //!   stored tag map.
 //!
 //! The `ListTagsForResource` tables span the class each rule covers rather than
-//! one recorded tag set: the tag count (none, one, three, the modelled `TagMap`
-//! maximum of 200), the key and value lengths at the bounds the model declares,
-//! non-ASCII and URI-significant keys and values, and both resource kinds the
-//! model's `resourceArn` references (a monitor and a probe).
+//! one recorded tag set: the tag count (none, one, three, the per-resource
+//! user-tag ceiling of 50), the key and value lengths at the bounds the model
+//! declares, non-ASCII and URI-significant keys and values, and both resource
+//! kinds the model's `resourceArn` references (a monitor and a probe).
 //!
 //! `GetProbe` aside, the read-back here goes through `GetMonitor`, whose
 //! `probes` list IS the stored probe map, and through `ListTagsForResource`,
@@ -61,8 +61,32 @@ pub(crate) const MAX_TAG_KEY_LEN: usize = 128;
 /// The `TagValue` maximum the model declares (`@length(min: 0, max: 256)`).
 pub(crate) const MAX_TAG_VALUE_LEN: usize = 256;
 
-/// The `TagMap` maximum the model declares (`@length(min: 0, max: 200)`).
+/// The `TagMap` maximum the model declares (`@length(min: 0, max: 200)`). It
+/// bounds ONE request's map, which the service's front door applies; the tag set
+/// a resource is left CARRYING is bounded by the narrower [`MAX_USER_TAGS`].
 pub(crate) const MAX_TAGS: usize = 200;
+
+/// The most tags of a caller's own AWS leaves one resource carrying: the
+/// per-resource user-tag ceiling its tagging layer enforces, which the recorded
+/// `CreateMonitor` refusal states (`The resultant tag set must not have more
+/// than 50 user tags.`).
+pub(crate) const MAX_USER_TAGS: usize = 50;
+
+/// The whole sentence a write past that ceiling is refused with — fixed text,
+/// naming the limit and nothing of the request.
+///
+/// `pub(crate)`, because the ceiling is one rule over every operation that
+/// assigns a resource tags, so each suite that pins it reads the sentence from
+/// here rather than keeping a copy that could drift.
+pub(crate) fn user_tags_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_USER_TAGS} user tags.")
+}
+
+/// The wire error code that refusal carries: `BadRequestException`, the code the
+/// tagging front end in front of this service answers and NOT a shape the model
+/// declares. Written as the literal the wire contract fixes, so a handler that
+/// drifts to a modelled code fails here.
+pub(crate) const TAG_LIMIT_CODE: &str = "BadRequestException";
 
 /// The HTTP status a successful tag mutation answers with: 204 No Content, the status the
 /// recorded AWS responses show for `TagResource` and `UntagResource`. Written as the
@@ -167,6 +191,14 @@ pub(crate) async fn call(
 /// The wire error code of an error response (`__type`), or `"<none>"`.
 fn error_code(body: &Value) -> String {
     body.get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or("<none>")
+        .to_string()
+}
+
+/// The `message` of an error response, or `"<none>"`.
+fn error_message(body: &Value) -> String {
+    body.get("message")
         .and_then(Value::as_str)
         .unwrap_or("<none>")
         .to_string()
@@ -446,9 +478,9 @@ async fn a_monitors_stored_tags_are_what_list_tags_for_resource_reports() {
             json!({"path/like:key": "a value with spaces & /slashes/"}),
         ),
         (
-            "200 tags, the TagMap maximum",
+            "50 tags, the per-resource user-tag ceiling",
             "max_tags".to_string(),
-            many_tags(MAX_TAGS),
+            many_tags(MAX_USER_TAGS),
         ),
     ];
 
@@ -521,9 +553,9 @@ async fn a_probes_stored_tags_are_what_list_tags_for_resource_reports() {
             json!({"owner": "probe", "tier": "edge"}),
         ),
         (
-            "a probe tag count the model admits, 200",
-            format!(",\"tags\":{}", many_tags(MAX_TAGS)),
-            many_tags(MAX_TAGS),
+            "a probe tag count the ceiling admits, 50",
+            format!(",\"tags\":{}", many_tags(MAX_USER_TAGS)),
+            many_tags(MAX_USER_TAGS),
         ),
     ];
 
@@ -1092,18 +1124,18 @@ async fn concurrent_tag_writes_converge_on_the_union_of_their_keys() {
     );
 }
 
-/// The merged set is what this emulator's per-resource tag ceiling applies to: a
+/// The merged set is what the per-resource user-tag ceiling applies to: a
 /// write that would push a resource past it is refused, while one that only
 /// overwrites keys it already carries is not.
 ///
-/// The ceiling's value is the published maximum of `TagMap`
-/// (`@length(min: 0, max: 200)`, smithy_query(query="shape",shape="TagMap")),
-/// the most pairs a response can carry; this exercises exactly 200, then one
-/// past it.
+/// The ceiling is the one AWS's tagging layer enforces ([`MAX_USER_TAGS`]); this
+/// exercises exactly that many stored tags, then one past it.
 #[tokio::test]
 async fn a_tag_write_past_the_tag_map_maximum_is_refused_and_persists_nothing() {
     let router = router();
-    let keys: Vec<String> = (0..200).map(|index| format!("key-{index:03}")).collect();
+    let keys: Vec<String> = (0..MAX_USER_TAGS)
+        .map(|index| format!("key-{index:03}"))
+        .collect();
     let full = tag_map(
         &keys
             .iter()
@@ -1118,26 +1150,33 @@ async fn a_tag_write_past_the_tag_map_maximum_is_refused_and_persists_nothing() 
     )
     .await;
 
-    // At the bound: overwriting a key the monitor already carries is accepted.
+    // At the ceiling: overwriting a key the monitor already carries is accepted.
     let overwrite = tag_map(&[(keys[0].as_str(), "overwritten")]);
     let (status, body) = tag_resource(&router, &monitor_arn, &overwrite).await;
     assert_eq!(
         status, TAG_MUTATION_STATUS,
-        "case \"200 stored, overwriting one of them\": expected {TAG_MUTATION_STATUS}, \
+        "case \"at the ceiling, overwriting one stored key\": expected {TAG_MUTATION_STATUS}, \
          got {status} {body:?}"
     );
 
-    // One past it: a 201st key cannot be stored.
+    // One past it: another key cannot be stored.
+    let beyond = format!("key-{MAX_USER_TAGS:03}");
     let (status, refused) =
-        tag_resource(&router, &monitor_arn, &serde_json::json!({"key-200": "v"})).await;
+        tag_resource(&router, &monitor_arn, &tag_map(&[(beyond.as_str(), "v")])).await;
     assert_eq!(
         status, 400,
-        "case \"200 stored, one new key\": expected 400, got {status} {refused:?}"
+        "case \"at the ceiling, one new key\": expected 400, got {status} {refused:?}"
     );
     assert_eq!(
         error_code(&refused),
-        "ValidationException",
-        "case \"200 stored, one new key\": expected ValidationException, got {refused:?}"
+        TAG_LIMIT_CODE,
+        "case \"at the ceiling, one new key\": expected {TAG_LIMIT_CODE}, got {refused:?}"
+    );
+    assert_eq!(
+        error_message(&refused),
+        user_tags_message(),
+        "case \"at the ceiling, one new key\": expected the sentence for the limit, got \
+         {refused:?}"
     );
 
     let mut want = full.clone();

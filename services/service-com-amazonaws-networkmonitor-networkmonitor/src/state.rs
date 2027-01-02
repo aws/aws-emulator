@@ -305,18 +305,21 @@ pub const MAX_CLIENT_TOKENS: usize = 1_000;
 /// count.
 pub const CLIENT_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The most tags one monitor or probe keeps: an EMULATOR-CHOSEN ceiling, for
-/// the reason given on [`MAX_MONITORS`] — every tagging write can add to the
-/// store, so it is bounded rather than left to grow with the request count.
+/// The most tags of a CALLER'S OWN one monitor or probe is left carrying.
 ///
-/// Its VALUE is the modelled `TagMap`'s own `@length(min: 0, max: 200)`, which
-/// is the most pairs any response can carry: a resource holding more could not
-/// be reported. AWS enforces a tag quota of its own, which may differ; a write
-/// past this ceiling is refused with the modelled `ValidationException` naming
-/// the bound, since `TagResource` models no quota error. The ceiling being that
-/// `@length` maximum is why the refusal is a CONSTRAINT clause for it
-/// ([`check_tag_count`]) rather than a sentence of this service's own.
-pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+/// AWS's tagging layer bounds the tag set a resource ends up with, counting the
+/// tags a caller applies — those outside the namespace AWS keeps for its own
+/// ([`RESERVED_TAG_KEY_PREFIX`]) — and refuses a write that would leave a
+/// resource past it with the modelled 400 `ValidationException`, stated as the
+/// whole sentence for the limit ([`user_tags_message`]) rather than as a clause
+/// about a member, because the count that failed is the resultant SET's and sits
+/// at no member of the request.
+///
+/// It is not the modelled `TagMap`'s `@length(min: 0, max: 200)`, which bounds
+/// ONE request's map and is the wider of the two: a request inside that bound can
+/// still leave a resource past this ceiling, and a request past that bound is
+/// refused at the service's front door before any handler applies this one.
+pub const MAX_USER_TAGS_PER_RESOURCE: usize = 50;
 
 /// The tag-key prefix AWS keeps for the tags it applies itself.
 ///
@@ -1005,53 +1008,67 @@ pub fn tag_key_bounds_refusal(tags: Option<&HashMap<String, String>>) -> Option<
     check_tag_key_lengths(tags.iter().map(|(key, value)| (key.as_str(), value.as_str()))).err()
 }
 
-/// How a clause ECHOES a map whose ENTRY COUNT is what broke a bound: the
-/// rendering the framework's own validating walk writes into a clause for a
-/// map past its `@length` (`<n> entries`, beside a list's `<n> items`), so a
-/// count this service refuses reads exactly like one the boundary validator
-/// refuses. A map has no scalar spelling, so the count is the value — there is
-/// nothing of the caller's own text to echo.
-fn echoed_entries(count: usize) -> String {
-    format!("{count} entries")
+/// What this service states when a write would leave a resource carrying more
+/// tags of a caller's own than [`MAX_USER_TAGS_PER_RESOURCE`].
+///
+/// A whole sentence rather than a constraint clause, for the reason its siblings
+/// ([`MONITORS_MESSAGE`], [`PROBES_PER_SUBNET_MESSAGE`]) are: what was exceeded
+/// is a count of the RESULTANT tag set, which no member of the request carries,
+/// so there is neither a submitted value nor a member path for a clause to be
+/// built from. It names the limit and nothing else — neither the count the write
+/// would have reached nor the member the map was sent at — so a caller reads one
+/// sentence for the ceiling whichever operation carried the tags. The limit is
+/// rendered from the ceiling itself, so the sentence cannot drift from the count
+/// the handlers actually admit.
+pub fn user_tags_message() -> String {
+    format!("The resultant tag set must not have more than {MAX_USER_TAGS_PER_RESOURCE} user tags.")
 }
 
-/// Refuse a tag map that would leave a resource carrying more pairs than
-/// [`MAX_TAGS_PER_RESOURCE`], for every operation that composes a resource's one
-/// tag map out of MORE THAN ONE map — the pairs the store already holds plus a
-/// request's (`TagResource`), and the two maps one request assigns the same new
-/// resource (`CreateProbe`'s `tags` and `probe.tags`).
+/// Refuse a write that would leave a resource carrying more tags of a caller's
+/// own than [`MAX_USER_TAGS_PER_RESOURCE`], for every operation that assigns a
+/// resource tags — the pairs the store already holds plus a request's
+/// (`TagResource`), the two maps one request assigns the same new resource
+/// (`CreateProbe`'s `tags` and `probe.tags`), and the one map a create assigns
+/// ([`check_new_tag_count`]).
 ///
-/// `map_path` is where the request's tag map sat, and `carried` is the other map
-/// the merge keeps — the pairs the resource already holds, or the half of the
-/// request already accounted for: the ceiling bounds what the resource WILL
-/// carry, so the count judged is the MERGED set's — `carried` plus each
-/// requested key it does not hold yet. A caller that only overwrites keys the
-/// merge already carries adds nothing, so it is never refused. The count is the
-/// union's and therefore the same whichever map is passed as `carried`.
+/// `carried` is the other map the merge keeps — the pairs the resource already
+/// holds, or the half of the request already accounted for: the ceiling bounds
+/// what the resource WILL carry, so the count judged is the MERGED set's,
+/// `carried` plus each requested key it does not hold yet. A caller that only
+/// overwrites keys the merge already carries adds nothing, so it is never
+/// refused. The count is the union's and therefore the same whichever map is
+/// passed as `carried`.
 ///
-/// `Err` carries the clause for the bound, built through the shared renderer
-/// like every other refusal this service authors: the ceiling's value IS the
-/// modelled `TagMap`'s own `@length` maximum, so what the clause states is that
-/// maximum, in the framework's own wording for a collection past one
-/// ([`stated_violation`]), and cannot drift from how any other bound is worded.
+/// Only the tags a CALLER owns are counted: a key in the namespace AWS keeps for
+/// the tags it applies itself ([`is_reserved_tag_key`]) is not one of the user
+/// tags the ceiling bounds.
+///
+/// `Err` carries the sentence for the limit ([`user_tags_message`]).
 pub fn check_tag_count<'a>(
-    map_path: &str,
     carried: &BTreeMap<String, String>,
     requested: impl IntoIterator<Item = &'a str>,
 ) -> Result<(), String> {
     let added = requested
         .into_iter()
-        .filter(|key| !carried.contains_key(*key))
+        .filter(|key| !carried.contains_key(*key) && !is_reserved_tag_key(key))
         .count();
-    let merged = carried.len() + added;
-    if merged > MAX_TAGS_PER_RESOURCE {
-        return Err(stated_violation(
-            map_path,
-            Some(&echoed_entries(merged)),
-            ViolationKind::MaxLength(i64::try_from(MAX_TAGS_PER_RESOURCE).unwrap_or(i64::MAX)),
-        ));
+    let merged = carried
+        .keys()
+        .filter(|key| !is_reserved_tag_key(key))
+        .count()
+        + added;
+    if merged > MAX_USER_TAGS_PER_RESOURCE {
+        return Err(user_tags_message());
     }
     Ok(())
+}
+
+/// The same ceiling over the one tag map a create assigns a resource that
+/// carries nothing yet (`CreateMonitor`'s `tags`, and each inline probe's
+/// `probeTags`): the resultant set IS the requested map, so the count judged is
+/// its own.
+pub fn check_new_tag_count(tags: &BTreeMap<String, String>) -> Result<(), String> {
+    check_tag_count(tags, ::std::iter::empty())
 }
 
 /// What the service states when an `aggregationPeriod` is outside the documented

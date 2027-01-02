@@ -34,8 +34,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::resource_tags::{
     call, deactivate_probe, filler, fixture, get_monitor, list_tags, many_tags, only_probe, router,
-    tag_map, tag_resource, untag_resource, Target, MAX_TAGS, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN,
-    TAG_MUTATION_STATUS, TAG_NOT_FOUND_CODE,
+    tag_map, tag_resource, untag_resource, Target, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN,
+    MAX_USER_TAGS, TAG_MUTATION_STATUS, TAG_NOT_FOUND_CODE,
 };
 
 /// The status a success that reports content carries — Smithy's protocol default, which
@@ -196,11 +196,11 @@ async fn a_successful_tag_write_answers_no_content() {
             expected: tag_map(&[(longest_key.as_str(), longest_value.as_str())]),
         },
         TagRow {
-            case: "the resource taken to the published TagMap maximum",
+            case: "the resource taken to the per-resource user-tag ceiling",
             target: Target::Monitor,
             initial: tag_map(&[]),
-            calls: vec![many_tags(MAX_TAGS)],
-            expected: many_tags(MAX_TAGS),
+            calls: vec![many_tags(MAX_USER_TAGS)],
+            expected: many_tags(MAX_USER_TAGS),
         },
         TagRow {
             case: "a probe, addressed by its own probe ARN",
@@ -254,7 +254,7 @@ struct UntagRow {
 #[tokio::test]
 async fn a_successful_tag_removal_answers_no_content() {
     let longest_key = filler(MAX_TAG_KEY_LEN, 3);
-    let full_set = many_tags(MAX_TAGS);
+    let full_set = many_tags(MAX_USER_TAGS);
 
     let rows: Vec<UntagRow> = vec![
         UntagRow {
@@ -307,7 +307,7 @@ async fn a_successful_tag_removal_answers_no_content() {
             expected: tag_map(&[("keep", "me")]),
         },
         UntagRow {
-            case: "the published TagMap maximum of keys named in one call",
+            case: "the per-resource user-tag ceiling of keys named in one call",
             target: Target::Monitor,
             initial: full_set.clone(),
             calls: vec![keys_of(&full_set)],

@@ -1,45 +1,46 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! How `TagResource` STATES the refusal of a write that would leave a resource
-//! carrying more tag pairs than the model's `TagMap` maximum.
+//! How the tagging writes STATE the refusal of a call that would leave a
+//! resource carrying more tags of a caller's own than AWS's per-resource
+//! user-tag ceiling.
 //!
 //! Every case drives real HTTP through the router, so what is asserted is the
 //! wire behaviour a `networkmonitor` SDK client sees. The harness
 //! (`router`/`call`/…) is the one `monitor_and_probe` owns, and the tagging
 //! requests are the ones `resource_tags` owns.
 //!
-//! THE RULE: the per-resource tag maximum is a MODELLED `@length` bound the
-//! handler applies itself — to the MERGED set the write would store rather than
-//! to the request's own map — so a write past it is refused with HTTP 400
-//! `ValidationException` stated in AWS's constraint-violation construction, like
-//! every other refusal this service authors (see `authored_refusal_messages`):
-//! the envelope, the member path the caller sent the map at, the collection's
-//! entry count as the value a clause echoes for a map, and the published
-//! requirement for a maximum length. A write whose merged set is at or under the
-//! bound is accepted, so the rule is about the bound and not about refusing.
+//! THE RULE: the tag set a call leaves a resource carrying may hold at most 50
+//! tags of the caller's own, so a call whose RESULTANT set is past that is
+//! refused with HTTP 400 `ValidationException` stating the whole sentence AWS's
+//! tagging layer answers for the limit, and stores nothing — whichever operation
+//! assigned the tags and whichever resource kind carries them. A call whose
+//! resultant set is at or under the ceiling is accepted, so the rule is about
+//! the ceiling and not about refusing.
 //!
 //! WHERE the count is judged decides which refusal answers: a REQUEST carrying
-//! more pairs than the maximum breaks a modelled constraint on the body, which
-//! this service refuses at its front door (`BadRequestException`, see
-//! `monitor_lifecycle_and_front_door`), while the MERGED set is a rule only the
-//! handler can apply and therefore the one it states itself. The last case pins
-//! that split.
+//! more pairs than the modelled `TagMap` admits breaks a modelled constraint on
+//! the body, which this service refuses at its front door
+//! (`BadRequestException`, see `monitor_lifecycle_and_front_door`), while the
+//! RESULTANT set is a rule only the handler can apply and therefore the one it
+//! states itself. The last case pins that split.
 //!
-//! The table spans the class the rule covers: how far past the bound the merged
-//! set lands (one pair, two, many), which resource kind the model's `resourceArn`
-//! references (a monitor and a probe), and whether the request mixes keys the
-//! resource already carries with new ones.
+//! The table spans the class the rule covers: which operation assigns the tags
+//! (`CreateMonitor`'s `tags` and an inline probe's `probeTags`, `TagResource`'s
+//! merge), how far past the ceiling the resultant set lands (one pair, two,
+//! many), which resource kind the model's `resourceArn` references (a monitor
+//! and a probe), and whether the request mixes keys the resource already carries
+//! with new ones.
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::monitor_and_probe::{error_code, error_message, router};
-use super::resource_tags::{
-    fixture, list_tags, tag_resource, Target, MAX_TAGS, TAG_MUTATION_STATUS,
+use super::monitor_and_probe::{
+    create_monitor, error_code, error_message, get_monitor, router, source_arn, ACCOUNT,
 };
-
-/// The envelope AWS wraps a single constraint clause in.
-const ONE_ERROR: &str = "1 validation error detected: ";
+use super::resource_tags::{
+    fixture, list_tags, tag_resource, user_tags_message, Target, MAX_TAGS, MAX_USER_TAGS,
+    TAG_LIMIT_CODE, TAG_MUTATION_STATUS,
+};
 
 /// The error code this service's front door names for a request BODY that
 /// breaks a modelled constraint, and the one sentence it states — the behaviour
@@ -47,35 +48,6 @@ const ONE_ERROR: &str = "1 validation error detected: ";
 /// body value.
 const FRONT_DOOR_CODE: &str = "BadRequestException";
 const INVALID_REQUEST_BODY: &str = "Invalid request body";
-
-/// The requirement AWS publishes for a value past a `@length` maximum, which is
-/// the one the framework's own clause builder renders for that constraint
-/// (`aws_smithy_schema_server::constraints`).
-fn max_length_requirement(max: usize) -> String {
-    format!("Member must have length less than or equal to {max}")
-}
-
-/// How a clause echoes a MAP whose entry count broke a bound: the framework's
-/// own rendering for a map (`<n> entries`, beside a list's `<n> items`), which is
-/// what a caller reads back for a map member — no caller sent this text, because
-/// a map has no scalar spelling.
-fn entries(count: usize) -> String {
-    format!("{count} entries")
-}
-
-/// The whole message a refused tag count is stated with.
-///
-/// `pub(crate)`, because the ceiling is one rule over every operation that
-/// composes a resource's tag map out of more than one map, so the suite that
-/// pins it for `CreateProbe`'s union (`create_probe_tag_union_ceiling`) reads
-/// the sentence from here rather than keeping a copy that could drift.
-pub(crate) fn one_error(count: usize) -> String {
-    format!(
-        "{ONE_ERROR}Value '{}' at 'tags' failed to satisfy constraint: {}",
-        entries(count),
-        max_length_requirement(MAX_TAGS)
-    )
-}
 
 /// `count` distinct pairs whose keys are the ones a fixture's stored tags use,
 /// so a request built from this map OVERWRITES rather than adds.
@@ -149,41 +121,40 @@ async fn stored_count(router: &MultiServiceRouter, resource_arn: &str) -> usize 
         .map_or(0, Map::len)
 }
 
-/// A write whose merged set would pass the maximum is refused with the
-/// constraint clause for that bound, naming the member the caller sent and the
-/// count the resource would have been left with — and stores nothing.
+/// A write whose resultant set would pass the ceiling is refused with the
+/// sentence for the limit — and stores nothing.
 #[tokio::test]
 async fn a_write_past_the_tag_map_maximum_is_stated_as_the_bound_it_broke() {
     // Each row's merged count is `stored` plus the keys it names that the
     // resource does not carry yet.
     let cases: Vec<Case> = vec![
         Case {
-            case: "the reported case: at the bound on a monitor, one new key",
-            stored: MAX_TAGS,
+            case: "the reported case: at the ceiling on a monitor, one new key",
+            stored: MAX_USER_TAGS,
             target: Target::Monitor,
             written: new_pairs(1),
         },
         Case {
-            case: "at the bound on a probe, one new key",
-            stored: MAX_TAGS,
+            case: "at the ceiling on a probe, one new key",
+            stored: MAX_USER_TAGS,
             target: Target::Probe,
             written: new_pairs(1),
         },
         Case {
-            case: "one under the bound, two new keys",
-            stored: MAX_TAGS - 1,
+            case: "one under the ceiling, two new keys",
+            stored: MAX_USER_TAGS - 1,
             target: Target::Monitor,
             written: new_pairs(2),
         },
         Case {
-            case: "well under the bound, a request of many new keys",
-            stored: MAX_TAGS - 40,
+            case: "well under the ceiling, a request of many new keys",
+            stored: MAX_USER_TAGS - 10,
             target: Target::Probe,
-            written: new_pairs(60),
+            written: new_pairs(15),
         },
         Case {
-            case: "two under the bound, three new keys beside one already stored",
-            stored: MAX_TAGS - 2,
+            case: "two under the ceiling, three new keys beside one already stored",
+            stored: MAX_USER_TAGS - 2,
             target: Target::Monitor,
             written: {
                 let mut map = new_pairs(3);
@@ -194,10 +165,10 @@ async fn a_write_past_the_tag_map_maximum_is_stated_as_the_bound_it_broke() {
             },
         },
         Case {
-            case: "half the maximum stored, a request of half the maximum again",
-            stored: MAX_TAGS / 2 + 1,
+            case: "half the ceiling stored, a request of half the ceiling again",
+            stored: MAX_USER_TAGS / 2 + 1,
             target: Target::Probe,
-            written: new_pairs(MAX_TAGS / 2),
+            written: new_pairs(MAX_USER_TAGS / 2),
         },
     ];
 
@@ -218,8 +189,8 @@ async fn a_write_past_the_tag_map_maximum_is_stated_as_the_bound_it_broke() {
                 .filter(|key| !already.contains_key(*key))
                 .count();
         assert!(
-            merged > MAX_TAGS,
-            "case {case:?}: the row must land past the maximum, got a merged count of {merged}"
+            merged > MAX_USER_TAGS,
+            "case {case:?}: the row must land past the ceiling, got a merged count of {merged}"
         );
 
         let (status, refused) = tag_resource(&router, &arn, &row.written).await;
@@ -229,10 +200,10 @@ async fn a_write_past_the_tag_map_maximum_is_stated_as_the_bound_it_broke() {
         );
         assert_eq!(
             error_code(&refused),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {refused:?}"
+            TAG_LIMIT_CODE,
+            "case {case:?}: expected {TAG_LIMIT_CODE}, got {refused:?}"
         );
-        let expected = one_error(merged);
+        let expected = user_tags_message();
         let message = error_message(&refused);
         assert_eq!(
             message, expected,
@@ -252,32 +223,33 @@ async fn a_write_past_the_tag_map_maximum_is_stated_as_the_bound_it_broke() {
     }
 }
 
-/// A write whose MERGED set lands at or under the maximum is accepted, whatever
-/// the request's own size: the bound is on what the resource is left carrying.
+/// A write whose RESULTANT set lands at or under the ceiling is accepted,
+/// whatever the request's own size: the ceiling is on what the resource is left
+/// carrying.
 ///
-/// The rows differ along how the merge stays inside the bound — overwriting keys
-/// already stored at the bound, filling the last free slot, overwriting many
-/// keys at once, and a request that fills an empty resource to exactly the
-/// maximum.
+/// The rows differ along how the merge stays inside the ceiling — overwriting
+/// keys already stored at the ceiling, filling the last free slot, overwriting
+/// many keys at once, and a request that fills an empty resource to exactly the
+/// ceiling.
 #[tokio::test]
 async fn a_write_whose_merged_set_is_within_the_maximum_is_stored() {
     // (case, pairs already stored, the resource kind, the pairs written, the
     // count the resource is left carrying)
     let cases: Vec<(&str, usize, Target, Value, usize)> = vec![
         (
-            "at the bound, overwriting one key already stored",
-            MAX_TAGS,
+            "at the ceiling, overwriting one key already stored",
+            MAX_USER_TAGS,
             Target::Monitor,
             {
                 let mut map = Map::new();
                 map.insert(stored_keys(1)[0].clone(), json!("overwritten"));
                 Value::Object(map)
             },
-            MAX_TAGS,
+            MAX_USER_TAGS,
         ),
         (
-            "at the bound on a probe, overwriting ten keys already stored",
-            MAX_TAGS,
+            "at the ceiling on a probe, overwriting ten keys already stored",
+            MAX_USER_TAGS,
             Target::Probe,
             {
                 let mut map = Map::new();
@@ -286,18 +258,18 @@ async fn a_write_whose_merged_set_is_within_the_maximum_is_stored() {
                 }
                 Value::Object(map)
             },
-            MAX_TAGS,
+            MAX_USER_TAGS,
         ),
         (
-            "one under the bound, one new key fills the last slot",
-            MAX_TAGS - 1,
+            "one under the ceiling, one new key fills the last slot",
+            MAX_USER_TAGS - 1,
             Target::Monitor,
             new_pairs(1),
-            MAX_TAGS,
+            MAX_USER_TAGS,
         ),
         (
-            "one under the bound, one new key beside an overwrite",
-            MAX_TAGS - 1,
+            "one under the ceiling, one new key beside an overwrite",
+            MAX_USER_TAGS - 1,
             Target::Probe,
             {
                 let mut map = new_pairs(1);
@@ -306,14 +278,14 @@ async fn a_write_whose_merged_set_is_within_the_maximum_is_stored() {
                 }
                 map
             },
-            MAX_TAGS,
+            MAX_USER_TAGS,
         ),
         (
-            "nothing stored, a request of exactly the maximum",
+            "nothing stored, a request of exactly the ceiling",
             0,
             Target::Monitor,
-            new_pairs(MAX_TAGS),
-            MAX_TAGS,
+            new_pairs(MAX_USER_TAGS),
+            MAX_USER_TAGS,
         ),
     ];
 
@@ -350,10 +322,131 @@ async fn a_write_whose_merged_set_is_within_the_maximum_is_stored() {
     }
 }
 
+/// A CREATE is held to the same ceiling as a later write: the tag set it would
+/// leave on each resource it stores — the monitor's `tags` and each inline
+/// probe's `probeTags` — is judged before anything is written, so a create past
+/// the ceiling is refused with the sentence for the limit and stores no monitor
+/// at all, which is what a later read of that name answers.
+///
+/// The rows span the class: which map carries the tags (the monitor's, an inline
+/// probe's), where the count lands (well under, exactly at the ceiling, one
+/// past, far past, up to the modelled `TagMap` maximum the front door admits),
+/// and a create whose two maps are each at the ceiling — two resources, two
+/// ceilings, so their sum is not judged against one.
+#[tokio::test]
+async fn a_create_past_the_user_tag_ceiling_stores_nothing() {
+    // (case, the monitor's `tags` count, the inline probe's `probeTags` count
+    //  (`None` for a create with no probe), whether the create is refused)
+    let cases: Vec<(&str, usize, Option<usize>, bool)> = vec![
+        ("no tags at all", 0, None, false),
+        ("a handful of tags", 3, None, false),
+        ("exactly the ceiling on the monitor", MAX_USER_TAGS, None, false),
+        (
+            "the reported case: one past the ceiling on the monitor",
+            MAX_USER_TAGS + 1,
+            None,
+            true,
+        ),
+        (
+            "far past the ceiling: the modelled TagMap maximum the front door admits",
+            MAX_TAGS,
+            None,
+            true,
+        ),
+        (
+            "each map at the ceiling: two resources, two ceilings",
+            MAX_USER_TAGS,
+            Some(MAX_USER_TAGS),
+            false,
+        ),
+        (
+            "the monitor inside the ceiling, an inline probe one past it",
+            1,
+            Some(MAX_USER_TAGS + 1),
+            true,
+        ),
+    ];
+
+    let router = router();
+    for (index, (case, monitor_tags, probe_tags, refused)) in cases.iter().enumerate() {
+        let name = format!("create-ceiling-{index}");
+        let probe = probe_tags.map(|count| {
+            format!(
+                r#","probes":[{{"sourceArn":"{}","destination":"10.0.0.1","protocol":"ICMP","packetSize":56,"probeTags":{}}}]"#,
+                source_arn(),
+                new_pairs(count)
+            )
+        });
+        let body = format!(
+            r#"{{"monitorName":"{name}","tags":{}{}}}"#,
+            new_pairs(*monitor_tags),
+            probe.unwrap_or_default()
+        );
+        let (status, created) = create_monitor(&router, &body).await;
+
+        if !refused {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected CreateMonitor 200, got {status} {created:?}"
+            );
+            let (status, got) = get_monitor(&router, &name).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected GetMonitor 200, got {status} {got:?}"
+            );
+            assert_eq!(
+                got.get("tags"),
+                Some(&new_pairs(*monitor_tags)),
+                "case {case:?}: expected the monitor to carry the tags the create assigned, got \
+                 {got:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected CreateMonitor HTTP 400, got {status} {created:?}"
+        );
+        assert_eq!(
+            error_code(&created),
+            TAG_LIMIT_CODE,
+            "case {case:?}: expected {TAG_LIMIT_CODE}, got {created:?}"
+        );
+        let message = error_message(&created);
+        assert_eq!(
+            message,
+            user_tags_message(),
+            "case {case:?}: expected the sentence AWS states for the user-tag ceiling, got \
+             {message:?}"
+        );
+        // A refused create stores nothing, so the name it asked for resolves to
+        // no monitor: the read answers the not-found sentence rather than a
+        // monitor AWS would never have created.
+        let (status, missing) = get_monitor(&router, &name).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected GetMonitor 404 after the refused create, got {status} \
+             {missing:?}"
+        );
+        assert_eq!(
+            error_code(&missing),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {missing:?}"
+        );
+        let expected =
+            format!("No existing monitor found for account {ACCOUNT} and monitorName {name}.");
+        let read_message = error_message(&missing);
+        assert_eq!(
+            read_message, expected,
+            "case {case:?}: expected {expected:?}, got {read_message:?}"
+        );
+    }
+}
+
 /// WHERE the count is judged decides which refusal answers: the REQUEST's own
 /// map is a modelled constraint on the body, which this service refuses at its
-/// front door, while the MERGED set is the handler's own rule, stated as the
-/// clause for the bound.
+/// front door, while the RESULTANT set is the handler's own rule, stated as the
+/// sentence for the limit.
 #[tokio::test]
 async fn the_request_is_judged_at_the_front_door_and_the_merge_by_the_handler() {
     let router = router();
@@ -386,7 +479,8 @@ async fn the_request_is_judged_at_the_front_door_and_the_merge_by_the_handler() 
 
     // The request here is one pair, well inside the modelled maximum; the set
     // the merge would store is not, which is the handler's rule to state.
-    let (merged_arn, _) = fixture_for(&router, "tag-bound-merge", MAX_TAGS, Target::Monitor).await;
+    let (merged_arn, _) =
+        fixture_for(&router, "tag-bound-merge", MAX_USER_TAGS, Target::Monitor).await;
     let (status, authored) = tag_resource(&router, &merged_arn, &new_pairs(1)).await;
     assert_eq!(
         status, 400,
@@ -394,14 +488,13 @@ async fn the_request_is_judged_at_the_front_door_and_the_merge_by_the_handler() 
     );
     assert_eq!(
         error_code(&authored),
-        "ValidationException",
-        "expected the handler's own refusal to be the modelled ValidationException, got \
-         {authored:?}"
+        TAG_LIMIT_CODE,
+        "expected the tagging front end's own code, got {authored:?}"
     );
     let message = error_message(&authored);
     assert_eq!(
         message,
-        one_error(MAX_TAGS + 1),
-        "expected AWS's constraint construction for the bound, got {message:?}"
+        user_tags_message(),
+        "expected the sentence AWS states for the user-tag ceiling, got {message:?}"
     );
 }

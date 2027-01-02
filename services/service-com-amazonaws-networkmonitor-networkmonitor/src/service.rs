@@ -97,8 +97,10 @@ use std::sync::Arc;
 /// breaks a modelled constraint. NOT a shape in this service's model: the
 /// rejection happens before the application code that owns the modelled errors,
 /// so it is worded through the framework's refusal channel
-/// ([`smithy_server_runtime::Refused`]) rather than through an error enum.
-const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
+/// ([`smithy_server_runtime::Refused`]) rather than through an error enum. The
+/// one code every refusal this service's front end owns carries
+/// ([`crate::scaffolded::BAD_REQUEST_EXCEPTION`]).
+const BAD_REQUEST_EXCEPTION: &str = crate::scaffolded::BAD_REQUEST_EXCEPTION;
 
 /// What the front door says about a body it refused.
 ///
