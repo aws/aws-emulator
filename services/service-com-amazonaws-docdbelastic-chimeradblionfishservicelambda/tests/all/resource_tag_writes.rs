@@ -8,8 +8,10 @@
 //! already carries takes the request's value, every key the request does not name keeps
 //! the value it had), `UntagResource` removes exactly the keys it names and is a no-op
 //! for a key the resource does not carry, and a write against an ARN this emulator
-//! holds no resource under is refused 404 `ResourceNotFoundException` — whose
-//! `resourceType` follows the ARN's own resource segment — with nothing persisted.
+//! holds no resource under is refused 404 `NotFoundException` — the class of the shared
+//! tagging frontend in front of this service rather than this service's own modelled
+//! not-found, so its fixed sentence names neither the resource class looked for nor the
+//! ARN asked about and its body carries no member naming either — with nothing persisted.
 //!
 //! The rule generalises over the kind of resource, over the SIZE of the map written and
 //! over the FORM of its keys and values, so the tables below span both taggable kinds
@@ -21,7 +23,7 @@
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The region the suites sign with.
@@ -30,14 +32,14 @@ const REGION: &str = "eu-west-2";
 /// The canonical placeholder account every emulated ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The AWS resource type NAMES this service reports in `resourceType`.
+/// The label each taggable kind's rows carry in a case name, so a failing row says which
+/// kind it fired on.
 ///
-/// Source: the resource class each operation reads and writes one of, as its own
-/// members name it — `GetCluster` answers `cluster` and is addressed by `clusterArn`,
-/// `GetClusterSnapshot` answers `snapshot` and is addressed by `snapshotArn`
-/// (`smithy_query(query="operation", operation="GetCluster,GetClusterSnapshot")`).
-const CLUSTER_TYPE: &str = "Cluster";
-const SNAPSHOT_TYPE: &str = "Snapshot";
+/// These are this suite's own labels and no value any answer of the tagging surface
+/// reports: a tag call addresses any resource class through one `resourceArn`, so neither
+/// its success nor its refusal names a resource class back.
+const CLUSTER_KIND: &str = "cluster";
+const SNAPSHOT_KIND: &str = "snapshot";
 
 /// The wire error CODE, and the whole message, an ARN-addressed tag call answers for an
 /// ARN that names no resource: the shared tagging frontend in front of this service
@@ -45,6 +47,12 @@ const SNAPSHOT_TYPE: &str = "Snapshot";
 /// and the sentence names neither the resource looked for nor the ARN asked about.
 const TAGGING_NOT_FOUND_CODE: &str = "NotFoundException";
 const TAGGING_NOT_FOUND_SENTENCE: &str = "Resource was not found";
+
+/// The class a TYPED reader of ONE named resource class answers for an identifier it holds
+/// no record under, which the generic tagging surface's refusal above is NOT
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException")` — `message`,
+/// `resourceType` and `resourceId`).
+const MODELLED_NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// The greatest number of tags one resource carries.
 ///
@@ -301,7 +309,7 @@ async fn taggable_resources(
         initial,
     )
     .await;
-    vec![(CLUSTER_TYPE, cluster_arn), (SNAPSHOT_TYPE, snapshot_arn)]
+    vec![(CLUSTER_KIND, cluster_arn), (SNAPSHOT_KIND, snapshot_arn)]
 }
 
 /// One row of the merge table: the map the resource is created with, the map one
@@ -629,9 +637,9 @@ async fn a_tag_write_changes_only_the_tags() {
     .await;
 
     for (kind, arn, reader, member) in [
-        (CLUSTER_TYPE, &cluster_arn, "/cluster/", "cluster"),
+        (CLUSTER_KIND, &cluster_arn, "/cluster/", "cluster"),
         (
-            SNAPSHOT_TYPE,
+            SNAPSHOT_KIND,
             &snapshot_arn,
             "/cluster-snapshot/",
             "snapshot",
@@ -799,5 +807,170 @@ async fn a_write_past_the_published_maximum_number_of_tags_is_refused() {
         stored, expected,
         "case \"one key past the maximum\": the refused write must persist nothing, got \
          {stored:?}"
+    );
+}
+
+/// The member names an answer carries, `__type` included: WHICH members a refusal reports
+/// is what a client branches on, so the set is compared whole.
+fn member_names(body: &Value) -> BTreeSet<String> {
+    body.as_object()
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// One row of the refusal table: an identifier no resource of this emulator is held under,
+/// and the typed reader of the class its resource segment spells, where it spells one.
+struct AbsentCase {
+    case: &'static str,
+    identifier: String,
+    typed_reader: Option<&'static str>,
+}
+
+/// Identifiers no resource is held under, differing along the resource segment they spell,
+/// their region, their account, the form and width of their resource id, and whether they
+/// are an ARN at all.
+fn absent_cases() -> Vec<AbsentCase> {
+    vec![
+        AbsentCase {
+            case: "a cluster ARN in the signing region",
+            identifier: format!(
+                "arn:aws:docdb-elastic:{REGION}:{ACCOUNT}:cluster/11111111-2222-3333-4444-555555555555"
+            ),
+            typed_reader: Some("/cluster/"),
+        },
+        AbsentCase {
+            case: "a cluster ARN in another region",
+            identifier: format!(
+                "arn:aws:docdb-elastic:us-west-2:{ACCOUNT}:cluster/00000000-0000-0000-0000-000000000000"
+            ),
+            typed_reader: Some("/cluster/"),
+        },
+        AbsentCase {
+            case: "a snapshot ARN in the signing region",
+            identifier: format!(
+                "arn:aws:docdb-elastic:{REGION}:{ACCOUNT}:cluster-snapshot/99999999-8888-7777-6666-555555555555"
+            ),
+            typed_reader: Some("/cluster-snapshot/"),
+        },
+        AbsentCase {
+            case: "a snapshot ARN in another account",
+            identifier: format!(
+                "arn:aws:docdb-elastic:{REGION}:210987654321:cluster-snapshot/ABCDEF01-2345-6789-abcd-ef0123456789"
+            ),
+            typed_reader: Some("/cluster-snapshot/"),
+        },
+        AbsentCase {
+            case: "a snapshot ARN whose resource id is a long word",
+            identifier: format!(
+                "arn:aws:docdb-elastic:{REGION}:{ACCOUNT}:cluster-snapshot/{}",
+                "z".repeat(120)
+            ),
+            typed_reader: Some("/cluster-snapshot/"),
+        },
+        AbsentCase {
+            case: "an identifier that is not an ARN at all",
+            identifier: "not-an-arn-at-all".to_string(),
+            typed_reader: None,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_refused_tag_write_reports_the_frontends_members_and_not_the_modelled_ones() {
+    // WHICH not-found a call is refused with follows the SURFACE it entered, not the
+    // resource class its identifier spells: a tag write is addressed only by an ARN of any
+    // taggable class, so it is refused by the shared tagging frontend, whose body is its own
+    // code and its own fixed sentence and NOTHING else. The typed reader of the very same
+    // absent identifier keeps this service's own modelled not-found, which does report the
+    // class and the identifier it was asked for — so the rows below pin both halves, and a
+    // handler answering the modelled class from a tag write fails here.
+    let router = emulator();
+
+    // A tagged cluster DOES exist, so each refusal is about the identifier the request named
+    // rather than about an empty store.
+    let present = map(&[("Project", "lionfish")]);
+    let present_arn = create_cluster(&router, "the present cluster", "frontend-members", &present).await;
+
+    let frontend_members: BTreeSet<String> = ["__type", "message"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+    for row in absent_cases() {
+        let written = map(&[("Project", "lionfish")]);
+        let attempts = [
+            (
+                "TagResource",
+                tag_resource(&router, &row.identifier, &written).await,
+            ),
+            (
+                "UntagResource",
+                untag_resource(&router, &row.identifier, &keys(&["Project"])).await,
+            ),
+        ];
+        for (operation, (status, body)) in attempts {
+            let case = format!("{} / {operation}", row.case);
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an identifier no resource is held under is HTTP 404, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                TAGGING_NOT_FOUND_CODE,
+                "case {case:?}: expected the tagging frontend's {TAGGING_NOT_FOUND_CODE} and \
+                 not the modelled {MODELLED_NOT_FOUND_CODE}, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str(),
+                Some(TAGGING_NOT_FOUND_SENTENCE),
+                "case {case:?}: expected {TAGGING_NOT_FOUND_SENTENCE:?}, got {body}"
+            );
+            let members = member_names(&body);
+            assert_eq!(
+                members, frontend_members,
+                "case {case:?}: expected exactly {frontend_members:?} on the generic refusal, \
+                 got {members:?} in {body}"
+            );
+        }
+
+        // The other half of the rule: the class that DOES name the resource belongs to the
+        // typed reader of one named class, which the same identifier reaches unchanged.
+        if let Some(reader) = row.typed_reader {
+            let case = format!("{} / the typed reader", row.case);
+            let (status, body) = call(
+                &router,
+                "GET",
+                &format!("{reader}{}", encode(&row.identifier)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an absent resource is HTTP 404, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                MODELLED_NOT_FOUND_CODE,
+                "case {case:?}: expected the modelled {MODELLED_NOT_FOUND_CODE}, got {body}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(row.identifier.as_str()),
+                "case {case:?}: a typed refusal reports the identifier it was handed, got {body}"
+            );
+            assert!(
+                body["resourceType"].as_str().is_some_and(|kind| !kind.is_empty()),
+                "case {case:?}: a typed refusal reports the class it looked for, got {body}"
+            );
+        }
+    }
+
+    // Every refusal above persisted nothing, and the resource that does exist is untouched.
+    let stored = persisted_tags(&router, "the present cluster", &present_arn).await;
+    assert_eq!(
+        stored, present,
+        "case \"the present cluster\": the existing cluster must still carry its own tag map, \
+         got {stored:?}"
     );
 }
