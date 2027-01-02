@@ -137,12 +137,33 @@ pub struct PackageMembers<'a> {
 }
 
 impl PackageMembers<'_> {
-    /// Whether any member that only an S3-sourced package has was named.
-    fn names_s3_object(&self) -> bool {
-        self.s3_bucket.is_some()
-            || self.s3_key.is_some()
-            || self.s3_object_version.is_some()
-            || self.s3_object_storage_mode.is_some()
+    /// Whether any member that LOCATES the archive in Amazon S3 was named: the bucket and the
+    /// key, which identify the object, and the object version, which picks one of its
+    /// revisions.
+    ///
+    /// These are the members that name WHERE the archive is, so they are the ones the inline
+    /// bytes exclude: "you can specify either an Amazon S3 location, or upload a layer archive
+    /// directly" (`LayerVersionContentInput`; `FunctionCode` states the same of a deployment
+    /// package), and a request naming one of them beside `ZipFile` has named two archives
+    /// ([`ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE`]). `S3ObjectStorageMode` is NOT one of them: it
+    /// states HOW the archive is stored rather than where it is — "`COPY` (default) – Uploads a
+    /// copy of your deployment package to Lambda" is exactly what an inline upload is — so it
+    /// names no second archive and qualifies whichever one the request did name.
+    #[must_use]
+    pub fn names_s3_location(&self) -> bool {
+        self.s3_bucket.is_some() || self.s3_key.is_some() || self.s3_object_version.is_some()
+    }
+
+    /// Whether any member that only an archive held in Amazon S3 has was named: its location
+    /// ([`Self::names_s3_location`]) or how that object is stored.
+    ///
+    /// This is what says a request named an Amazon S3 SOURCE at all, so a request carrying one
+    /// of these members without the two that identify the object is told which two the location
+    /// needs ([`INCOMPLETE_S3_SOURCE_MESSAGE`], "required for uploading with S3 parameters")
+    /// rather than that it named no source ([`NO_CODE_SOURCE_MESSAGE`]).
+    #[must_use]
+    pub fn names_s3_object(&self) -> bool {
+        self.names_s3_location() || self.s3_object_storage_mode.is_some()
     }
 }
 
@@ -377,7 +398,11 @@ pub fn resolve_package_code(
         return Err(unexpected_package_member(call, "ImageUri", package_type));
     }
     let resolved = match (members.zip_file, members.s3_bucket, members.s3_key) {
-        (Some(zip_file), None, None) if !members.names_s3_object() => {
+        // The inline bytes are a WHOLE package on their own, and the storage mode named beside
+        // them is not a second one ([`PackageMembers::names_s3_location`]): a caller that uploads
+        // directly and states how the package is stored has named one package, which is stored
+        // with the mode it stated.
+        (Some(zip_file), None, None) if !members.names_s3_location() => {
             // `AccountLimit$CodeSizeZipped` — "The maximum size of a deployment package when
             // it's uploaded directly to Lambda" — is the ceiling on these bytes, and a
             // package past it is refused on its SIZE rather than for what it would have
@@ -398,6 +423,12 @@ pub fn resolve_package_code(
             }
             Ok(CodeRecord {
                 zip_bytes: Some(zip_file.to_vec()),
+                // What the caller said about HOW the package is stored, kept as stated: there
+                // is no Amazon S3 object of the caller's behind an inline upload, so
+                // `FunctionCodeLocation$ResolvedS3Object` reports none whichever mode it is
+                // ([`super::FunctionRecord::code_location`], which reports the caller's object
+                // only for a package that names one).
+                s3_object_storage_mode: members.s3_object_storage_mode.map(str::to_string),
                 source_kms_key_arn: members.source_kms_key_arn.map(str::to_string),
                 ..CodeRecord::default()
             })

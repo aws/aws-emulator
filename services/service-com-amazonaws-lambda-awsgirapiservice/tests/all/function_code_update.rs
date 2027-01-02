@@ -1018,19 +1018,15 @@ async fn update_function_code_refuses_a_request_it_cannot_serve() {
             status: 400,
             error_code: "InvalidParameterValueException",
         },
-        // An S3-only member beside inline bytes names a second package the same way a
-        // bucket and key do, so it is refused rather than silently dropped.
+        // A member that LOCATES the object in Amazon S3 beside inline bytes names a second
+        // package the same way a bucket and key do, so it is refused rather than silently
+        // dropped. `S3ObjectStorageMode` locates nothing — it states how the package is
+        // stored, which an uploaded package has a mode for too — so it names no second
+        // package and is served (`storage_mode_qualifies_an_uploaded_archive.rs`).
         RefusalCase {
             name: "inline-and-s3-object-version",
             reference: "refusals",
             body: json!({ "ZipFile": zip_file(&code), "S3ObjectVersion": "v1" }),
-            status: 400,
-            error_code: "InvalidParameterValueException",
-        },
-        RefusalCase {
-            name: "inline-and-s3-storage-mode",
-            reference: "refusals",
-            body: json!({ "ZipFile": zip_file(&code), "S3ObjectStorageMode": "REFERENCE" }),
             status: 400,
             error_code: "InvalidParameterValueException",
         },

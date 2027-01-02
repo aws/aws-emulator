@@ -406,24 +406,38 @@ fn code_storage_exceeded(message: String) -> PublishLayerVersionError {
 /// object HAS named a source, just not a whole one, and is told which two the location needs
 /// ([`crate::state::INCOMPLETE_S3_SOURCE_MESSAGE`]), while a `Content` carrying no member of
 /// either form named no source at all ([`crate::state::NO_CODE_SOURCE_MESSAGE`]).
+///
+/// What the inline bytes EXCLUDE is the location — the members that say WHERE the archive is.
+/// `S3ObjectStorageMode` is not one of them: it says HOW the archive is stored ("`COPY`
+/// (default) – Uploads a copy of your layer archive to Lambda" / "`REFERENCE` – Lambda
+/// references the layer archive from the specified Amazon S3 bucket",
+/// `smithy_query(query="shape", shape="S3ObjectStorageMode")`), and the default is exactly what
+/// an archive uploaded directly is. So a `Content` that uploads an archive and states the
+/// storage mode has named ONE archive and is published; a value outside that enumerated type's
+/// set is refused by the type's own validation before this is reached, which is where every
+/// other enumerated member of this service is refused too.
 fn layer_archive(
     content: &LayerVersionContentInput,
 ) -> Result<crate::state::LayerArchiveRecord, PublishLayerVersionError> {
-    // Every member that only an archive held in Amazon S3 has — the two that identify the
-    // object, and the two that merely qualify it — names such a location, so a `Content`
-    // carrying any of them is judged as a location and not as a `Content` that named nothing.
-    let names_s3 = content.s3_bucket.is_some()
-        || content.s3_key.is_some()
-        || content.s3_object_version.is_some()
-        || content.s3_object_storage_mode.is_some();
-    match (&content.zip_file, names_s3) {
-        // Both forms at once names no single archive. The sentence is AWS's fixed text for
-        // it, which names the member that WAS honoured and calls the rest "other
-        // FunctionCode parameters" — the wording the deployment-package member of a
-        // function carries, reused verbatim for a layer's content (recorded behaviour:
-        // corpus `simparity-wire-aws-v1`, fixture
-        // `lambda-lls-s3-source-publish-mistakes-then-valid-publish`, step `task#7`).
-        (Some(_), true) => Err(invalid_parameter(
+    // The members of this `Content` read as the members of any other archive this service
+    // stores, so WHICH of them name a location and which merely qualify one is decided by the
+    // single reading every such write shares ([`crate::state::PackageMembers`]): the bucket,
+    // the key and the object version say WHERE the archive is, and the storage mode says HOW
+    // it is stored, which is true of an archive uploaded directly as much as of one in Amazon
+    // S3.
+    let members = crate::state::PackageMembers {
+        zip_file: content.zip_file.as_deref(),
+        s3_bucket: content.s3_bucket.as_deref(),
+        s3_key: content.s3_key.as_deref(),
+        s3_object_version: content.s3_object_version.as_deref(),
+        s3_object_storage_mode: content.s3_object_storage_mode.as_deref(),
+        ..crate::state::PackageMembers::default()
+    };
+    match (&content.zip_file, members.names_s3_object()) {
+        // Inline bytes beside a member that LOCATES an object in Amazon S3: two archives, so
+        // no single one. The storage mode is not such a member, which is why a `Content`
+        // carrying it beside the bytes falls through to the upload below.
+        (Some(_), _) if members.names_s3_location() => Err(invalid_parameter(
             crate::state::ZIP_FILE_WITH_OTHER_MEMBERS_MESSAGE.to_string(),
         )),
         // A `Content` short of every member of both forms named no archive at all, which is
@@ -431,7 +445,7 @@ fn layer_archive(
         (None, false) => Err(invalid_parameter(
             crate::state::NO_CODE_SOURCE_MESSAGE.to_string(),
         )),
-        (Some(zip_file), false) => {
+        (Some(zip_file), _) => {
             // The ceiling a .zip archive's CONTENTS are held to is the same for a layer
             // as for a deployment package — the published unzipped quota "applies to all
             // the files you upload, including layers" — and the archive this emulator
@@ -445,9 +459,16 @@ fn layer_archive(
             }
             Ok(crate::state::LayerArchiveRecord {
                 zip_bytes: Some(zip_file.clone()),
-                // The archive this emulator holds is its own copy of the bytes the caller
-                // uploaded, which is what the default storage mode describes.
-                s3_object_storage_mode: crate::state::S3_OBJECT_STORAGE_MODE_COPY.to_string(),
+                // How the archive is stored, as the caller stated it — and the default
+                // otherwise: "`COPY` (default) – Uploads a copy of your layer archive to
+                // Lambda", which is what an archive uploaded directly IS. There is no Amazon
+                // S3 object of the caller's behind such an upload, so `Content` reports no
+                // resolved object for it whichever mode it carries
+                // ([`crate::state::LayerVersionRecord::content`]).
+                s3_object_storage_mode: content
+                    .s3_object_storage_mode
+                    .clone()
+                    .unwrap_or_else(|| crate::state::S3_OBJECT_STORAGE_MODE_COPY.to_string()),
                 ..crate::state::LayerArchiveRecord::default()
             })
         }
