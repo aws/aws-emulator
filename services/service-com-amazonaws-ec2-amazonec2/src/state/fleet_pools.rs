@@ -100,6 +100,28 @@ pub fn fleet_version_missing<E>() -> Scaffolded<E> {
 /// nothing of the request.
 pub const FLEET_VERSION_MISSING_MESSAGE: &str = "Version in LaunchTemplateSpecification is missing.";
 
+/// The parameter EC2 names the AMI ids a fleet would launch from by, in the refusal of a
+/// configuration that names none.
+///
+/// A fleet's AMIs come from several request members at once — each override's own `ImageId` and,
+/// where an override states none, the launch template version's
+/// (`FleetLaunchTemplateOverridesRequest$ImageId`, `RequestLaunchTemplateData$ImageId`) — so the
+/// parameter AWS states is the LIST its validator assembles out of them rather than a member this
+/// model declares, spelled as the recorded refusal spells it.
+pub const FLEET_AMI_ID_LIST_PARAMETER: &str = "amiIdList";
+
+/// Refuse a fleet whose configuration names no AMI to launch from: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`] over the sentence EC2's parameter layer words for a parameter a
+/// request left with no value at all ([`empty_parameter_message`]), naming the list of AMI ids
+/// that came out empty.
+///
+/// One refusal for the one condition, however the configuration got there: an override that
+/// names no AMI over a template version that names none either, and an `ImageId` stated with no
+/// value at all — the empty string is no AMI id, so a pool carrying it has nothing to launch.
+pub fn fleet_names_no_ami<E>() -> Scaffolded<E> {
+    invalid_parameter_value(empty_parameter_message(FLEET_AMI_ID_LIST_PARAMETER))
+}
+
 /// The caller-chosen bytes one RESOLVED pool retains on the fleet record: the launch
 /// specification it places every instance from, plus the price it pays.
 ///
@@ -328,15 +350,16 @@ pub fn fleet_template_pools<E>(
             validate_hourly_price("maxPrice", max_price.as_deref())?;
 
             // "The ID of the AMI" (`$ImageId`) an override names, falling back to the
-            // template version's own: a pool with no AMI has nothing to launch.
+            // template version's own: a pool with no AMI has nothing to launch, and neither has
+            // one whose AMI is stated with no value at all — the empty string is no AMI id. EC2
+            // refuses either for the list of AMI ids that came out empty
+            // ([`fleet_names_no_ami`]).
             let image_id = over
                 .and_then(|over| over.image_id.clone())
-                .or_else(|| data.image_id.clone());
+                .or_else(|| data.image_id.clone())
+                .filter(|image_id| !image_id.is_empty());
             let Some(image_id) = image_id else {
-                return Err(Scaffolded::missing_parameter(format!(
-                    "Launch template '{template_id}' names no imageId, so the EC2 Fleet has \
-                     no AMI to launch from"
-                )));
+                return Err(fleet_names_no_ami());
             };
             // "Alternatively, you can specify a Systems Manager parameter … The Systems Manager
             // parameter will resolve to an AMI ID on launch"

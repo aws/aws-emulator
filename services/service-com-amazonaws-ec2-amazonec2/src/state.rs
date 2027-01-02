@@ -2132,6 +2132,13 @@ pub use image_instance_type_specification::*;
 mod instance_requirements_match;
 pub use instance_requirements_match::*;
 
+/// The two INSTANCE-TYPE LISTS a set of `InstanceRequirements` carries: how the member one
+/// entry's length bound belongs to is named off the constraint walk's path, and the sentence EC2
+/// words an entry past that bound with. Re-exported, so the request boundary and a handler reach
+/// them as `crate::state::<item>` like every other primitive of this module.
+mod instance_requirements_type_lists;
+pub use instance_requirements_type_lists::*;
+
 // WHO MAY LAUNCH from one AMI of the account beside its owner: the launch permissions
 // `ModifyImageAttribute` grants and revokes, `DescribeImageAttribute` reports and
 // `DescribeImages` narrows its `ExecutableUsers` on, in a module of its own. Re-exported, so a

@@ -2280,6 +2280,27 @@ pub fn subnet_serves_ip_address_type(subnet: &Subnet, ip_address_type: &str) -> 
     }
 }
 
+/// How EC2 states an `IpAddressType` the subnet an EC2 Instance Connect Endpoint lives in
+/// carries no CIDR block for: `The specified IP address type is not compatible with the
+/// specified subnet. Specify a valid IP address type and retry your request.`
+///
+/// RECORDED, and entirely FIXED text: AWS states the relation between the two parameters and
+/// what the caller is to do about it, interpolating neither the type the request named nor the
+/// subnet it named. The one place this sentence is built, so the create and the modify of an
+/// endpoint cannot word the class two ways ([`ip_address_type_incompatible_with_subnet`] is the
+/// refusal both answer).
+pub const IP_ADDRESS_TYPE_SUBNET_INCOMPATIBLE_MESSAGE: &str =
+    "The specified IP address type is not compatible with the specified subnet. Specify a valid \
+     IP address type and retry your request.";
+
+/// Refuse an endpoint whose `IpAddressType` the subnet cannot carry
+/// ([`subnet_serves_ip_address_type`] answers that), the way EC2 does: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`] — the code its clients branch on for a parameter whose VALUE the
+/// service cannot use — over [`IP_ADDRESS_TYPE_SUBNET_INCOMPATIBLE_MESSAGE`].
+pub fn ip_address_type_incompatible_with_subnet<E>() -> Scaffolded<E> {
+    invalid_parameter_value(IP_ADDRESS_TYPE_SUBNET_INCOMPATIBLE_MESSAGE)
+}
+
 // =============================================================================
 // Capacity Reservations
 // =============================================================================

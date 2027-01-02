@@ -109,8 +109,8 @@ fn rows() -> Vec<Row> {
             case: "a placement tenancy of the word a host's own tenancy uses",
             member: "Placement.Tenancy",
             value: "shared",
-            code: "InvalidTenancy",
-            message: "Invalid value 'shared' for Tenancy.",
+            code: "InvalidParameterValue",
+            message: "Value (shared) for parameter tenancy is invalid.",
         },
     ]
 }

@@ -371,6 +371,12 @@ fn nonexistent_instance_types(
 /// ([`crate::state::instance_type_list_limit_message`]), whose limit is read off the violation
 /// the same way.
 ///
+/// One ENTRY of an `InstanceRequirements` instance-type list, past the length its member admits,
+/// is EC2's own `InvalidParameterValue` over the sentence it words for that rule
+/// ([`crate::state::instance_requirements_type_entry_length_message`]), which names the list a
+/// caller has to fix and the maximum an entry may carry — read off the `@length` the violation
+/// reports — and echoes no part of the entry.
+///
 /// EVERY OTHER value outside a catalog the model declares is answered for its CLASS rather than
 /// for its parameter: EC2's own `InvalidParameterValue` over AWS's own validation clause for the
 /// value ([`catalog_value_refused_as_a_parameter_value`], which [`ec2_refusal`] answers once no
@@ -863,6 +869,33 @@ pub(super) fn ec2_value_refusal(violation: &aws_smithy_schema_server::Violation)
             Some(Refused {
                 code: crate::state::INVALID_PARAMETER.to_string(),
                 message: crate::state::invalid_watermark_name_message(),
+            })
+        }
+        ViolationKind::MaxLength(maximum)
+            if crate::state::names_one_instance_requirements_type_entry(&violation.path)
+                && crate::state::instance_requirements_type_list_member(&violation.path)
+                    .is_some() =>
+        {
+            // One ENTRY of an `InstanceRequirements` instance-type list, past the length the
+            // member admits: `AllowedInstanceTypeSet`'s and `ExcludedInstanceTypeSet`'s members
+            // each publish a `@length` of 1..30. EC2 answers its own `InvalidParameterValue` —
+            // the code its clients branch on for a parameter whose value it cannot use — over
+            // the sentence it words for THAT rule
+            // ([`crate::state::instance_requirements_type_entry_length_message`]), which names
+            // the LIST a caller has to fix and the maximum an entry may carry, read off the
+            // `@length` this violation reports rather than written here. Nothing of the request
+            // is echoed: the sentence states the rule, not the entry that broke it. Keyed on the
+            // member the walk reports, so every operation that takes a requirement set — the
+            // instance-type preview, a fleet's launch template overrides — answers it
+            // identically.
+            crate::state::instance_requirements_type_list_member(&violation.path).map(|member| {
+                Refused {
+                    code: crate::state::INVALID_PARAMETER_VALUE.to_string(),
+                    message: crate::state::instance_requirements_type_entry_length_message(
+                        member,
+                        usize::try_from(*maximum).unwrap_or_default(),
+                    ),
+                }
             })
         }
         ViolationKind::MaxLength(maximum)

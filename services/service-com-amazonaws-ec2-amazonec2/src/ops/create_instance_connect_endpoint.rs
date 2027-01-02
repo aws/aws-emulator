@@ -156,7 +156,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             default_ip_address_type, deduplicate_ids, idempotent_parameter_mismatch,
             instance_connect_endpoint_limit_exceeded, instance_connect_endpoint_payload_bytes,
-            invalid_group_not_found, invalid_subnet_id_not_found, request_region,
+            invalid_group_not_found, invalid_subnet_id_not_found,
+            ip_address_type_incompatible_with_subnet, request_region,
             require_service_state, same_tags, security_group_id_is_well_formed,
             subnet_serves_ip_address_type,
             system_time_to_date_time, InstanceConnectEndpointRecord,
@@ -220,11 +221,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // unservable, so a request naming one is refused instead of stored.
         let ip_address_type = match input.ip_address_type.as_deref() {
             Some(requested) if !subnet_serves_ip_address_type(&subnet, requested) => {
-                return Err(Scaffolded::invalid_parameter_combination(format!(
-                    "Invalid value '{requested}' for ipAddressType. The subnet \
-                     '{subnet_id}' has no CIDR block for it",
-                    subnet_id = input.subnet_id,
-                )));
+                return Err(ip_address_type_incompatible_with_subnet());
             }
             Some(requested) => requested.to_string(),
             None => default_ip_address_type(&subnet)

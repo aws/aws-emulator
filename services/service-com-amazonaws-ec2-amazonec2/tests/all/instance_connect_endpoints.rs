@@ -87,6 +87,13 @@ const UNISSUED_SUBNET_ID: &str = "subnet-0000000000000ffff";
 /// A security group id of the same kind (see [`UNISSUED_ENDPOINT_ID`]).
 const UNISSUED_GROUP_ID: &str = "sg-0000000000000ffff";
 
+/// AWS's sentence for an `IpAddressType` the endpoint's subnet carries no CIDR block for, read
+/// off the one place this crate words that class
+/// ([`ec2::state::IP_ADDRESS_TYPE_SUBNET_INCOMPATIBLE_MESSAGE`]) rather than copied, so the
+/// rows below assert the sentence the service answers rather than a second copy of it.
+const INCOMPATIBLE_ADDRESS_TYPE_MESSAGE: &str =
+    ec2::state::IP_ADDRESS_TYPE_SUBNET_INCOMPATIBLE_MESSAGE;
+
 /// A `(key, value)` request parameter.
 fn p(key: &str, value: impl Into<String>) -> (String, String) {
     (key.to_string(), value.into())
@@ -634,8 +641,14 @@ async fn the_address_type_follows_the_request_then_the_subnets_cidr_families() {
                 );
                 assert_eq!(
                     error_code(&body),
-                    "InvalidParameterCombination",
-                    "case {case:?}: expected InvalidParameterCombination, got {body}"
+                    "InvalidParameterValue",
+                    "case {case:?}: expected InvalidParameterValue, got {body}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message, INCOMPATIBLE_ADDRESS_TYPE_MESSAGE,
+                    "case {case:?}: expected AWS's sentence for a type the subnet cannot \
+                     carry, got {message:?}"
                 );
                 assert_eq!(
                     fixture.stored_endpoints(),
@@ -2132,14 +2145,14 @@ async fn the_new_address_type_must_be_served_by_the_endpoints_subnet() {
                 );
                 assert_eq!(
                     error_code(&body),
-                    "InvalidParameterCombination",
-                    "case {case:?}: expected InvalidParameterCombination, got {body}"
+                    "InvalidParameterValue",
+                    "case {case:?}: expected InvalidParameterValue, got {body}"
                 );
                 let message = error_message(&body);
-                assert!(
-                    message.contains(requested) && message.contains(subnet_id.as_str()),
-                    "case {case:?}: the refusal must name the type asked for and the \
-                     endpoint's subnet, got {message:?}"
+                assert_eq!(
+                    message, INCOMPATIBLE_ADDRESS_TYPE_MESSAGE,
+                    "case {case:?}: expected AWS's sentence for a type the subnet cannot \
+                     carry, got {message:?}"
                 );
                 let row = described_row(&fixture.router, &case, &created.id).await;
                 assert_eq!(

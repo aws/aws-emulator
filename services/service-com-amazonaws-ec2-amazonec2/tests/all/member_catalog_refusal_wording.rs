@@ -16,8 +16,8 @@
 //!   member and the two words it accepts;
 //! * an `AutoRecovery` outside `InstanceAutoRecoveryState` is `InvalidParameterValue` naming
 //!   the setting in words;
-//! * a `Tenancy` outside the tenancy catalog is EC2's own `InvalidTenancy`, which states no
-//!   value set at all;
+//! * a `Tenancy` outside the tenancy catalog is `InvalidParameterValue` in the template every
+//!   refused parameter value of this API is stated in, which states no value set at all;
 //! * a placement group's `Strategy` or `SpreadLevel` outside its catalog is
 //!   `InvalidParameterValue` with the one fixed sentence about the strategy specification,
 //!   which echoes nothing of the request;
@@ -135,16 +135,46 @@ type OptionMemberRow = (
 );
 
 /// One row of the placement table: the operation, the fields beside the member, the path the
-/// member is carried under, the values outside its catalog, the code EC2 answers and the
-/// catalog the member publishes.
+/// member is carried under, the values outside its catalog, the code EC2 answers, how EC2 words
+/// the sentence for that member, and the catalog the member publishes.
 type PlacementRow = (
     &'static str,
     Fields,
     &'static str,
     WrongValues,
     &'static str,
+    PlacementSentence,
     &'static [&'static str],
 );
+
+/// How EC2 words the refusal of one word-valued placement member: the two sentence forms this
+/// surface answers, which differ by the MEMBER and not by the value.
+#[derive(Debug, Clone, Copy)]
+enum PlacementSentence {
+    /// `Invalid value '<value>' for <Member>.` — the parameter layer's sentence for a value it
+    /// cannot read for one member, naming the member as the API spells it.
+    InvalidValueForMember,
+    /// `Value (<value>) for parameter <parameter> is invalid.` — the template every refused
+    /// parameter value of this API is stated in, naming the parameter as the wire spells it.
+    ValueForParameter,
+}
+
+impl PlacementSentence {
+    /// This form's sentence for `value` under `member`, as the request spells that member.
+    fn message(self, member: &str, value: &str) -> String {
+        match self {
+            Self::InvalidValueForMember => format!("Invalid value '{value}' for {member}."),
+            Self::ValueForParameter => {
+                let mut characters = member.chars();
+                let parameter: String = match characters.next() {
+                    None => String::new(),
+                    Some(first) => first.to_lowercase().chain(characters).collect(),
+                };
+                format!("Value ({value}) for parameter {parameter} is invalid.")
+            }
+        }
+    }
+}
 
 /// The form fields each operation carries beside the member under test, so the row is refused
 /// for the value and not for a member the request left out.
@@ -310,11 +340,12 @@ async fn an_auto_recovery_outside_its_catalog_names_the_setting_in_words() {
     }
 }
 
-/// A word-valued member of an instance's PLACEMENT outside its catalog is refused with EC2's
-/// parameter-layer sentence for that member — `Invalid value '<value>' for <Member>.`, which
-/// states the value and no value set at all — under the code EC2 publishes for THAT member: a
-/// code of its own per member, the tenancy's and the affinity's, rather than a generic
-/// parameter code.
+/// A word-valued member of an instance's PLACEMENT outside its catalog is refused under the code
+/// EC2 publishes for THAT member, in the sentence EC2 words for it: the TENANCY in the template
+/// every refused parameter value of this API is stated in (`Value (<value>) for parameter
+/// tenancy is invalid.`, under the parameter-value code its clients branch on), the AFFINITY in
+/// the parameter layer's own `Invalid value '<value>' for <Member>.` under the code EC2 publishes
+/// for that member — neither of them a generic model-constraint code.
 ///
 /// The rows differ along the MEMBER, along the VALUE — including the tenancy another EC2
 /// surface does publish (`shared`, which a VPC's own tenancy member once offered) — and, for
@@ -336,15 +367,16 @@ async fn a_placement_member_outside_its_catalog_names_the_member_and_its_value()
     ];
 
     // (the operation, the fields it carries beside the member, the member as the wire spells
-    // it on that shape, the values outside its catalog, the code EC2 answers, the catalog it
-    // publishes)
+    // it on that shape, the values outside its catalog, the code EC2 answers, the sentence form
+    // it words for that member, the catalog it publishes)
     let rows: [PlacementRow; 3] = [
         (
             "ModifyInstancePlacement",
             instance,
             "Tenancy",
             WRONG_TENANCY,
-            ec2::state::INVALID_TENANCY,
+            "InvalidParameterValue",
+            PlacementSentence::ValueForParameter,
             ec2::ops::types::HOST_TENANCY_VALUES,
         ),
         (
@@ -352,7 +384,8 @@ async fn a_placement_member_outside_its_catalog_names_the_member_and_its_value()
             launch,
             "Placement.Tenancy",
             WRONG_TENANCY,
-            ec2::state::INVALID_TENANCY,
+            "InvalidParameterValue",
+            PlacementSentence::ValueForParameter,
             ec2::ops::types::TENANCY_VALUES,
         ),
         (
@@ -361,17 +394,18 @@ async fn a_placement_member_outside_its_catalog_names_the_member_and_its_value()
             "Affinity",
             WRONG_AFFINITY,
             ec2::state::INVALID_AFFINITY,
+            PlacementSentence::InvalidValueForMember,
             ec2::ops::types::AFFINITY_VALUES,
         ),
     ];
 
-    for (action, base, carried, wrong, code, catalog) in rows {
+    for (action, base, carried, wrong, code, sentence, catalog) in rows {
         // The sentence names the member itself, which is the last segment of the path the
         // request carried it under.
         let member = carried.rsplit('.').next().unwrap_or(carried);
         for value in wrong {
             let case = format!("{action} with {carried}={value:?}");
-            let expected = format!("Invalid value '{value}' for {member}.");
+            let expected = sentence.message(member, value);
             assert_refusal(
                 &case,
                 &router,

@@ -290,6 +290,18 @@ pub fn invalid_parameter_enum_value<E>(
     )
 }
 
+/// The ONE sentence EC2's parameter layer words for a parameter a request left with no value at
+/// all — `Parameter '<parameter>' cannot be empty.`
+///
+/// RECORDED. The fixed text is AWS's and the only variable part is the parameter, spelled the way
+/// the refusal of THAT parameter was recorded spelling it — which for a list EC2 assembles out of
+/// several request members is the name AWS's own validator gives that list rather than a member
+/// this model declares. Nothing of the request is echoed: a parameter with no value has none to
+/// state back.
+pub fn empty_parameter_message(parameter: &str) -> String {
+    format!("Parameter '{parameter}' cannot be empty.")
+}
+
 /// The FORM a value the model declares as a BLOB has to take: base64 text, which is how an
 /// ec2Query request carries a blob member's bytes.
 ///

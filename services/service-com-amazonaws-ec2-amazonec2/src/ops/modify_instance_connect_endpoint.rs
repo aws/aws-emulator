@@ -210,10 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // subnet carries no CIDR block for is unservable and refused rather than stored.
         let ip_address_type = match input.ip_address_type.as_deref() {
             Some(requested) if !state::subnet_serves_ip_address_type(&subnet, requested) => {
-                return Err(Scaffolded::invalid_parameter_combination(format!(
-                    "Invalid value '{requested}' for ipAddressType. The subnet \
-                     '{subnet_id}' has no CIDR block for it"
-                )));
+                return Err(state::ip_address_type_incompatible_with_subnet());
             }
             Some(requested) => requested.to_string(),
             None => match record.view.ip_address_type.clone() {

@@ -203,8 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK, DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND,
-            DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY, DEFAULT_TARGET_CAPACITY_TYPE_SPOT,
+            DEFAULT_TARGET_CAPACITY_TYPE_SPOT,
             FLEET_ACTIVITY_STATUS_FULFILLED, FLEET_ACTIVITY_STATUS_PENDING_FULFILLMENT,
             FLEET_EXCESS_CAPACITY_TERMINATION_POLICY_TERMINATION, FLEET_STATE_ACTIVE,
             FLEET_STATE_SUBMITTED, FLEET_TYPE_INSTANT, FLEET_TYPE_MAINTAIN, FleetCapacityPlan,
@@ -216,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             availability_zones_in_region, date_time_to_system_time, fleet_capacity_above_ceiling,
             fleet_capacity_split, fleet_template_pool_count, fleet_template_pools,
             modelled_catalog_word, plan_fleet_placements, request_region, require_service_state,
-            resource_count_exceeded, unsupported_operation,
+            resource_count_exceeded,
         };
 
         // The Region of the request's SigV4 credential scope: the zone a launch template
@@ -305,19 +304,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?
         .unwrap_or(DEFAULT_TARGET_CAPACITY_TYPE_SPOT);
         // A Capacity Block and a Capacity Reservation are capacity this fleet would have to
-        // draw from a reservation the account holds, which this launch path does not place:
-        // refused rather than answered with Spot or On-Demand instances the request did not
-        // ask for.
-        if default_capacity_type == DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK
-            || default_capacity_type == DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY
-        {
-            return Err(unsupported_operation(format!(
-                "CreateFleet places {DEFAULT_TARGET_CAPACITY_TYPE_SPOT} and \
-                 {DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND} capacity; \
-                 defaultTargetCapacityType '{default_capacity_type}' draws its capacity \
-                 from a reservation, which this service does not place"
-            )));
-        }
+        // draw from a reservation the account holds, which this launch path does not place.
+        // That refusal is this EMULATOR's own statement about what it can serve rather than
+        // one EC2 makes — AWS places such a fleet — so it is not stated here, where it would
+        // stand in front of the refusals EC2 itself answers for the same request: it is stated
+        // once everything the request NAMES has been resolved ([`capacity_from_a_reservation`],
+        // answered below), so a caller whose request EC2 would have refused for a parameter of
+        // its own, for the launch template it names or for its `DryRun` probe reads THAT answer.
         // "The unit for the target capacity. You can specify this parameter only when using
         // attributed-based instance type selection" (`$TargetCapacityUnitType`) — and
         // attribute-based selection is `InstanceRequirements`, which this launch path does not
@@ -386,15 +379,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let on_demand = resolved_on_demand_options(input.on_demand_options.as_ref(), fleet_type)?;
         // "Defines EC2 Fleet preferences for utilizing reserved capacity when
         // `DefaultTargetCapacityType` is set to `reserved-capacity`"
-        // (`$ReservedCapacityOptions`) — that capacity type is refused above, so the
-        // preferences for it name a capacity source nothing here places.
-        if input.reserved_capacity_options.is_some() {
-            return Err(unsupported_operation(format!(
-                "reservedCapacityOptions applies to defaultTargetCapacityType \
-                 '{DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY}', whose capacity this \
-                 service does not place"
-            )));
-        }
+        // (`$ReservedCapacityOptions`) — that capacity type is capacity this service does not
+        // place, so the preferences for it name a capacity source nothing here places. Stated
+        // where the capacity type itself is, behind every refusal EC2 answers for the request
+        // ([`capacity_from_a_reservation`]).
 
         // "The key-value pair for tagging the EC2 Fleet request on creation"
         // (`$TagSpecifications`): which resource types may be named depends on the fleet's
@@ -513,6 +501,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the first write, so a refused request places nothing.
         if resolved.names_no_version {
             return Err(crate::state::fleet_version_missing());
+        }
+
+        // The capacity a RESERVATION holds, which this launch path does not place. Stated here,
+        // behind every refusal EC2 itself answers for this request — its own parameters, the
+        // `DryRun` probe, the launch template each configuration names and the version it
+        // selects — because it is a statement about what this EMULATOR serves rather than one
+        // EC2 makes: a request AWS refuses must read AWS's refusal, and only a request AWS would
+        // have SERVED reads this one. Nothing has been written yet, so a fleet refused here
+        // places nothing.
+        if let Some(refused) = capacity_from_a_reservation(
+            default_capacity_type,
+            input.reserved_capacity_options.is_some(),
+        ) {
+            return Err(refused);
         }
 
         // Idempotency: "unique, case-sensitive identifier that you provide to ensure the
@@ -697,6 +699,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         answer
     }
+}
+
+/// The refusal a fleet whose capacity would come from a RESERVATION earns, or `None` for a
+/// fleet this launch path can place.
+///
+/// This emulator places Spot and On-Demand capacity. A `capacity-block` or `reserved-capacity`
+/// default target capacity type, and the preferences stated for that type
+/// (`CreateFleetRequest$ReservedCapacityOptions`), name capacity a fleet would have to draw from
+/// a reservation the account holds, which nothing here places — so the request is refused rather
+/// than answered with Spot or On-Demand instances it did not ask for.
+///
+/// It is this EMULATOR's statement about what it serves and not a refusal EC2 makes, so its
+/// caller states it BEHIND every refusal EC2 itself answers for the same request: a caller whose
+/// request AWS refuses for one of its own parameters, for the launch template a configuration
+/// names or for its `DryRun` probe must read THAT answer, and only a request AWS would have
+/// served reads this one.
+fn capacity_from_a_reservation(
+    default_capacity_type: &str,
+    names_reserved_capacity_options: bool,
+) -> Option<CreateFleetError> {
+    use crate::state::{
+        DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK, DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND,
+        DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY, DEFAULT_TARGET_CAPACITY_TYPE_SPOT,
+        unsupported_operation,
+    };
+
+    if default_capacity_type == DEFAULT_TARGET_CAPACITY_TYPE_CAPACITY_BLOCK
+        || default_capacity_type == DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY
+    {
+        return Some(unsupported_operation(format!(
+            "CreateFleet places {DEFAULT_TARGET_CAPACITY_TYPE_SPOT} and \
+             {DEFAULT_TARGET_CAPACITY_TYPE_ON_DEMAND} capacity; \
+             defaultTargetCapacityType '{default_capacity_type}' draws its capacity \
+             from a reservation, which this service does not place"
+        )));
+    }
+    names_reserved_capacity_options.then(|| {
+        unsupported_operation(format!(
+            "reservedCapacityOptions applies to defaultTargetCapacityType \
+             '{DEFAULT_TARGET_CAPACITY_TYPE_RESERVED_CAPACITY}', whose capacity this \
+             service does not place"
+        ))
+    })
 }
 
 /// The tags one `CreateFleet` assigns: the fleet's own, and the ones every instance it

@@ -154,9 +154,10 @@ async fn a_value_read_ahead_of_the_probe_is_refused_with_or_without_the_flag() {
             message: ec2::state::fleet_type_refusal_message(),
         },
         // The TENANCY of the hardware a resource is placed on, in a structure nested under a
-        // LIST ENTRY — as deep as a fleet's input goes — under the code EC2 publishes for that
-        // member rather than the parameter-value one
-        // (`smithy_query(query="shape",shape="Tenancy")` publishes default, dedicated and host).
+        // LIST ENTRY — as deep as a fleet's input goes — stated in the template every refused
+        // parameter value of this API is stated in, which names the parameter as the wire spells
+        // it (`smithy_query(query="shape",shape="Tenancy")` publishes default, dedicated and
+        // host).
         Row {
             case: "a tenancy outside its catalog, in a launch template override's placement",
             action: "CreateFleet",
@@ -164,8 +165,8 @@ async fn a_value_read_ahead_of_the_probe_is_refused_with_or_without_the_flag() {
                 "LaunchTemplateConfigs.1.Overrides.1.Placement.Tenancy",
                 "shared",
             )]),
-            code: ec2::state::INVALID_TENANCY,
-            message: ec2::state::invalid_value_for_member_message("Tenancy", "shared"),
+            code: CATALOG_RULE_CODE,
+            message: ec2::state::value_for_parameter_is_invalid_message("tenancy", "shared"),
         },
         // Each member of the ACCOUNT-WIDE instance metadata defaults, which are refused in one
         // wording across the option set

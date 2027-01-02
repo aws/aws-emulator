@@ -41,6 +41,7 @@ use crate::ops::describe_account_vpc_encryption_control::account_configuration::
 use crate::ops::types::{
     ACCELERATOR_MANUFACTURER_VALUES, ACCELERATOR_NAME_VALUES, ACCELERATOR_TYPE_VALUES,
     AFFINITY_VALUES, AGGREGATION_STATUS_ENUM_VALUES, ARCHITECTURE_TYPE_VALUES,
+    ARCHITECTURE_VALUES_VALUES,
     AUTO_ACCEPT_SHARED_ASSOCIATIONS_VALUE_VALUES, AUTO_ACCEPT_SHARED_ATTACHMENTS_VALUE_VALUES,
     BARE_METAL_VALUES, BURSTABLE_PERFORMANCE_VALUES, CAPACITY_UNIT_VALUES,
     COPY_TAGS_FROM_SOURCE_VALUES, CPU_MANUFACTURER_VALUES,
@@ -124,10 +125,18 @@ pub const INVALID_TENANCY: &str = "InvalidTenancy";
 /// does: HTTP 400 [`INVALID_TENANCY`] with the sentence the operation words for the condition.
 ///
 /// The one constructor for that code, so a tenancy refusal this crate answers from a handler
-/// carries the same code the request boundary answers for a tenancy it cannot read.
+/// carries the same code the request boundary answers for a tenancy it cannot read. It is the
+/// code for a tenancy that CONFLICTS with the resource it was asked for — a value the member
+/// publishes which the placement cannot be made with — and not for a word the member does not
+/// publish at all, which is a parameter whose VALUE the service cannot read
+/// ([`member_catalog_refusal`] words that one).
 pub fn invalid_tenancy<E>(message: impl Into<String>) -> Scaffolded<E> {
     Scaffolded::service_error(INVALID_TENANCY, 400, message)
 }
+
+/// The member the ARCHITECTURE of an image or of an imported instance is named by
+/// (`RegisterImageRequest$Architecture`, `ImportInstanceLaunchSpecification$Architecture`).
+pub const ARCHITECTURE_MEMBER: &str = "Architecture";
 
 /// EC2's error code for an affinity between an instance and a Dedicated Host that the service
 /// cannot place it with.
@@ -924,8 +933,24 @@ const TRANSIT_GATEWAY_OPTION_MEMBERS: [(&str, &[&str]); 10] = [
 /// declared — and the value the request sent, bounded by the one echo every refusal of this
 /// crate quotes a request value through. It states no value set at all.
 pub fn transit_gateway_option_refusal_message(member: &str, value: &str) -> String {
+    value_for_parameter_is_invalid_message(member, value)
+}
+
+/// How EC2's parameter layer states a value it cannot use for ONE parameter: `Value (<value>)
+/// for parameter <parameter> is invalid.`
+///
+/// The bare form of the template every parameter refusal of this API is stated in
+/// ([`super::beyond_ascii_parameter_message`] and [`super::length_exceeded_parameter_message`]
+/// are the same template with a reason after it): no reason follows, because the sentence states
+/// only that the parameter's value is not one the service can use. `parameter` is spelled the way
+/// the refusal of THAT parameter was recorded spelling it — the wire name for a member EC2 names
+/// in lowerCamel, the API's own spelling where it names it that way — and `value` is what the
+/// request sent, bounded by the one echo every refusal of this crate quotes a request value
+/// through. The ONE place this sentence is built, so no member's refusal can word the same class
+/// a second way.
+pub fn value_for_parameter_is_invalid_message(parameter: &str, value: &str) -> String {
     format!(
-        "Value ({value}) for parameter {member} is invalid.",
+        "Value ({value}) for parameter {parameter} is invalid.",
         value = echoed_resource_id(value),
     )
 }
@@ -1120,15 +1145,35 @@ pub fn member_catalog_refusal(
         )),
         // The two tenancy catalogs of this model publish the same words, and a member named
         // `Tenancy` carries one of them whichever shape it sits on, so either spelling of the
-        // catalog is the same parameter.
+        // catalog is the same parameter. A word the member does not publish is a value EC2's
+        // parameter layer cannot read, which it states in the template every refused parameter
+        // value of this API is stated in ([`value_for_parameter_is_invalid_message`]), naming the
+        // member as the WIRE spells it — and under the code its clients branch on for a parameter
+        // value, rather than the code that says a published tenancy conflicts with the resource
+        // it was asked for ([`invalid_tenancy`]).
         TENANCY_MEMBER
             if [TENANCY_VALUES, HOST_TENANCY_VALUES]
                 .iter()
                 .any(|published| is_modelled_catalog(catalog, published)) =>
         {
             Some((
-                INVALID_TENANCY,
-                invalid_value_for_member_message(TENANCY_MEMBER, value),
+                INVALID_PARAMETER_VALUE,
+                value_for_parameter_is_invalid_message(&parameter_path(TENANCY_MEMBER), value),
+            ))
+        }
+        // The ARCHITECTURE an AMI is registered for, and the one an imported instance is
+        // launched as: EC2 refuses a word that member does not publish in the sentence its
+        // parameter layer words a value it cannot read for ONE member with
+        // ([`invalid_value_for_member_message`]), naming the member as the WIRE spells it and
+        // stating no value set at all.
+        ARCHITECTURE_MEMBER
+            if [ARCHITECTURE_VALUES_VALUES, ARCHITECTURE_TYPE_VALUES]
+                .iter()
+                .any(|published| is_modelled_catalog(catalog, published)) =>
+        {
+            Some((
+                INVALID_PARAMETER_VALUE,
+                invalid_value_for_member_message(&parameter_path(ARCHITECTURE_MEMBER), value),
             ))
         }
         // The affinity between an instance and its Dedicated Host is the other word-valued
@@ -1321,7 +1366,7 @@ mod tests {
     #[test]
     fn each_recorded_member_is_refused_in_ec2s_own_words() {
         // (the member, its catalog, a value outside it, the code, the sentence)
-        let rows: [(&str, &[&str], &str, &str, &str); 39] = [
+        let rows: [(&str, &[&str], &str, &str, &str); 42] = [
             (
                 RESERVED_CAPACITY_ALLOCATION_STRATEGY_MEMBER,
                 RESERVED_CAPACITY_ALLOCATION_STRATEGY_VALUES,
@@ -1463,8 +1508,29 @@ mod tests {
                 TENANCY_MEMBER,
                 HOST_TENANCY_VALUES,
                 "shared",
-                INVALID_TENANCY,
-                "Invalid value 'shared' for Tenancy.",
+                INVALID_PARAMETER_VALUE,
+                "Value (shared) for parameter tenancy is invalid.",
+            ),
+            (
+                TENANCY_MEMBER,
+                TENANCY_VALUES,
+                "shared",
+                INVALID_PARAMETER_VALUE,
+                "Value (shared) for parameter tenancy is invalid.",
+            ),
+            (
+                ARCHITECTURE_MEMBER,
+                ARCHITECTURE_VALUES_VALUES,
+                "sparc64",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'sparc64' for architecture.",
+            ),
+            (
+                ARCHITECTURE_MEMBER,
+                ARCHITECTURE_TYPE_VALUES,
+                "sparc64",
+                INVALID_PARAMETER_VALUE,
+                "Invalid value 'sparc64' for architecture.",
             ),
             (
                 AFFINITY_MEMBER,

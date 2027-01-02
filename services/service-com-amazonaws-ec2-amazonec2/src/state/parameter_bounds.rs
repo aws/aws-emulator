@@ -803,6 +803,18 @@ pub enum PageSizeWording {
         /// full where the constraint walk reports only the bound that was missed.
         published: (i32, i32),
     },
+    /// `The value for '<parameter>' is not valid. Specify a value between <minimum> and
+    /// <maximum>.` — [`PageSizeWording::ValueNotValidWithinRange`] without the value the request
+    /// asked for after it: the sentence names the parameter in the form the CLI spells it and
+    /// states the whole window of page sizes the read serves, and echoes no part of the request.
+    /// It states BOTH bounds, so it is the surface's answer whichever end the value fell outside.
+    SpecifyValueWithinRange {
+        /// The parameter as this surface names it, which is its CLI spelling.
+        parameter: &'static str,
+        /// The `(minimum, maximum)` of the member's own `@range`, which the sentence states in
+        /// full where the constraint walk reports only the bound that was missed.
+        published: (i32, i32),
+    },
     /// `Maximum results allowed are between <minimum> and <maximum>` — the sentence that states
     /// the whole range of page sizes the read allows and nothing of the request at all, with no
     /// stop at the end. It states BOTH bounds, so it is the surface's answer whichever end the
@@ -1004,6 +1016,13 @@ impl PageSizeWording {
             } => format!(
                 "The value for '{parameter}' is not valid. Specify a value between {minimum} and \
                  {maximum}.{value}"
+            ),
+            Self::SpecifyValueWithinRange {
+                parameter,
+                published: (minimum, maximum),
+            } => format!(
+                "The value for '{parameter}' is not valid. Specify a value between {minimum} and \
+                 {maximum}."
             ),
             Self::MaximumResultsAllowedWithinRange {
                 published: (minimum, maximum),
@@ -1669,6 +1688,21 @@ pub const RECORDED_PAGE_SIZE_WORDINGS: &[RecordedPageSizeRefusal] = &[
         wording: PageSizeWording::ValueNotValidWithinRange {
             parameter: STORE_IMAGE_TASK_PAGE_SIZE_PARAMETER,
             published: STORE_IMAGE_TASK_PAGE_SIZE_RANGE,
+        },
+    },
+    // The AMI RECYCLE BIN report names the parameter in the form the CLI spells it
+    // ([`crate::state::RECYCLE_BIN_PAGE_SIZE_PARAMETER`]) and states the whole window of page
+    // sizes it serves ([`crate::state::IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE`], the `@range` its own
+    // `ListImagesInRecycleBinMaxResults` publishes), echoing no part of the request, under EC2's
+    // generic invalid-request code. The sentence states both bounds, so it is this read's answer
+    // whichever end the value fell outside.
+    RecordedPageSizeRefusal {
+        input_shape: "ListImagesInRecycleBinRequest",
+        below_smallest_code: INVALID_REQUEST,
+        above_largest_code: INVALID_REQUEST,
+        wording: PageSizeWording::SpecifyValueWithinRange {
+            parameter: crate::state::RECYCLE_BIN_PAGE_SIZE_PARAMETER,
+            published: crate::state::IMAGE_RECYCLE_BIN_PAGE_SIZE_RANGE,
         },
     },
     // The EGRESS-ONLY internet gateway read is refused by the core parameter validator, which

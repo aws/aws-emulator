@@ -16,7 +16,8 @@
 //! The recorded traffic has EC2 serving exactly that: a version created with an
 //! `InstanceMarketOptions.MarketType` of `Spot` against its declared catalog, reported back
 //! with that very spelling, and a `Placement.Tenancy` outside its own catalog stored as given —
-//! where the same tenancy on a LAUNCH is refused `InvalidTenancy`. An instance type outside the
+//! where the same tenancy on a LAUNCH is refused for that parameter's value. An instance type
+//! outside the
 //! published catalog is stored too and reported as a finding besides
 //! ([`crate::state::launch_template_warning`]).
 //!
