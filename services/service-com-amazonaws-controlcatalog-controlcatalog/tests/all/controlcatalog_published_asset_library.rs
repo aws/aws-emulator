@@ -80,19 +80,24 @@ const PUBLISHED_PARAGRAPHS: &[(&str, &str, &str)] = &[
 /// published ARN carries.
 ///
 /// The library publishes records under every objective it publishes, and this project
-/// serves the set it records for an objective. For the entry below it records none: the
-/// library's own identifiers and paragraphs for the records under that objective are not
+/// serves the set it records for an objective. For the entries below it records none: the
+/// library's own identifiers and paragraphs for the records under those objectives are not
 /// held by this project, and `Arn`, `Name` and `Description` are all `@required` on a
 /// common-control summary
 /// (`smithy_query(query="shape", shape="CommonControlSummary",
 /// model_path="services/service-com-amazonaws-controlcatalog-controlcatalog/smithy-model/com-amazonaws-controlcatalog-controlcatalog.json")`),
-/// so no record of that set has anything to be served with. The OBJECTIVE itself is served,
-/// because its own published identity and paragraph are known and a client joins on the
+/// so no record of such a set has anything to be served with. The OBJECTIVE itself is
+/// served, because its own published identity and name are known and a client joins on the
 /// objective ARN a recorded page carries, so a listing narrowed to it answers with no
 /// records — which is what the suites that walk every objective's set read this census for.
-/// `pub(crate)`: one census for this target, so the suites agree on which objective it is.
-pub(crate) const OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET: &[&str] =
-    &["710tiwdcbaqxcewwfhpfu40xx"];
+/// `pub(crate)`: one census for this target, so the suites agree on which objectives these
+/// are.
+pub(crate) const OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET: &[&str] = &[
+    // Incident metrics and continuous improvement
+    "710tiwdcbaqxcewwfhpfu40xx",
+    // Privacy Laws
+    "b6m4bg3ob2ykcngfb5w31or7t",
+];
 
 /// Does [`OBJECTIVES_WITH_NO_RECORDED_COMMON_CONTROL_SET`] name the objective `arn`?
 pub(crate) fn serves_no_common_control_set(arn: &str) -> bool {
@@ -115,8 +120,6 @@ pub(crate) fn serves_no_common_control_set(arn: &str) -> bool {
 /// `pub(crate)`: one census for this target, so the suites agree on which domains these
 /// are.
 pub(crate) const DOMAINS_WITH_NO_RECORDED_OBJECTIVE_SET: &[&str] = &[
-    // Legal
-    "1yz9ep0ymkt1vufn0y3kyyhzv",
     // Vendor and supply chain management
     "22ctir35fm1yojdh1sr4iucq7",
     // Network security

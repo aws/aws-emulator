@@ -1796,6 +1796,27 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
         "Legal",
         "This control domain focuses on legal matters encompassing practices, systems, or actions that are in accordance with established laws and regulations.",
         &[
+            // The library publishes the laws and regulations that protect a person's own
+            // data as an objective of THIS domain, under the identifier recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below and under the name recorded with it. Its
+            // paragraph is recorded only as far as the clause below — a recorded
+            // `ListObjectives` response quotes this entry as `{'Arn':
+            // '…objective/b6m4bg3ob2ykcngfb5w31or7t', 'Description': "This control
+            // objective focuses on regulations and laws to protect individuals' personal
+            // data …", 'Domain': {'Name': 'Legal'}, 'Name': 'Privacy Laws'}`, clipped
+            // there (quoted in
+            // `issues/things-that-now-work/20261229T143057Z-controlcatalog-list-operations-serve-a-catalog-whose-contents.md`)
+            // — so the entry carries that clause as the library writes it and nothing
+            // invented after it, and the rest of the paragraph is simply not held. The
+            // records published UNDER it are not held either, so it publishes none here;
+            // the objective itself is served, because a client joins on the objective ARN a
+            // recorded page carries.
+            (
+                "privacy-laws",
+                "Privacy Laws",
+                "This control objective focuses on regulations and laws to protect individuals' personal data",
+                &[],
+            ),
             (
                 "compliance-management",
                 "Compliance management",
@@ -2062,6 +2083,9 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         "crisis-and-emergency-management",
         "3s5p8yvz8hb972himz4wdvag5",
     ),
+    // The objective the library publishes under the legal domain for the regulations and
+    // laws that protect a person's own data, which it publishes as "Privacy Laws".
+    (OBJECTIVE, "privacy-laws", "b6m4bg3ob2ykcngfb5w31or7t"),
     // The common controls published under the `asset-inventory-management` objective.
     (
         COMMON_CONTROL,

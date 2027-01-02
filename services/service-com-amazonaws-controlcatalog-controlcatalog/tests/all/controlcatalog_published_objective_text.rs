@@ -75,6 +75,8 @@ const DATA_PROTECTION: &str = "884eyhr622uy73h6i1mjb9lfb";
 const SECURE_DEVELOPMENT_LIFECYCLE: &str = "eyrstdrz8kmo28x5j8vgal6au";
 /// The published identifier of the incident management domain.
 const INCIDENT_MANAGEMENT: &str = "acslzu9jr992jv4hjejegjnf0";
+/// The published identifier of the legal domain.
+const LEGAL: &str = "1yz9ep0ymkt1vufn0y3kyyhzv";
 
 /// The published identifier of the objective the catalog publishes the investigation of an
 /// incident under, and the common controls this project publishes beneath it: the records
@@ -82,7 +84,7 @@ const INCIDENT_MANAGEMENT: &str = "acslzu9jr992jv4hjejegjnf0";
 /// analysis it performs on it and the remediation it implements afterwards.
 const INCIDENT_INVESTIGATION: &str = "h9ksc6g04mhzx2ewthrtktco";
 
-/// The published objectives this project holds the identity of, spanning four published
+/// The published objectives this project holds the identity of, spanning five published
 /// domains and both objectives whose published paragraph this project holds and objectives
 /// it does not.
 const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
@@ -297,6 +299,22 @@ const PUBLISHED_OBJECTIVES: &[PublishedObjective] = &[
              appropriate security personnel and communicating security incidents to \
              relevant stakeholders to improve risk management, take necessary response \
              actions, and track incident progress to help determine business impacts.",
+        ),
+    },
+    // The objective the publication puts under the legal domain for the laws that protect
+    // a person's own data. A recorded page quotes its paragraph only as far as the clause
+    // below, so that clause is what it is served with and nothing is written after it: the
+    // words are the publication's, and the rest of its paragraph is not held here. Source:
+    // the recorded `ListObjectives` response quoted in
+    // `issues/things-that-now-work/20261229T143057Z-controlcatalog-list-operations-serve-a-catalog-whose-contents.md`,
+    // which carries this entry's ARN, name, domain and the opening of its paragraph.
+    PublishedObjective {
+        identifier: "b6m4bg3ob2ykcngfb5w31or7t",
+        domain: LEGAL,
+        name: "Privacy Laws",
+        paragraph: Some(
+            "This control objective focuses on regulations and laws to protect \
+             individuals' personal data",
         ),
     },
 ];

@@ -77,6 +77,19 @@ struct PublishedControl {
 /// Every control the catalog publishes over an AWS Amplify managed rule.
 const PUBLISHED_AMPLIFY_CONTROLS: &[PublishedControl] = &[
     PublishedControl {
+        rule: "AMPLIFY_APP_DESCRIPTION",
+        identifier: "pl1lpcd204c8np1bsci4l62w",
+        designators: &["CONFIG.AMPLIFY.DT.1"],
+        name: "Checks if AWS Amplify apps have a description",
+        description: "Checks if AWS Amplify apps have a description. The rule is \
+                      NON_COMPLIANT if configuration.Description does not exist or is an \
+                      empty string.",
+        severity: "LOW",
+        parameter_requirement_summary: "NONE",
+        governed_resources: &["AWS::Amplify::App"],
+        release_time: 1_735_516_800.0,
+    },
+    PublishedControl {
         rule: "AMPLIFY_APP_BUILD_SPEC_CONFIGURED",
         identifier: "brk4o5s7o1kzh5lagir4189ov",
         designators: &["CONFIG.AMPLIFY.DT.8"],
@@ -329,8 +342,10 @@ async fn the_published_amplify_controls_are_served_under_their_published_identit
         .iter()
         .map(|row| row.release_time)
         .collect();
+    let distinct_instants: std::collections::BTreeSet<u64> =
+        instants.iter().map(|instant| instant.to_bits()).collect();
     assert!(
-        rules.len() >= 2 && instants[0] != instants[1],
+        rules.len() >= 2 && distinct_instants.len() >= 2,
         "case table: the rows must span several published rules and release instants, saw \
          {rules:?} at {instants:?}"
     );

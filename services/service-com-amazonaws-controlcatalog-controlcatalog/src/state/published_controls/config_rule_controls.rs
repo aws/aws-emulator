@@ -856,6 +856,34 @@ pub(super) const PUBLISHED_CONFIG_RULE_CONTROLS: &[ControlSeed] = &[
         implements: "maintain-an-asset-inventory",
         frameworks: NO_FRAMEWORK_ITEMS,
     },
+    ControlSeed {
+        slug: "amplify-app-description",
+        name: "Checks if AWS Amplify apps have a description",
+        description: "Checks if AWS Amplify apps have a description. The rule is \
+                      NON_COMPLIANT if configuration.Description does not exist or is an \
+                      empty string.",
+        behavior: DETECTIVE,
+        severity: LOW,
+        implementation_type: CONFIG_RULE,
+        implementation_identifier: Some("AMPLIFY_APP_DESCRIPTION"),
+        control_tower_identifier: None,
+        // The catalog publishes this control as the first of its detective controls over
+        // AWS Amplify, beside `CONFIG.AMPLIFY.DT.3` over the branch a deleted Git branch
+        // leaves behind and `CONFIG.AMPLIFY.DT.8` over the app's build specification.
+        designators: &["CONFIG.AMPLIFY.DT.1"],
+        scope: REGIONAL,
+        deployable_regions: GENERALLY_AVAILABLE_REGIONS,
+        parameters: NO_PARAMETERS,
+        governed_resources: &["AWS::Amplify::App"],
+        governed_providers: AWS,
+        // A description is what the inventory record of the app says the app is for, so
+        // this control implements the same common control as the catalog's other controls
+        // over the recorded, discoverable configuration of the software an account runs.
+        // Like every other row's, this is this table's own cross-walk for the control's
+        // subject rather than a mapping a recorded response states.
+        implements: "maintain-an-asset-inventory",
+        frameworks: NO_FRAMEWORK_ITEMS,
+    },
 ];
 
 /// The published catalog record of every control in this file that this catalog records
@@ -1044,5 +1072,12 @@ pub(super) const PUBLISHED_CONFIG_RULE_CATALOG_RECORDS: &[PublishedCatalogRecord
         slug: "amplify-app-build-spec-configured",
         identifier: "brk4o5s7o1kzh5lagir4189ov",
         release_time: Some(1_779_840_000),
+    },
+    // Released with the control over the branch a deleted Git branch leaves behind above,
+    // which carries the same instant: one release, one instant.
+    PublishedCatalogRecord {
+        slug: "amplify-app-description",
+        identifier: "pl1lpcd204c8np1bsci4l62w",
+        release_time: Some(1_735_516_800),
     },
 ];
