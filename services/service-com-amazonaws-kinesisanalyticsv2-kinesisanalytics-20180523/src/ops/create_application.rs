@@ -525,8 +525,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             maintenance_window_start: crate::state::DEFAULT_MAINTENANCE_WINDOW_START.to_string(),
             cloud_watch_logging_options,
             // A created application runs nothing: only a start gives it a job, and the id of
-            // that run is minted there.
+            // that run is minted there, under the name its code package declares.
             job_id: None,
+            job_name: None,
             conditional_token: Some(conditional_token),
             tags: tags
                 .into_iter()

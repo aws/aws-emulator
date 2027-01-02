@@ -168,6 +168,8 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             source_application: Some(capture.source.clone()),
             source_location: None,
             format: SNAPSHOT_FORMAT_CANONICAL.to_string(),
+            // The capture is still running, so the snapshot holds no state yet.
+            size_in_bytes: 0,
             // Tags are "one or more tags to assign to the snapshot" a caller asks for, and
             // this snapshot answers no request.
             tags: ::std::collections::BTreeMap::new(),

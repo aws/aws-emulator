@@ -528,21 +528,27 @@ pub struct OwedSavepointObject {
     pub due_at: Instant,
 }
 
-/// The savepoint metadata one export writes into the destination prefix: this service's
-/// record of the snapshot whose data was exported.
+/// The savepoint a completed capture holds: this service's record of the state a snapshot
+/// points at, as the operation `operation_id` wrote it.
 ///
 /// A savepoint is a directory whose metadata object "holds the savepoint's own record of the
-/// state it points at" ([`SAVEPOINT_METADATA_OBJECT`]), so what this object carries is that
-/// record, taken from the stored snapshot the export read: which snapshot it is, the
-/// application version its state came from, and the operation that wrote it. That is what a
-/// consumer of the export — an `ImportSnapshot` of the prefix, an archive, an audit of the
-/// keys the objects are encrypted under — can act on. The
-/// RUNNING STATE of an Apache Flink job is not part of it: this emulator runs no such job, and
-/// bytes invented for one would be a savepoint nothing could restore.
+/// state it points at" ([`SAVEPOINT_METADATA_OBJECT`]), so what a snapshot of this service
+/// holds is that record, derived from the stored snapshot: which snapshot it is, the
+/// application version its state came from, and the operation that wrote these bytes. That is
+/// what a consumer of an export of it — an `ImportSnapshot` of the prefix, an archive, an audit
+/// of the keys the objects are encrypted under — can act on. The RUNNING STATE of an Apache
+/// Flink job is not part of it: this emulator runs no such job, and bytes invented for one
+/// would be a savepoint nothing could restore.
 ///
-/// Derived entirely from stored state, so two reads of the same export's object hold the same
-/// document.
-fn exported_savepoint_document(snapshot: &EnhancedSnapshot, operation_id: &str) -> String {
+/// Derived entirely from stored state, so two reads of one snapshot's savepoint agree — which
+/// is what lets the snapshot's SIZE be read off it ([`captured_savepoint_size`]) and an export
+/// write the same document every time ([`exported_savepoint_document`]). Every operation id
+/// this store mints is written in one form of one length
+/// ([`super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State::mint_id`]), so the
+/// record an export rewrites under its own id is exactly as long as the one the capture left:
+/// the size a reader is given for a snapshot is the size of the savepoint object an export of
+/// it puts in the bucket, which is a number that client can fetch and check.
+fn captured_savepoint_record(snapshot: &EnhancedSnapshot, operation_id: &str) -> ::serde_json::Value {
     ::serde_json::json!({
         "SnapshotName": snapshot.name,
         "SnapshotArn": snapshot.arn,
@@ -559,7 +565,30 @@ fn exported_savepoint_document(snapshot: &EnhancedSnapshot, operation_id: &str) 
             .map(|source| source.application_version_id),
         "SnapshotOperationId": operation_id,
     })
-    .to_string()
+}
+
+/// How many bytes the savepoint a completed capture holds occupies
+/// ([`captured_savepoint_record`]).
+///
+/// "The size of the snapshot, in bytes. The value is 0 until the snapshot status is READY"
+/// (`SnapshotInfoDetails$SnapshotSizeInBytes`): the size is of the state the snapshot captured,
+/// so it is the length of the savepoint this service holds for that snapshot — the very bytes
+/// an export of it writes into the destination prefix — and not a number chosen for it. Read
+/// off stored state, so every read of one snapshot reports the same size.
+fn captured_savepoint_size(snapshot: &EnhancedSnapshot, operation_id: &str) -> i64 {
+    i64::try_from(
+        captured_savepoint_record(snapshot, operation_id)
+            .to_string()
+            .len(),
+    )
+    .unwrap_or(i64::MAX)
+}
+
+/// The savepoint metadata one export writes into the destination prefix: the snapshot's own
+/// savepoint record ([`captured_savepoint_record`]), written under the id of the export that
+/// wrote it, so a consumer of the objects knows which export left them there.
+fn exported_savepoint_document(snapshot: &EnhancedSnapshot, operation_id: &str) -> String {
+    captured_savepoint_record(snapshot, operation_id).to_string()
 }
 
 /// One operation performed on an enhanced snapshot.
@@ -664,6 +693,12 @@ pub struct EnhancedSnapshot {
     pub source_location: Option<S3PrefixLocation>,
     /// A `SnapshotFormat` enum value.
     pub format: String,
+    /// How many bytes the state this snapshot captured occupies: 0 while the capture is still
+    /// running, and the size of the savepoint the snapshot holds from the instant that capture
+    /// completes ([`captured_savepoint_size`]), which is the rule
+    /// `SnapshotInfoDetails$SnapshotSizeInBytes` states ("The value is 0 until the snapshot
+    /// status is READY").
+    pub size_in_bytes: i64,
     pub tags: BTreeMap<String, String>,
     /// Every operation performed on this snapshot, oldest first, so a walk of the log is in
     /// the order the operations were started on every call and a pagination token can resume
@@ -702,6 +737,11 @@ impl EnhancedSnapshot {
                 | SNAPSHOT_OPERATION_IMPORT
                 | SNAPSHOT_OPERATION_SYSTEM_CREATE => {
                     self.status = SNAPSHOT_READY.to_string();
+                    // "The value is 0 until the snapshot status is READY"
+                    // (`SnapshotInfoDetails$SnapshotSizeInBytes`): the capture is complete, so
+                    // the savepoint it wrote is what the snapshot is now sized by.
+                    let captured = captured_savepoint_size(self, &operation_id);
+                    self.size_in_bytes = captured;
                 }
                 // "The response returns the snapshot ARN with the DELETING status": the
                 // snapshot is gone once the delete completes.
@@ -788,11 +828,12 @@ impl EnhancedSnapshot {
             snapshot_creation_timestamp: self.creation_timestamp,
             runtime_environment: self.runtime_environment.clone(),
             // "The size of the snapshot, in bytes. The value is 0 until the snapshot status
-            // is READY" (`SnapshotInfoDetails$SnapshotSizeInBytes`). This emulator runs no
-            // Apache Flink job, so a snapshot of one captures no state data and its size is
-            // the member's modelled default: a size invented for data nothing wrote would be
-            // a number no reader could check.
-            snapshot_size_in_bytes: 0,
+            // is READY" (`SnapshotInfoDetails$SnapshotSizeInBytes`). Read off the snapshot,
+            // which is sized by the savepoint it holds at the instant its capture completed
+            // ([`captured_savepoint_size`]), so a snapshot still being captured reports the
+            // member's modelled default and one that has reached READY reports the state it
+            // holds.
+            snapshot_size_in_bytes: self.size_in_bytes,
             snapshot_encryption_configuration_description: self.encryption.clone(),
             snapshot_initiator: self.initiator.clone(),
             snapshot_initiator_operation: self.initiator_operation.clone(),
@@ -978,6 +1019,8 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             source_application: Some(source),
             source_location: None,
             format: SNAPSHOT_FORMAT_CANONICAL.to_string(),
+            // The capture is still running, so the snapshot holds no state yet.
+            size_in_bytes: 0,
             tags,
             operations: Vec::new(),
         };
@@ -1036,6 +1079,8 @@ impl super::ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
             source_application: None,
             source_location: Some(source.clone()),
             format,
+            // The import is still running, so the snapshot holds no state yet.
+            size_in_bytes: 0,
             tags,
             operations: Vec::new(),
         };

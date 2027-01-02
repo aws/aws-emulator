@@ -72,6 +72,9 @@ pub use encryption_at_rest::*;
 mod application_logs;
 pub use application_logs::*;
 
+mod package_job_name;
+pub use package_job_name::*;
+
 use ::aws_smithy_types::DateTime;
 
 use crate::ops::types::{
@@ -256,6 +259,12 @@ pub struct Application {
     /// what the job's own log events are about ([`application_logs`]); no member of this
     /// API reports it.
     pub job_id: Option<String>,
+    /// The NAME the job this application is RUNNING goes under, while it is running one: the
+    /// name its code package declares for the job that package defines
+    /// ([`package_job_name`]), else the application's own. Recorded when the run's lifecycle is
+    /// published, so the cancellation of a run names the job that run was, and dropped with the
+    /// run itself; no member of this API reports it.
+    pub job_name: Option<String>,
     /// The optimistic-concurrency token for the current version.
     pub conditional_token: Option<String>,
     pub tags: BTreeMap<String, String>,
@@ -296,6 +305,7 @@ impl Application {
         // else has taken its job down, so the id of that run names nothing from here on.
         if self.status != STATUS_RUNNING {
             self.job_id = None;
+            self.job_name = None;
         }
         self.last_update_timestamp = pending.due_wall;
         if let Some(op) = self

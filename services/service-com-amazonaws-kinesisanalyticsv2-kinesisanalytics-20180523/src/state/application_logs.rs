@@ -19,6 +19,12 @@
 //! operator, a record or a checkpoint is written: no such work runs here, so a line
 //! reporting one would report work nothing did.
 //!
+//! Each line is about a JOB, and names it as the job is named: an application's code package
+//! "defines the Apache Flink application", so the job the lines name is the one that package
+//! declares ([`super::package_job_name`]) and an application restarted from a new package
+//! writes lines naming the NEW package's job — which is the only evidence a client has that the
+//! restart brought up the code it deployed.
+//!
 //! # When the write happens
 //!
 //! The lifecycle transition the write belongs to is one the CLOCK owes
@@ -109,6 +115,9 @@ pub fn publish_job_events_when_due<Eng: Send + Sync + 'static>(
     };
     let starts_a_job = pending.to_status == super::STATUS_RUNNING;
     let running_job = application.job_id.clone();
+    // The name the run in force was going under, so the line that reports its end names the
+    // job it was — which is the PREVIOUS package's job when a restart replaces the package.
+    let ended_job_name = application.job_name.clone();
 
     // A transition that brings the application to RUNNING runs a NEW job: the one in force,
     // if the application was restarted rather than started, is cancelled first and the new
@@ -148,11 +157,54 @@ pub fn publish_job_events_when_due<Eng: Send + Sync + 'static>(
             .saturating_duration_since(Instant::now())
             .saturating_add(DUE_SLACK);
         ::tokio::time::sleep(wait).await;
-        publish_now(&*engine, &callback, &name, &events).await;
+        // The job a starting run IS: the one the application's code package defines, read out
+        // of that package with no guard held.
+        let declared = declared_job_name(&*engine, &callback, &name).await;
+        publish_now(
+            &*engine,
+            &callback,
+            &name,
+            &events,
+            ended_job_name.as_deref(),
+            declared.as_deref(),
+        )
+        .await;
         if let Some(state) = super::service_state(&*engine) {
             state.lock().finish_job_log_publisher();
         }
     });
+}
+
+/// The name the code package `name` runs declares for its job, or `None` when the application
+/// holds no readable package or that package declares none.
+///
+/// The code location and the Region it is addressed in are read off the STORED application —
+/// the package the application runs now, at the object version its configuration names — and
+/// the package itself is fetched with the guard released ([`super::package_job_name`]).
+async fn declared_job_name<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    callback: &EmbeddedEmulator,
+    name: &str,
+) -> Option<String> {
+    let (region, code) = {
+        let state = super::service_state(engine)?;
+        let store = state.lock();
+        let application = store.applications.get(name)?;
+        let region = ::service_common::arn::parse(&application.arn)
+            .map(|arn| arn.region.to_string())
+            .unwrap_or_default();
+        let code = application
+            .configuration
+            .as_ref()
+            .and_then(|configuration| {
+                configuration
+                    .application_code_configuration_description
+                    .as_ref()
+            })
+            .and_then(|code| code.code_content_description.clone());
+        (region, code)
+    };
+    super::package_job_name::job_name_declared_by_package(callback, &region, code.as_ref()).await
 }
 
 /// Materialise what the clock owes `name` and write `events` into the streams the
@@ -163,11 +215,17 @@ pub fn publish_job_events_when_due<Eng: Send + Sync + 'static>(
 /// writes exactly what a read of the same instant would have written; the destinations and
 /// the verbosity are read AFTER it, so the lines go to the streams the application's current
 /// options name rather than to the ones they named when the transition began.
+///
+/// `declared` is the job name the application's code package declares, which the run that is
+/// STARTING goes under; `ended` is the name the run that is ending was going under. An
+/// application whose package declares no name runs a job named for the application itself.
 async fn publish_now<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
     name: &str,
     events: &[(JobEvent, String)],
+    ended: Option<&str>,
+    declared: Option<&str>,
 ) {
     let Some(state) = super::service_state(engine) else {
         return;
@@ -178,7 +236,20 @@ async fn publish_now<Eng: Send + Sync + 'static>(
         let Some(application) = store.applications.get(name) else {
             return;
         };
-        publishable_lines(application, events)
+        let running = declared.unwrap_or(application.name.as_str()).to_string();
+        // A run the store recorded no name for is named as an application's job is named when
+        // its package declares nothing: for the application itself. Never for the job that is
+        // coming up, which is a different run.
+        let ended = ended.unwrap_or(application.name.as_str());
+        let lines = publishable_lines(application, events, ended, &running);
+        // The run that started is going under that name: recorded on the application, so the
+        // line that later reports its end names the job it was.
+        if events.iter().any(|(event, _)| *event == JobEvent::Submitted) {
+            if let Some(application) = store.applications.get_mut(name) {
+                application.job_name = Some(running);
+            }
+        }
+        lines
     };
     for (region, log_group, log_stream, records) in published {
         ::service_common::cloudwatch_logs::delivered_into_held_group_over(
@@ -201,13 +272,21 @@ async fn publish_now<Eng: Send + Sync + 'static>(
 fn publishable_lines(
     application: &Application,
     events: &[(JobEvent, String)],
+    ended: &str,
+    running: &str,
 ) -> Vec<(String, String, String, Vec<String>)> {
     if !publishes_info_lines(application) {
         return Vec::new();
     }
     let records: Vec<String> = events
         .iter()
-        .map(|(event, job_id)| log_event_document(application, *event, job_id))
+        .map(|(event, job_id)| {
+            let job_name = match event {
+                JobEvent::Canceled => ended,
+                JobEvent::Submitted | JobEvent::Running => running,
+            };
+            log_event_document(application, *event, job_id, job_name)
+        })
         .collect();
     application
         .cloud_watch_logging_options
@@ -250,32 +329,32 @@ fn publishes_info_lines(application: &Application) -> bool {
 /// Every member is read off the stored application or off the job the event is about — the
 /// application's own ARN and the version it runs, the logger and the location the line comes
 /// from, and the job's id — so a client parsing the stream reads this emulator's state back
-/// rather than anything a request carried.
-fn log_event_document(application: &Application, event: JobEvent, job_id: &str) -> String {
+/// rather than anything a request carried. The job the line is ABOUT is named as the job is
+/// (`job_name`): the name its code package declares for it ([`super::package_job_name`]).
+fn log_event_document(
+    application: &Application,
+    event: JobEvent,
+    job_id: &str,
+    job_name: &str,
+) -> String {
     let (logger, location, thread, message) = match event {
         JobEvent::Submitted => (
             DISPATCHER_LOGGER,
             DISPATCHER_LOCATION,
             DISPATCHER_THREAD,
-            format!("Received JobGraph submission {job_id} ({}).", application.name),
+            format!("Received JobGraph submission {job_id} ({job_name})."),
         ),
         JobEvent::Running => (
             EXECUTION_GRAPH_LOGGER,
             EXECUTION_GRAPH_LOCATION,
             EXECUTION_GRAPH_THREAD,
-            format!(
-                "Job {} ({job_id}) switched from state CREATED to RUNNING.",
-                application.name
-            ),
+            format!("Job {job_name} ({job_id}) switched from state CREATED to RUNNING."),
         ),
         JobEvent::Canceled => (
             EXECUTION_GRAPH_LOGGER,
             EXECUTION_GRAPH_LOCATION,
             EXECUTION_GRAPH_THREAD,
-            format!(
-                "Job {} ({job_id}) switched from state RUNNING to CANCELED.",
-                application.name
-            ),
+            format!("Job {job_name} ({job_id}) switched from state RUNNING to CANCELED."),
         ),
     };
     ::serde_json::json!({

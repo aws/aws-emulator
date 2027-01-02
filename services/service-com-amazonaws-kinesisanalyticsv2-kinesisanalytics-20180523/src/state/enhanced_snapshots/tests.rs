@@ -25,7 +25,9 @@
 //! 5. both operations that name an Amazon S3 location RESOLVE that location's bucket where
 //!    Amazon S3 holds it, so a location naming a bucket the object store does not hold, or a
 //!    `BucketARN` that names no bucket at all, is refused HTTP 400 `InvalidArgumentException`
-//!    and leaves nothing stored.
+//!    and leaves nothing stored;
+//! 6. a snapshot reports the size of the state it captured: 0 while the capture is still
+//!    running, and the size of the savepoint the snapshot holds from the instant it is READY.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -791,5 +793,135 @@ async fn a_snapshot_location_is_resolved_where_the_object_store_holds_its_bucket
                 "case {case:?}: a refused import must store no snapshot, got {status} {described}"
             );
         }
+    }
+}
+
+/// RULE 6: a snapshot's reported size is 0 while its capture is still running and the size of
+/// the state it captured from the instant that capture completes — so it is read off what the
+/// snapshot HOLDS and is not a number chosen for it.
+///
+/// The rows span what the rule generalises over: WHICH operation minted the snapshot (each of
+/// the two that mint one under a name the caller chose) and how much state the capture holds,
+/// which the rows vary through the snapshot the savepoint is of — a bigger record is a bigger
+/// size. Every row is read twice once READY, because a size that moved between reads would be
+/// decided by the reading rather than by the state, and every row is EXPORTED, because the
+/// number only means something if it is the length of the savepoint object a client can then
+/// fetch out of the bucket.
+#[tokio::test]
+async fn a_snapshot_is_sized_by_the_state_it_holds_once_it_is_ready() {
+    let case = "snapshot sizes";
+    let router = router_with_s3();
+    create_bucket(&router, BUCKET).await;
+    // The savepoint an imported row reads: an import resolves its source before it stores
+    // anything, so the prefix it names has to hold one.
+    stage_object(&router, BUCKET, "savepoints/_metadata").await;
+    let application = "sized-snapshots";
+    running_enhanced_application(&router, case, application).await;
+
+    // (case, the operation that mints it, the name the savepoint is recorded under)
+    let rows: [(&str, &str, &str); 4] = [
+        ("a created snapshot", "CreateSnapshot", "sized-create"),
+        (
+            "a created snapshot holding more state",
+            "CreateSnapshot",
+            "sized-create-with-a-considerably-longer-name",
+        ),
+        ("an imported snapshot", "ImportSnapshot", "sized-import"),
+        (
+            "an imported snapshot holding more state",
+            "ImportSnapshot",
+            "sized-import-with-a-considerably-longer-name",
+        ),
+    ];
+
+    let mut sizes: Vec<(&str, i64)> = Vec::new();
+    for (index, (row, operation, snapshot)) in rows.into_iter().enumerate() {
+        let body = match operation {
+            "CreateSnapshot" => {
+                json!({"ApplicationName": application, "SnapshotName": snapshot})
+            }
+            _ => import_body(snapshot, "savepoints/"),
+        };
+        let (status, minted) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: {operation} must be served, got {status} {minted}"
+        );
+
+        // While the capture is still running the snapshot holds no state, which is the size the
+        // member reports. A host slow enough to settle it first reports the size it then holds.
+        let captured = snapshot_details(&router, case, snapshot).await;
+        if captured["SnapshotStatus"].as_str() != Some("READY") {
+            assert_eq!(
+                captured["SnapshotSizeInBytes"].as_i64(),
+                Some(0),
+                "case {row:?}: a snapshot still being captured holds no state, got {captured}"
+            );
+        }
+
+        let ready = await_snapshot_status(&router, case, snapshot, "READY").await;
+        let size = ready["SnapshotSizeInBytes"].as_i64().unwrap_or_default();
+        assert!(
+            size > 0,
+            "case {row:?}: a READY snapshot reports the size of the state it holds, got {ready}"
+        );
+        // Read again: the size is the snapshot's, so it does not move between reads.
+        let re_read = snapshot_details(&router, case, snapshot).await;
+        assert_eq!(
+            re_read["SnapshotSizeInBytes"].as_i64(),
+            Some(size),
+            "case {row:?}: the size must not move between reads, got {re_read} after {size}"
+        );
+
+        // The size is of REAL bytes: an export of the snapshot puts the savepoint it holds in
+        // the bucket, and what the object store heads back for that object is the size the
+        // snapshot reported.
+        let key_prefix = format!("exports/sized-{index}/");
+        let (status, exported) = call(
+            &router,
+            "ExportSnapshot",
+            &export_to(snapshot, &bucket_arn(BUCKET), &key_prefix),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: ExportSnapshot must be served, got {status} {exported}"
+        );
+        let export_operation = exported["SnapshotOperationId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let details =
+            await_snapshot_operation(&router, case, snapshot, &export_operation, "SUCCESSFUL")
+                .await;
+        let reported = details["SnapshotDestinationLocationDescription"]["S3PrefixLocation"]
+            ["ExportedPrefix"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let metadata = savepoint_metadata_key(&reported);
+        assert!(
+            object_is_held(&router, BUCKET, &metadata).await,
+            "case {row:?}: expected the export to have written {metadata} into {BUCKET}"
+        );
+        let length = object_content_length(&router, BUCKET, &metadata).await;
+        assert_eq!(
+            length, size,
+            "case {row:?}: the snapshot's size is the length of the savepoint a client fetches, \
+             got {length} for a snapshot reporting {size}"
+        );
+        sizes.push((row, size));
+    }
+
+    // The size follows the state: within each pair, the snapshot holding the bigger record
+    // reports the bigger size.
+    for pair in sizes.chunks(2) {
+        let [(smaller, small), (larger, large)] = pair else {
+            continue;
+        };
+        assert!(
+            large > small,
+            "case {larger:?}: expected a bigger size than {smaller:?}, got {large} after {small}"
+        );
     }
 }

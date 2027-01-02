@@ -26,6 +26,11 @@ aws-sdk-s3 = { version = "1", default-features = false }
 # encryption configuration, over the emulator's own in-process transport
 # (`crate::state::encryption_at_rest`).
 aws-sdk-kms = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# `zip`, for the ONE read of a code package an application runs: a `ZIPFILE` package is an
+# archive of the program's files, and the job that program defines is named inside it
+# (`crate::state::package_job_name`). The same zip implementation this workspace already reads
+# those archives with; `deflate` is the one compression a package is written with.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
