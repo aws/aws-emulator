@@ -14,7 +14,7 @@
 
 use crate::ops::types::{
     CaseEvaluatorResult, CaseCriterion, ControlSource, ExperimentCaseResult, ExperimentEvaluator,
-    ExperimentRule, ExperimentTarget, ReportedRunInfo, RunMetric, TargetConfig, TargetDefinition,
+    ExperimentRule, ExperimentTarget, ReportedRunInfo, RunMetric,
 };
 
 use super::{StoredExperiment, StoredExperimentRun};
@@ -301,14 +301,16 @@ pub fn reported_run_rejection(info: &ReportedRunInfo, target: &ExperimentTarget)
     // judged per report ([`results_rejection`]), the rule half as the rule is taken up, which
     // is the call that declares it.
     if let Some(rule) = &info.rule {
-        if let Some(reason) =
-            rule_evaluator_rejection(rule, info.evaluators.as_deref().unwrap_or_default())
-        {
+        if let Some(reason) = rule_evaluator_rejection(
+            rule,
+            info.evaluators.as_deref().unwrap_or_default(),
+            REPORTED_RULE_MEMBER,
+        ) {
             return Some(reason);
         }
     }
     if let Some(run_target) = &info.target {
-        if !same_target_kind(run_target, target) {
+        if !super::same_target_kind(run_target, target) {
             return Some(RUN_TARGET_KIND_MISMATCH.to_string());
         }
     }
@@ -326,19 +328,10 @@ pub fn reported_run_rejection(info: &ReportedRunInfo, target: &ExperimentTarget)
     None
 }
 
-/// Whether a run's target is the same KIND of target as the experiment's own.
-fn same_target_kind(run_target: &TargetConfig, target: &ExperimentTarget) -> bool {
-    matches!(
-        (run_target, &target.definition),
-        (
-            TargetConfig::agentCoreRuntime(_),
-            TargetDefinition::agentCoreRuntime(_)
-        ) | (
-            TargetConfig::httpsEndpoint(_),
-            TargetDefinition::httpsEndpoint(_)
-        ) | (TargetConfig::Custom(_), TargetDefinition::Custom(_))
-    )
-}
+/// Where the rule of a REPORTED run sits in that call's input, which is what a refusal naming
+/// one of the rule's own members states the path from
+/// (`PutExperimentRunResultsInput$run` carries `run.rule`).
+const REPORTED_RULE_MEMBER: &str = "run.rule";
 
 /// The message a rule naming an evaluator the run does not declare carries: the member of the
 /// rule that named it, and the evaluator id it named — both read off the request, with the rest
@@ -348,10 +341,10 @@ fn same_target_kind(run_target: &TargetConfig, target: &ExperimentTarget) -> boo
 /// evaluators", so the refusal states WHICH member of the rule named an evaluator the run has
 /// not got, the way this service's other member-level refusals do
 /// ([`result_item_rejection`]).
-fn rule_evaluator_unknown_message(member: &str, evaluator_id: &str) -> String {
+fn rule_evaluator_unknown_message(rule_member: &str, member: &str, evaluator_id: &str) -> String {
     format!(
-        "RULE_EVALUATOR_UNKNOWN: run.rule.{member} names evaluator '{evaluator_id}', which is \
-         not one of the run's evaluators"
+        "RULE_EVALUATOR_UNKNOWN: {rule_member}.{member} names evaluator '{evaluator_id}', which \
+         is not one of the run's evaluators"
     )
 }
 
@@ -366,9 +359,10 @@ fn rule_evaluator_unknown_message(member: &str, evaluator_id: &str) -> String {
 /// The ids the run declares are collected ONCE and each name is then resolved against that set,
 /// so the work is the sum of what the request carries rather than the product of its rule and
 /// its evaluator list.
-fn rule_evaluator_rejection(
+pub(super) fn rule_evaluator_rejection(
     rule: &ExperimentRule,
     evaluators: &[ExperimentEvaluator],
+    rule_member: &str,
 ) -> Option<String> {
     let declared: ::std::collections::HashSet<&str> = evaluators
         .iter()
@@ -378,6 +372,7 @@ fn rule_evaluator_rejection(
         let CaseCriterion::Evaluator(criterion) = criterion;
         if !declared.contains(criterion.evaluator_id.as_str()) {
             return Some(rule_evaluator_unknown_message(
+                rule_member,
                 &format!("caseCriteria[{index}].evaluator"),
                 &criterion.evaluator_id,
             ));
@@ -387,6 +382,7 @@ fn rule_evaluator_rejection(
         if let RunMetric::evaluatorAverage(measured) = &gate.metric {
             if !declared.contains(measured.evaluator_id.as_str()) {
                 return Some(rule_evaluator_unknown_message(
+                    rule_member,
                     &format!("gates[{index}].metric.evaluatorAverage"),
                     &measured.evaluator_id,
                 ));

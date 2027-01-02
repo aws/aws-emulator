@@ -88,6 +88,7 @@ pub mod put_experiment_run_results_types;
 pub mod put_intelligence_configuration_types;
 pub mod search_principals_types;
 pub mod shared_types;
+pub mod start_experiment_run_types;
 pub mod start_telemetry_query_session_types;
 pub mod stop_experiment_run_types;
 pub mod start_telemetry_query_types;
@@ -254,6 +255,8 @@ pub use put_intelligence_configuration_types::*;
 pub use search_principals_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_experiment_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_telemetry_query_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

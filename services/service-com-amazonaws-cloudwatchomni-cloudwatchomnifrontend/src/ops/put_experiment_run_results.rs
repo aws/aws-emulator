@@ -427,7 +427,7 @@ fn fresh_summary(
         status: crate::state::RUN_STATUS_RUNNING.to_string(),
         status_reason: None,
         producer_kind: Some(info.producer.kind.clone()),
-        target_version: info.target.as_ref().and_then(target_version),
+        target_version: info.target.as_ref().and_then(crate::state::target_version),
         dataset_source: Some(info.dataset.source.clone()),
         dataset_id: info.dataset.id.clone(),
         dataset_name: info.dataset.name.clone(),
@@ -455,16 +455,6 @@ fn fresh_summary(
         passed: None,
         created_at: at,
         completed_at: None,
-    }
-}
-
-/// `ExperimentRunSummary$targetVersion` — "The version of the run's target", as the run's own
-/// target configuration declares it.
-fn target_version(target: &TargetConfig) -> Option<String> {
-    match target {
-        TargetConfig::agentCoreRuntime(runtime) => runtime.version.clone(),
-        TargetConfig::httpsEndpoint(endpoint) => endpoint.version.clone(),
-        TargetConfig::Custom(custom) => custom.version.clone(),
     }
 }
 

@@ -374,8 +374,9 @@ pub fn mint_experiment_id() -> String {
 /// The alphabet is Crockford's — the digits, then the uppercase letters with `I`, `L`, `O`
 /// and `U` left out, which is the alphabet the 26-character identifiers of this form are
 /// written in — and every one of its symbols is inside the `[0-9A-Z]` class
-/// `ExperimentId`'s pattern admits.
-fn base32_upper(mut value: u128) -> String {
+/// `ExperimentId`'s pattern admits. Reached by the run ids the service mints as well
+/// ([`super::mint_hosted_run_id`]), which `ExperimentRunId` gives the same form.
+pub(super) fn base32_upper(mut value: u128) -> String {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     if value == 0 {
         return "0".to_string();

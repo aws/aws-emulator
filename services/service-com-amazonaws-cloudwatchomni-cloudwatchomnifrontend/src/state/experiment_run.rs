@@ -199,6 +199,13 @@ pub struct ReportedRun {
     /// operation is `@idempotent`, and the run remembers the most recent
     /// [`REPORTED_CALL_MEMORY`] accepted calls, oldest first out.
     pub result_tokens: ::std::collections::VecDeque<(String, ReportedCaseWrites)>,
+    /// The `clientToken` of the `StartExperimentRun` call that STARTED this run, when it
+    /// carried one — "Repeated requests with the same token return the original run instead of
+    /// starting another" (`StartExperimentRunInput$clientToken`).
+    ///
+    /// Held on the run the token started rather than in a map beside the experiment, so the
+    /// token is released exactly when that run is, and a retry is answered with the run itself.
+    pub start_token: Option<String>,
 }
 
 /// How many accepted `PutExperimentRunResults` calls one run remembers the `clientToken` of.
@@ -321,8 +328,13 @@ pub fn experiment_run_details(
         metadata: summary.metadata.clone(),
         description: summary.description.clone(),
         trace_stats: summary.trace_stats.clone(),
-        // "Hosted runs only" (`ExperimentRunDetails$batchEvaluation`): a reported run is run
-        // by the producer's own code, so there is no batch evaluation to report progress of.
+        // "The progress of the hosted run's batch evaluation. Hosted runs only"
+        // (`ExperimentRunDetails$batchEvaluation`): a reported run is run by the producer's own
+        // code, so there is no batch evaluation to report progress of; a hosted run's progress
+        // is the AgentCore batch evaluation's own, and its ARN is "Absent until AgentCore
+        // accepts the start of the hosted run" (`BatchEvaluationProgress$batchEvaluationArn`) —
+        // so nothing is reported here for a run no batch evaluation has been accepted for,
+        // rather than counts no evaluation produced.
         batch_evaluation: None,
         summary: Some(super::case_summary(run)),
         metrics: Some(super::evaluator_metrics(run)),

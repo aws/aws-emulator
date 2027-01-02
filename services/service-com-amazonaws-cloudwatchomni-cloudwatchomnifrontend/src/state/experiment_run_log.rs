@@ -148,8 +148,14 @@ pub fn run_record(
     }
     state("target.name", text(experiment.target.name.as_ref()));
     if let Some(target) = &detail.target {
-        state("target.kind", Some(target_kind(target).into()));
-        state("target.version", text(target_version(target).as_ref()));
+        state(
+            "target.kind",
+            Some(super::target_config_member(target).into()),
+        );
+        state(
+            "target.version",
+            text(super::target_version(target).as_ref()),
+        );
         state("target.endpoint", text(target_endpoint(target).as_ref()));
     }
     if let Some(dataset) = &detail.dataset {
@@ -268,33 +274,14 @@ fn text(value: Option<&String>) -> Option<::serde_json::Value> {
 /// declared for that target, and where it was reached when the kind names an address.
 fn target_record(target: &TargetConfig) -> ::serde_json::Value {
     let mut stated = ::serde_json::Map::new();
-    stated.insert("kind".to_string(), target_kind(target).into());
-    if let Some(version) = target_version(target) {
+    stated.insert("kind".to_string(), super::target_config_member(target).into());
+    if let Some(version) = super::target_version(target) {
         stated.insert("version".to_string(), version.into());
     }
     if let Some(endpoint) = target_endpoint(target) {
         stated.insert("endpoint".to_string(), endpoint.into());
     }
     ::serde_json::Value::Object(stated)
-}
-
-/// Which kind of target a run tested, as `TargetConfig` names its members.
-fn target_kind(target: &TargetConfig) -> &'static str {
-    match target {
-        TargetConfig::agentCoreRuntime(_) => "agentCoreRuntime",
-        TargetConfig::httpsEndpoint(_) => "httpsEndpoint",
-        TargetConfig::Custom(_) => "custom",
-    }
-}
-
-/// `ExperimentRunSummary$targetVersion` — "The version of the run's target", as the run's own
-/// target configuration declares it.
-fn target_version(target: &TargetConfig) -> Option<String> {
-    match target {
-        TargetConfig::agentCoreRuntime(runtime) => runtime.version.clone(),
-        TargetConfig::httpsEndpoint(endpoint) => endpoint.version.clone(),
-        TargetConfig::Custom(custom) => custom.version.clone(),
-    }
 }
 
 /// Where the run's target was reached: the AgentCore endpoint it is published at, the URL it

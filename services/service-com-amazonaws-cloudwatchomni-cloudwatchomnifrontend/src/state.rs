@@ -1820,6 +1820,20 @@ pub use experiment_run_report::{
     RUN_SOURCE_REPORTED, RUN_TARGET_KIND_MISMATCH, RUN_TERMINAL,
 };
 
+/// What a HOSTED run is, and what a request to START one is judged by: the kind of target the
+/// service can run itself, the published dataset version it tests, the control such a run may
+/// be compared with, and the run id the service mints for one. It lives beside the run record
+/// for the same reason the rules a REPORT is judged by do.
+mod experiment_run_hosted;
+
+pub use experiment_run_hosted::{
+    hosted_run_rejection, hosted_target_unsupported_message, mint_hosted_run_id, same_target_kind,
+    target_config_member, target_definition_member, target_mismatch_message, target_version,
+    DATASET_VERSION_NOT_PUBLISHED, DATASET_VERSION_REQUIRED, DRAFT_DATASET_VERSION,
+    HOSTED_RUN_ID_PREFIX, HOSTED_RUN_ID_SUFFIX_LENGTH, RULE_CONTROL_REQUIRED, RUN_SOURCE_HOSTED,
+    TARGET_AGENT_CORE_RUNTIME, TARGET_CUSTOM, TARGET_HTTPS_ENDPOINT,
+};
+
 /// The RULE a run is judged by: the hash that identifies its content, and the gates a
 /// completion checks it against — its own, plus the one the service applies to a rule that
 /// bounds the unscored share in no other way.
