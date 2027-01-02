@@ -670,7 +670,7 @@ impl Interpreter<'_> {
         }
         // The branches ran CONCURRENTLY, so the events they recorded are interleaved in
         // the history rather than blocked one branch at a time.
-        if let Some(moved) = self.interleave_branch_events(&mut units) {
+        if let Some(moved) = self.interleave_branch_events(&mut units, true) {
             // The merge MOVED the ids of the events it reordered, so every diagnosis one
             // of these branches worded is worded again from the id the history now holds
             // its event under ([`super::Renumbered`]) — the one a failing branch is
@@ -832,7 +832,24 @@ impl Interpreter<'_> {
     /// answer reports ([`super::Renumbered`]): a sentence worded around one of those ids
     /// while the branch was being walked has to be worded again from the id the history
     /// now holds that event under. `None` where nothing was reordered.
-    fn interleave_branch_events(&mut self, units: &mut [Unit]) -> Option<Renumbered> {
+    ///
+    /// `pub(super)`, not private: the iterations of an inline `Map` are concurrent units
+    /// of one execution exactly as these branches are, and their events are read through
+    /// this same merge ([`super::map_items`]) rather than through a second copy of it.
+    ///
+    /// `side_by_side` is how two events due at the SAME instant are ordered. A `Parallel`
+    /// state begins every branch at once and each branch's events are its own sequence, so
+    /// the branches advance SIDE BY SIDE: the event of the branch that has progressed least
+    /// goes first, which is the fan-out a client reads out of the history. A `Map` state's
+    /// iterations are DISPATCHED together and then stepped through one at a time, so the
+    /// order they recorded at one instant is the order they ran in and is kept
+    /// (`false`) — what the merge then moves is only an event due LATER than a sibling's,
+    /// which is what puts the list in clock order.
+    pub(super) fn interleave_branch_events(
+        &mut self,
+        units: &mut [Unit],
+        side_by_side: bool,
+    ) -> Option<Renumbered> {
         if self.resumed.is_some() {
             return None;
         }
@@ -876,11 +893,11 @@ impl Interpreter<'_> {
             return None;
         }
         // The merge itself: the next event of each run, in turn, taking the one due
-        // earliest and — where two are due together — the one of the branch that has
-        // progressed least, so the branches advance side by side. Progress is counted over
-        // the whole UNIT rather than over one run of it, so two runs of one branch stay in
-        // the order that branch recorded them. Taking each run's events from the FRONT is
-        // what keeps the order within it the order it was recorded in.
+        // earliest and — where two are due together — the one `side_by_side` names, so the
+        // units advance as that state runs them. Progress is counted over the whole UNIT
+        // rather than over one run of it, so two runs of one branch stay in the order that
+        // branch recorded them. Taking each run's events from the FRONT is what keeps the
+        // order within it the order it was recorded in.
         let mut heads: Vec<usize> = runs.iter().map(|(_, from, _, _)| *from).collect();
         let mut order: Vec<usize> = Vec::with_capacity(covered);
         loop {
@@ -896,7 +913,14 @@ impl Interpreter<'_> {
                 let Some(step) = self.steps.get(head) else {
                     continue;
                 };
-                let due = (step.after, before + head - from);
+                // What breaks a tie: how far the unit has got, for units that advance side
+                // by side, and the place the run already holds in the list otherwise —
+                // which leaves the events of one instant exactly as they were recorded.
+                let tie = match side_by_side {
+                    true => before + head - from,
+                    false => slot,
+                };
+                let due = (step.after, tie);
                 if earliest.is_none_or(|sibling| due < sibling) {
                     earliest = Some(due);
                     taken = Some(slot);

@@ -6,10 +6,10 @@
 //! through the production `MultiServiceRouter`.
 //!
 //! ONE rule: **a Map Run whose counted failures go past the failure budget it is running
-//! under has FAILED — so the child workflow executions it was still working on are ABORTED
-//! rather than waited for, and the execution around it reaches a terminal status of its
-//! own.** A run inside its budget goes on working its items, whichever of them have
-//! answered so far.
+//! under has FAILED — so it starts no further child and stops waiting for an answer that is
+//! not coming, while the children it had already started go on to their own outcome, and
+//! the execution around it reaches a terminal status of its own.** A run inside its budget
+//! goes on working its items, whichever of them have answered so far.
 //!
 //! The rows differ along what the rule generalises over: how many items the state fans out
 //! over, how many of them it admits at once, which threshold the budget is stated in
@@ -301,43 +301,50 @@ async fn a_breached_failure_budget_aborts_the_children_still_in_flight() {
     }
 }
 
-/// RULE, continued: the run is over at the failure that breached its budget, so the items
-/// it was still WORKING ON — a child of its own doing work the clock has not carried it
-/// through yet — are stopped with it rather than waited out: the execution around it does
-/// not stay `RUNNING` for the work those children would have done.
+/// RULE, continued: the run is over at the failure that breached its budget, so the
+/// execution around it does not stay `RUNNING` for the work its other items would have
+/// done — but the children it had already STARTED are not stopped with it: they are work
+/// under way rather than work the run still has to hand out, so each reaches its own
+/// outcome and only the items the run never started are never started.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_breached_budget_does_not_wait_out_the_work_of_the_items_still_running() {
     // The seconds the items that do NOT fail wait for: long enough that an execution
     // waiting them out could not be told from one that never settles.
     const HELD_SECONDS: i64 = 30;
 
-    // (case, items, the threshold the state declares, how many items run at once)
-    let rows: [(&str, i64, Value, i64); 3] = [
+    // (case, items, the threshold the state declares, how many items run at once, whether
+    // the execution reaches its outcome at the breach — a run that had every item started
+    // is waiting for nothing it may still hand out, while one still HOLDING items back
+    // reaches its outcome once the child it had started has finished)
+    let rows: [(&str, i64, Value, i64, bool); 3] = [
         (
             "three items, one failing, no failure tolerated",
             3,
             json!({ "ToleratedFailureCount": 0 }),
             3,
+            true,
         ),
         (
             "five items, one failing, no share of them tolerated",
             5,
             json!({ "ToleratedFailurePercentage": 0 }),
             5,
+            true,
         ),
         (
             // The run breached its budget with items it had not started yet, and with a
-            // child of its own still working: those items are never started and that child
-            // is stopped, rather than the run waiting its work out.
+            // child of its own still working: those items are never started, while that
+            // child goes on to its own outcome — which the run's own end waits for.
             "four items two at a time, the first failing",
             4,
             json!({ "ToleratedFailureCount": 0 }),
             2,
+            false,
         ),
     ];
 
     let emulator = Emulator::new();
-    for (index, (case, items, threshold, concurrency)) in rows.iter().enumerate() {
+    for (index, (case, items, threshold, concurrency, at_the_breach)) in rows.iter().enumerate() {
         // The first item's child fails at once; every other item's child waits, so the run
         // is working on them when that failure is counted.
         let mut state = json!({
@@ -378,39 +385,60 @@ async fn a_breached_budget_does_not_wait_out_the_work_of_the_items_still_running
             ("FAILED".to_string(), Some(THRESHOLD_ERROR)),
             "case {case:?}: expected the breached run to fail the execution, got {described:?}"
         );
-        // The span the execution REPORTS ended at the failure that breached the budget: the
-        // seconds the items it was still working on would have waited are not part of it.
-        // (The reported dates are what the run computed, not how fast this host ran it.)
+        // The span the execution REPORTS: a run that was waiting for nothing it may still
+        // hand out ended at the failure that breached the budget, while one still holding
+        // items back ended once the child it had already started had finished — the failure
+        // did not stop that child. (The reported dates are what the run computed, not how
+        // fast this host ran it.)
         let span = instant(&described, "stopDate") - instant(&described, "startDate");
-        assert!(
-            span < HELD_SECONDS as f64,
-            "case {case:?}: expected the execution to end at the breach rather than after the \
-             {HELD_SECONDS}s its other items would have waited, got {described:?} (span {span})"
-        );
-        // And none of the children it was working on reached an outcome of its own — the
-        // items it had not started have no child at all.
+        match at_the_breach {
+            true => assert!(
+                span < HELD_SECONDS as f64,
+                "case {case:?}: expected the execution to end at the breach rather than after \
+                 the {HELD_SECONDS}s its other items would have waited, got {described:?} \
+                 (span {span})"
+            ),
+            false => assert!(
+                span >= HELD_SECONDS as f64,
+                "case {case:?}: expected the execution to end once the child the run had \
+                 started had finished its {HELD_SECONDS}s, got {described:?} (span {span})"
+            ),
+        }
+        // And the children it had already started were not stopped by the run's failure:
+        // none of them is ABORTED, whether it is still working or has since finished — the
+        // items the run never started have no child at all.
         let statuses = child_statuses(&emulator, case, &map_run).await;
         let started = *concurrency.min(items);
-        let mut expected =
-            vec!["ABORTED".to_string(); usize::try_from(started - 1).expect("a small count")];
-        expected.push("FAILED".to_string());
-        expected.sort();
         assert_eq!(
-            statuses, expected,
-            "case {case:?}: expected the children still working to be aborted beside the one \
-             that failed, got {statuses:?}"
+            statuses.len(),
+            usize::try_from(started).expect("a small count"),
+            "case {case:?}: expected one child per item the run started, got {statuses:?}"
         );
-        // And every item is counted once, under what it reached: the one that failed, the
-        // ones the failure caught in flight, and the ones the run never started.
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| *status == "FAILED")
+                .count(),
+            1,
+            "case {case:?}: expected the one item that failed, got {statuses:?}"
+        );
+        assert!(
+            !statuses.iter().any(|status| status == "ABORTED"),
+            "case {case:?}: expected no child of the run to be aborted by its failure, got \
+             {statuses:?}"
+        );
+        // And every item the run counted is counted under what it reached: the one that
+        // failed, and NONE aborted — the children it had already started are not ones the
+        // failure caught.
         let run = emulator
             .ok("DescribeMapRun", &json!({ "mapRunArn": &map_run }))
             .await;
         for tally in ["itemCounts", "executionCounts"] {
+            let (total, _, _, _, failed, aborted) = counts(case, &run, tally);
             assert_eq!(
-                counts(case, &run, tally),
-                (*items, items - started, 0, 0, 1, started - 1),
-                "case {case:?} / {tally}: expected one failure, the rest of the started items \
-                 aborted and the ones it never started pending, got {run:?}"
+                (total, failed, aborted),
+                (*items, 1, 0),
+                "case {case:?} / {tally}: expected one failure and nothing aborted, got {run:?}"
             );
         }
     }

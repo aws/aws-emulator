@@ -354,7 +354,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let start_date = execution.start_date;
             let state_machine_arn = execution.state_machine_arn.clone();
             let redrive_count = execution.redrive_count;
-            let version_arn = execution.state_machine_version_arn.clone();
+            // The configuration this execution RAN: an answer continues the execution
+            // rather than starting one, so it is interpreted on what the record pinned
+            // when it started ([`crate::state::RanConfiguration`]).
+            let ran = std::sync::Arc::clone(&execution.ran);
 
             if activity_arn.is_some() {
                 // The state that scheduled the task answers for the error first: a
@@ -423,24 +426,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 execution_name,
                 state_machine_arn: machine.arn.clone(),
                 state_machine_name: machine.name.clone(),
-                role_arn: machine.role_arn.clone(),
+                role_arn: ran.role_arn.clone(),
                 // The answer CONTINUES the attempt the task was handed over on rather
                 // than beginning another, so the states it runs on read the count the
                 // record already carries — not one more.
                 redrive_count,
                 express: machine.sm_type == crate::state::STATE_MACHINE_TYPE_EXPRESS,
             };
-            // The execution runs the definition it was STARTED on, which for one
-            // started through a version ARN — or through an alias that routed to a
-            // version — is that version's immutable snapshot and not what the state
-            // machine has been updated to since.
-            let definition = version_arn
-                .as_deref()
-                .and_then(|version_arn| store.state_machine_versions.get(version_arn))
-                .map_or_else(
-                    || machine.definition.clone(),
-                    |version| version.definition.clone(),
-                );
+            // The execution runs the definition it was STARTED on, which "currently
+            // running executions" keep whatever the state machine — or the version it
+            // was published from — holds by now.
+            let definition = ran.definition.clone();
             // A CHILD workflow execution of a Distributed Map's Map Run runs the
             // `ItemProcessor` that Map state declares, under its own identity: the answer
             // continues THAT execution, so it is interpreted against the processor and

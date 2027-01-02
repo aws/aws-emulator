@@ -1400,7 +1400,9 @@ impl Interpreter<'_> {
     /// JSONata expression in the other. So the member is resolved exactly as the document
     /// the work is handed is ([`Interpreter::task_request`]): the whole object goes through
     /// that language's own template, and what comes out has to be an object carrying a
-    /// string `RoleArn` — anything else names no role the work could be made under.
+    /// string `RoleArn` — anything else names no role the work could be made under — whose
+    /// value NAMES an IAM role the assume could take on
+    /// ([`super::super::task_credentials::role_arn_outside_its_bound`]).
     ///
     /// The external id is the state machine's OWN ARN where the member declares none, and
     /// the declared value REPLACES that default where it does
@@ -1453,6 +1455,20 @@ impl Interpreter<'_> {
                 ))
             }
         };
+        // And the value has to NAME a role: the member is the role an assume takes on, so
+        // a value that is no role ARN is one this service could act as nobody under. It is
+        // read HERE, where the member is resolved — before the state hands any work over —
+        // so such a state schedules nothing and fails for the role itself rather than for
+        // whatever a call made without an identity came back with
+        // ([`super::super::task_credentials::role_arn_outside_its_bound`]).
+        if super::super::task_credentials::role_arn_outside_its_bound(&role_arn) {
+            return Err(runtime(
+                super::super::task_credentials::unusable_credentials(
+                    &resolved,
+                    super::super::task_credentials::ROLE_ARN_CONSTRAINT,
+                ),
+            ));
+        }
         Ok(Some(super::super::task_credentials::ActingAs {
             role_arn,
             external_id: self.task_external_id(declared, &resolved, language)?,

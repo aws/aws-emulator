@@ -394,10 +394,14 @@ impl Interpreter<'_> {
     /// A `Task` state's `TimeoutSeconds` or `HeartbeatSeconds`, from the literal
     /// member or from the `<member>Path` reference path into the state's input.
     ///
-    /// Both are "a positive integer" of seconds, so a value that is not one is a
-    /// defect in the definition rather than a bound to be guessed at, and so is one
-    /// above the largest window the language documents ([`MAX_WINDOW_SECONDS`]). It is
-    /// reported
+    /// Both are "a positive integer" of seconds where the DEFINITION states one, so a
+    /// value that is not one is a defect in the definition rather than a bound to be
+    /// guessed at, and so is one above the largest window the language documents
+    /// ([`MAX_WINDOW_SECONDS`]). A figure the `*Path` form RESOLVED is held to the range
+    /// the service states for a resolved one instead ([`WINDOW_SECONDS_RANGE`]), whose
+    /// lowest figure is zero: a window of no seconds at all is a bound the work is
+    /// scheduled under — it closes as soon as the work is picked up — rather than a
+    /// refusal of the state, and only a figure BELOW the range fails it. It is reported
     /// under the member the DEFINITION wrote — `HeartbeatSecondsPath` where the
     /// definition carries that — because the two forms are alternatives and naming the
     /// one it does not carry points a reader at the wrong field.
@@ -438,12 +442,24 @@ impl Interpreter<'_> {
             (None, None) => return Ok(None),
         };
         let value = declared.unwrap_or(Value::Null);
+        // The smallest figure the member admits, which is NOT the same for the two forms
+        // the language spells it in: the member the definition STATES is documented as "a
+        // positive integer" of seconds, while the `*Path` form is held to the range the
+        // service states for a RESOLVED figure — `0` upwards
+        // ([`WINDOW_SECONDS_RANGE`], the range the diagnosis of an out-of-range one
+        // quotes) — so a window the execution's own data resolves to none at all is a
+        // bound the work is scheduled under rather than a refusal of the state.
+        let lowest = match reference.is_some() {
+            true => WINDOW_SECONDS_RANGE.0,
+            false => 1,
+        };
         match value.as_u64() {
-            Some(seconds) if (1..=MAX_WINDOW_SECONDS).contains(&seconds) => Ok(Some(seconds)),
+            Some(seconds) if (lowest..=MAX_WINDOW_SECONDS).contains(&seconds) => Ok(Some(seconds)),
             // Every other value is one the member cannot be READ as the bounded whole
             // number of seconds it holds: a value of another JSON type, one carrying a
-            // fraction, one the member does not allow (zero, a negative one), and one
-            // ABOVE the largest window the language documents ([`MAX_WINDOW_SECONDS`]),
+            // fraction, one the form it was written in does not allow (a negative one,
+            // and zero where the definition STATED it), and one ABOVE the largest window
+            // the language documents ([`MAX_WINDOW_SECONDS`]),
             // which is no span this service could ever close — so a state that resolved
             // one fails for it rather than waiting at a window nothing closes.
             //

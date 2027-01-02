@@ -219,20 +219,14 @@ async fn run_on<Eng: Send + Sync + 'static>(
             execution_name: execution.name.clone(),
             state_machine_arn: machine.arn.clone(),
             state_machine_name: machine.name.clone(),
-            role_arn: machine.role_arn.clone(),
+            role_arn: execution.ran.role_arn.clone(),
             redrive_count: execution.redrive_count,
             express: machine.sm_type == super::STATE_MACHINE_TYPE_EXPRESS,
         };
-        // The execution runs the definition it was STARTED on, which for one started
-        // through a version ARN is that version's immutable snapshot.
-        let definition = execution
-            .state_machine_version_arn
-            .as_deref()
-            .and_then(|version_arn| store.state_machine_versions.get(version_arn))
-            .map_or_else(
-                || machine.definition.clone(),
-                |version| version.definition.clone(),
-            );
+        // The execution runs the definition it was STARTED on, which "currently running
+        // executions" keep whatever the state machine — or the version it was published
+        // from — holds by now ([`super::RanConfiguration`]).
+        let definition = execution.ran.definition.clone();
         (
             definition,
             execution.input.clone(),

@@ -6,8 +6,8 @@
 //! "Credentials … Specify a target role that the state machine's execution role can
 //! assume" is one half of the member; the other is the external id that assume carries,
 //! which is what a target role's own `sts:ExternalId` trust condition is written
-//! against — the confused-deputy guard AWS documents for a cross-account task role. Two
-//! rules live here, because both are about the VALUE rather than about the decision the
+//! against — the confused-deputy guard AWS documents for a cross-account task role. Three
+//! rules live here, because each is about the VALUE rather than about the decision the
 //! documents then take ([`super::task_authorization`]):
 //!
 //! 1. the DEFAULT. A state that declares no external id of its own still makes an assume
@@ -20,6 +20,13 @@
 //!    be made with: the task fails BEFORE the assume is attempted, with this service's
 //!    own sentence for a `Credentials` it could not start the task with
 //!    ([`unusable_credentials`]).
+//! 3. the ROLE itself. "Specify a target role" — the member names the role an
+//!    `sts:AssumeRole` takes on, so a resolved value that is not the ARN of an IAM role,
+//!    or is outside the bound that operation's own `RoleArn` carries, names nothing this
+//!    service could act as ([`role_arn_outside_its_bound`]). It is read where the
+//!    interpreter resolves the member, before the state hands any work over, so a state
+//!    naming no role schedules nothing and fails for the role rather than for whatever a
+//!    call made as nobody came back with.
 
 use ::std::collections::BTreeMap;
 
@@ -85,6 +92,37 @@ pub const EXTERNAL_ID_CONSTRAINT: &str =
     "'ExternalId' must be between 2 and 1224 characters, containing only letters, numbers, \
      plus (+), equals (=), comma (,), period (.), at (@), colon (:), forward slash (/), and \
      hyphen (-)";
+
+/// Whether `value` is no role the work of a `Task` state could be made under: the
+/// member names the role an `sts:AssumeRole` takes on, so a value that is not the ARN of
+/// an IAM role ([`::service_common::arn::IAM_ROLE`], the tree's one reading of that form)
+/// names nothing to assume, and one outside the bound the token service's own member
+/// carries ([`ROLE_ARN_LENGTH`], from `AssumeRole$RoleArn`, `arnType`, `@length
+/// 20..2048`) is a value no assume could be made with either.
+///
+/// Read BEFORE the work is handed over, exactly as the external id beside it is
+/// ([`external_id_outside_its_bound`]): what the role then DECIDES belongs to the task
+/// seam, and there is no role here to decide anything.
+#[must_use]
+pub fn role_arn_outside_its_bound(value: &str) -> bool {
+    !ROLE_ARN_LENGTH.contains(&value.chars().count())
+        || !::service_common::arn::IAM_ROLE.admits(value)
+}
+
+/// How long the role of an assume may be named: `AssumeRole$RoleArn` is `arnType`,
+/// `@length 20..2048`.
+const ROLE_ARN_LENGTH: ::std::ops::RangeInclusive<usize> = 20..=2048;
+
+/// What this service states about a `RoleArn` that names no role to assume, which is what
+/// the task's failure quotes ([`unusable_credentials`]).
+///
+/// RECORDED text, the whole sentence fixed: it names the member and states that its value
+/// is no role ARN, and echoes no value — WHICH value broke the rule is what the
+/// `Credentials` the sentence is wrapped in carry. It is worded as the service words every
+/// field of a task it could not start the task with (`super::asl::request_document_unusable`
+/// states the request document's own rule the same way).
+pub const ROLE_ARN_CONSTRAINT: &str =
+    "The value for the 'RoleArn' field is not a valid IAM role ARN";
 
 /// How the sentence [`unusable_credentials`] words OPENS, and the clause it joins the
 /// resolved members to what is wrong with them by.

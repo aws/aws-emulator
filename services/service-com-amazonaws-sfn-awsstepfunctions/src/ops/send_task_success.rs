@@ -371,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 execution_name: execution.name.clone(),
                 state_machine_arn: machine.arn.clone(),
                 state_machine_name: machine.name.clone(),
-                role_arn: machine.role_arn.clone(),
+                role_arn: execution.ran.role_arn.clone(),
                 // A reply CONTINUES the attempt it was scheduled on rather than
                 // beginning another, so the states it runs on read the count the
                 // record already carries — not one more.
@@ -381,18 +381,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // run-a-job (`.sync`) integration pattern.
                 express: machine.sm_type == crate::state::STATE_MACHINE_TYPE_EXPRESS,
             };
-            // The execution runs the definition it was STARTED on, which for one
-            // started through a version ARN — or through an alias that routed to a
-            // version — is that version's immutable snapshot and not what the state
-            // machine has been updated to since.
-            let definition = execution
-                .state_machine_version_arn
-                .as_deref()
-                .and_then(|version_arn| store.state_machine_versions.get(version_arn))
-                .map_or_else(
-                    || machine.definition.clone(),
-                    |version| version.definition.clone(),
-                );
+            // The execution runs the definition it was STARTED on, which "currently
+            // running executions" keep whatever the state machine — or the version it
+            // was published from — holds by now
+            // ([`crate::state::RanConfiguration`]).
+            let definition = execution.ran.definition.clone();
             // A CHILD workflow execution of a Distributed Map's Map Run runs the
             // `ItemProcessor` that Map state declares, under its own identity: the reply
             // continues THAT execution, so it is interpreted against the processor and

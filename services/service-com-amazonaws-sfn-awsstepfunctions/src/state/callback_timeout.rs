@@ -140,8 +140,7 @@ pub async fn continue_due<Eng: Send + Sync + 'static>(
 
 /// What one continuation needs out of the execution the claimed task was waiting at.
 struct Facts {
-    /// The definition the execution RUNS, which for one started through a version ARN is
-    /// that version's immutable snapshot.
+    /// The definition the execution RUNS, which is the one it was STARTED on.
     definition: String,
     /// The execution's own input, which the context object (`$$`) reports.
     input: String,
@@ -179,21 +178,17 @@ impl Facts {
             execution_name: execution.name.clone(),
             state_machine_arn: machine.arn.clone(),
             state_machine_name: machine.name.clone(),
-            role_arn: machine.role_arn.clone(),
+            role_arn: execution.ran.role_arn.clone(),
             // The continuation CONTINUES the attempt the task was handed over on rather
             // than beginning another, so the states it runs read the count the record
             // already carries.
             redrive_count: execution.redrive_count,
             express: machine.sm_type == super::STATE_MACHINE_TYPE_EXPRESS,
         };
-        let definition = execution
-            .state_machine_version_arn
-            .as_deref()
-            .and_then(|version_arn| store.state_machine_versions.get(version_arn))
-            .map_or_else(
-                || machine.definition.clone(),
-                |version| version.definition.clone(),
-            );
+        // The execution runs the definition it was STARTED on, which "currently running
+        // executions" keep whatever the state machine — or the version it was published
+        // from — holds by now ([`super::RanConfiguration`]).
+        let definition = execution.ran.definition.clone();
         Some(Self {
             definition,
             input: execution.input.clone(),

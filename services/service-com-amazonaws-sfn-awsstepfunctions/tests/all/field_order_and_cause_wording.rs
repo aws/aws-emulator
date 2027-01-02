@@ -515,13 +515,15 @@ fn timing_rows() -> Vec<TimingRow> {
             diagnosis: not_a_long("TimeoutSecondsPath", "$.to", r#"{"seconds":5}"#),
         },
         TimingRow {
-            // The boundary: a WHOLE number the member does not allow was read as the
-            // integer the member holds, so what is reported is the value, not the text.
-            case: "HeartbeatSecondsPath resolving to zero",
+            // The boundary: a WHOLE number below the range a resolved figure is held to
+            // was read as the integer the member holds, so what is reported is the range
+            // and the value, not the text — zero itself is inside that range and bounds
+            // the work instead (`task_resolution_before_scheduling.rs`).
+            case: "HeartbeatSecondsPath resolving below the range",
             members: json!({ "HeartbeatSecondsPath": "$.hb", "TimeoutSeconds": 120 }),
-            input: r#"{"hb":0}"#,
-            diagnosis: "The value referenced by HeartbeatSecondsPath must be a positive whole \
-                        number of seconds, but the value was: 0"
+            input: r#"{"hb":-1}"#,
+            diagnosis: "The value referenced by HeartbeatSecondsPath must be an integer \
+                        between 0 and 99999999 but was -1"
                 .to_string(),
         },
     ]

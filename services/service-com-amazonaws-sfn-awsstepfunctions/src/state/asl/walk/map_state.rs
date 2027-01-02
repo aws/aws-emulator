@@ -219,22 +219,18 @@ impl Interpreter<'_> {
         // execution's history is where that run is named: its items run as CHILD
         // workflow executions with histories of their own, so what the parent records
         // about the fan-out is the RUN rather than the states inside it. ONE pair of
-        // events per ATTEMPT at the state — recorded here, where the run's ARN is
-        // resolved, and closed once that attempt has reached its outcome — because each
-        // attempt of a retried state is a Map Run in its own right, which is also what the
-        // records this state stores report ([`StartedMapRun`]). An inline `Map` starts no
-        // Map Run and writes neither event.
-        if distributed {
-            self.push_detailed(
-                crate::state::EVENT_MAP_RUN_STARTED,
-                name,
-                at,
-                crate::state::EventDetails {
-                    map_run_arn: Some(map_run_arn.clone()),
-                    ..crate::state::EventDetails::default()
-                },
-            );
-        }
+        // events per ATTEMPT at the state — recorded where that attempt's ITEMS are known,
+        // and closed once it has reached its outcome — because each attempt of a retried
+        // state is a Map Run in its own right, which is also what the records this state
+        // stores report ([`StartedMapRun`]). An inline `Map` starts no Map Run and writes
+        // neither event.
+        //
+        // Whether the attempt being made has started its run yet: the members that say
+        // WHICH items the run is over are read first ([`Interpreter::map_items`], the
+        // `ItemReader` and the fields of its `ReaderConfig` among them), and an attempt
+        // whose own members could not be read started no run at all — so nothing of one is
+        // recorded for it, neither the event nor the record `ListMapRuns` answers from.
+        let mut run_recorded = false;
         // "Step Functions starts a child workflow execution for each item": those
         // executions are started BY the service, as the state machine's own execution
         // role, so a role that may not start them is a Map Run that fails having
@@ -242,6 +238,17 @@ impl Interpreter<'_> {
         // nothing of the run happens without that grant.
         if distributed {
             if let Some(failure) = self.child_start_denial() {
+                // This path records the run and then LEAVES, so nothing after it reads
+                // whether the run was recorded: the event and the record go together here.
+                self.push_detailed(
+                    crate::state::EVENT_MAP_RUN_STARTED,
+                    name,
+                    at,
+                    crate::state::EventDetails {
+                        map_run_arn: Some(map_run_arn.clone()),
+                        ..crate::state::EventDetails::default()
+                    },
+                );
                 self.map_runs.push((
                     entered,
                     StartedMapRun {
@@ -376,15 +383,9 @@ impl Interpreter<'_> {
                     None => me.fresh_map_run_arn(&label),
                 };
                 run_started_at = at;
-                me.push_detailed(
-                    crate::state::EVENT_MAP_RUN_STARTED,
-                    name,
-                    at,
-                    crate::state::EventDetails {
-                        map_run_arn: Some(map_run_arn.clone()),
-                        ..crate::state::EventDetails::default()
-                    },
-                );
+                // The run this attempt works is recorded once ITS items are known, exactly
+                // as the first attempt's is.
+                run_recorded = false;
             }
             // Every attempt at this state reads its item source again — a `Retry`
             // re-runs the state, and reading the dataset an `ItemReader` names is part
@@ -405,9 +406,44 @@ impl Interpreter<'_> {
                 // ([`MapTally::before_any_iteration`]).
                 Err(failure) => {
                     tally.before_any_iteration = true;
+                    // A failure of the state's own MEMBERS — the fields of its reader and
+                    // its item source, which say WHICH items a run would be over — is the
+                    // interpreter's own run-time failure of the state ([`RUNTIME_ERROR`]),
+                    // raised before the state could start a run at all: no Map Run of it
+                    // exists, so nothing of one is recorded. Every other failure belongs to
+                    // work the run was already doing — reading the dataset its members
+                    // named is the RUN's own work, and fails under the reader's own error —
+                    // so that run STARTED and is closed under the failure below.
+                    if distributed && !run_recorded && failure.name() != RUNTIME_ERROR {
+                        run_recorded = true;
+                        me.push_detailed(
+                            crate::state::EVENT_MAP_RUN_STARTED,
+                            name,
+                            at,
+                            crate::state::EventDetails {
+                                map_run_arn: Some(map_run_arn.clone()),
+                                ..crate::state::EventDetails::default()
+                            },
+                        );
+                    }
                     return (Err(failure), at);
                 }
             };
+            // The items of this attempt are known, so the Map Run it works has STARTED:
+            // the event naming the run precedes the `MapStateStarted` of the attempt that
+            // is iterating them, as it does for every attempt at the state.
+            if distributed && !run_recorded {
+                run_recorded = true;
+                me.push_detailed(
+                    crate::state::EVENT_MAP_RUN_STARTED,
+                    name,
+                    at,
+                    crate::state::EventDetails {
+                        map_run_arn: Some(map_run_arn.clone()),
+                        ..crate::state::EventDetails::default()
+                    },
+                );
+            }
             // Every attempt iterates those items, so every attempt writes its own
             // `MapStateStarted` — carrying "the size of the array for Map state
             // iterations". The event of a FAILURE is the STATE's rather than the
@@ -689,8 +725,10 @@ impl Interpreter<'_> {
             });
         }
         // A Distributed Map "starts a Map Run", a resource of its own; an INLINE Map
-        // starts none, so only the distributed mode records one.
-        if distributed {
+        // starts none, so only the distributed mode records one. An attempt that failed
+        // before its ITEMS were known started none either (`run_recorded` above), so
+        // there is no run of it to close and none to report.
+        if distributed && run_recorded {
             // The Map Run is CLOSED where the state it belongs to reached its outcome:
             // that outcome is the run's own, so the event reports the status the run
             // ended at and the failure a run that failed ended with, exactly as the

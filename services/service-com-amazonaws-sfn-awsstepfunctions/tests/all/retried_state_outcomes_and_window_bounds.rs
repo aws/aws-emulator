@@ -467,32 +467,45 @@ async fn a_stated_window_is_refused_outside_the_range_the_language_documents() {
     }
 }
 
-/// A window a `*Path` form RESOLVES as the state runs is held to the same range: a
-/// figure outside it fails the state that read it, naming the member the definition
-/// wrote, rather than leaving the execution waiting at a window nothing could close —
-/// and a figure inside it schedules the task.
+/// A window a `*Path` form RESOLVES as the state runs is held to the range the service
+/// states for a resolved figure: one BELOW it fails the state that read it, naming the
+/// member the definition wrote, rather than leaving the execution waiting at a window
+/// nothing could close — and a figure inside it schedules the task.
 ///
 /// The rows differ along the member (`TimeoutSecondsPath`, `HeartbeatSecondsPath`) and
-/// along the figure the path resolves to (each published bound, and one past each).
+/// along the figure the path resolves to (each published bound, and one past each). The
+/// LOWEST figure that range publishes is zero, which is a bound the work is scheduled
+/// under rather than a refusal: `task_resolution_before_scheduling.rs` covers it end to
+/// end.
 #[tokio::test]
 async fn a_resolved_window_outside_the_range_fails_the_state_that_read_it() {
     let emulator = Emulator::new();
 
     // (case, the member, the figure the path resolves to, whether the task is scheduled)
-    let rows: Vec<(&str, &str, u64, bool)> = vec![
-        ("the smallest resolved window", "TimeoutSecondsPath", MIN_WINDOW_SECONDS, true),
-        ("a resolved window of no seconds", "TimeoutSecondsPath", 0, false),
-        ("the largest resolved window", "TimeoutSecondsPath", MAX_WINDOW_SECONDS, true),
+    let rows: Vec<(&str, &str, i64, bool)> = vec![
+        (
+            "the smallest resolved window the work is bounded by",
+            "TimeoutSecondsPath",
+            MIN_WINDOW_SECONDS as i64,
+            true,
+        ),
+        ("a resolved window below the range", "TimeoutSecondsPath", -1, false),
+        (
+            "the largest resolved window",
+            "TimeoutSecondsPath",
+            MAX_WINDOW_SECONDS as i64,
+            true,
+        ),
         (
             "one past the largest resolved window",
             "TimeoutSecondsPath",
-            MAX_WINDOW_SECONDS + 1,
+            MAX_WINDOW_SECONDS as i64 + 1,
             false,
         ),
         (
             "one past the largest resolved heartbeat window",
             "HeartbeatSecondsPath",
-            MAX_WINDOW_SECONDS + 1,
+            MAX_WINDOW_SECONDS as i64 + 1,
             false,
         ),
     ];

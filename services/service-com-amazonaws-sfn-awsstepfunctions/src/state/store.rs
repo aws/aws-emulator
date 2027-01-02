@@ -1603,17 +1603,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
     /// The definition the execution `arn` RUNS, which is where its states are read
     /// from.
     ///
-    /// An execution started through a version ARN — or through an alias that routed to
-    /// a version — runs that version's immutable snapshot; every other runs what the
-    /// state machine holds. The same choice `plan_reply`'s callers make, so a retried
-    /// task's `Retry` is read from the definition the execution is running.
-    /// The definition the execution `arn` RUNS, which is where its states are read
-    /// from.
-    ///
-    /// An execution started through a version ARN — or through an alias that routed to
-    /// a version — runs that version's immutable snapshot; every other runs what the
-    /// state machine holds. The same choice `plan_reply`'s callers make, so a retried
-    /// task's `Retry` is read from the definition the execution is running.
+    /// An execution runs the definition it was STARTED on, whatever the state machine —
+    /// or the version it was published from — holds by now: the snapshot the record
+    /// pinned ([`super::RanConfiguration`]). The same choice `plan_reply`'s callers
+    /// make, so a retried task's `Retry` is read from the definition the execution is
+    /// running.
     ///
     /// A CHILD workflow execution of a Map Run runs the `ItemProcessor` its `Map` state
     /// declares, which is the state machine it ran ([`super::child_runs`]): the states a
@@ -1629,16 +1623,10 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         {
             return Some(processor);
         }
-        if let Some(version) = execution
-            .state_machine_version_arn
-            .as_deref()
-            .and_then(|version_arn| self.state_machine_versions.get(version_arn))
-        {
-            return Some(version.definition.clone());
-        }
-        self.state_machines
-            .get(&execution.state_machine_arn)
-            .map(|machine| machine.definition.clone())
+        // Every other execution runs the definition it was STARTED on, which "currently
+        // running executions" keep whatever the state machine — or the version it was
+        // published from — holds by now ([`super::RanConfiguration`]).
+        Some(execution.ran.definition.clone())
     }
 
     /// Drop every outstanding task of the executions `arns` names, for a removal that
@@ -3325,6 +3313,15 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         }
     }
 
+    /// Whether the Map Run `map_run_arn` still has a child workflow execution QUEUED for
+    /// an item whose turn had not come, which is what a run that has failed starts none
+    /// of ([`Self::stop_what_a_failed_map_run_was_working`]).
+    fn queued_child_starts_of(&self, map_run_arn: &str) -> bool {
+        self.pending_child_starts
+            .iter()
+            .any(|pending| pending.map_run_arn == map_run_arn)
+    }
+
     /// Drop every child workflow execution of `map_run_arn` that has not been started
     /// yet, giving back the bytes each was holding.
     fn drop_queued_child_starts_of(&mut self, map_run_arn: &str) {
@@ -3675,53 +3672,56 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         }
     }
 
-    /// Stop what the Map Run `arn` was still WORKING ON, for a run that has FAILED — one
+    /// Stop what the Map Run `arn` was still WAITING FOR, for a run that has FAILED — one
     /// whose own status says so, and one whose failure budget the failures counted so far
     /// have already breached ([`MapRun::budget_breached`]).
     ///
-    /// "When a Map Run fails, Step Functions stops the child workflow executions it
-    /// started": the run is over at the failure that decided it, so the children it was
-    /// working on reach no outcome of their own — each is ABORTED here
-    /// ([`Self::abort_child_executions_of`]) — and the items they were running are counted
-    /// as the run's own aborted items, exactly as a stop of the execution around it counts
-    /// them ([`Self::abort_map_runs_of`]). The items it had not started are never started.    ///
-    /// Nothing of the run is therefore left in flight, which is what lets the entry into
-    /// its `Map` state that follows report the run's own failure and carry the execution
-    /// around it to its outcome ([`super::map_run_clock`]) instead of waiting for an
-    /// answer that is not coming. A run with nothing in flight is left exactly as it is.
+    /// A run that has failed starts NO further child: the items it had not reached are
+    /// never started, so the children queued for them are dropped. The children it had
+    /// ALREADY started are a different thing — work that is under way rather than work the
+    /// run still has to hand out — and they are allowed to reach their own outcome, which
+    /// is what the run then counts them under: a child that completes after the run failed
+    /// is counted as having SUCCEEDED, not as one the failure caught.
+    ///
+    /// What the run really cannot reach is an answer nobody is going to send: a child
+    /// waiting at an activity task of its own has no instant it finishes at (`due_at`), and
+    /// the run is over, so nothing will ever answer that task. Each of those children is
+    /// ABORTED here ([`Self::abort_child_executions`]) and the items they were running are
+    /// counted as the run's own aborted items, exactly as a stop of the execution around it
+    /// counts them ([`Self::abort_map_runs_of`]).
+    ///
+    /// So nothing of the run is left waiting for an answer, which is what lets the entry
+    /// into its `Map` state that follows report the run's own failure and carry the
+    /// execution around it to its outcome ([`super::map_run_clock`]) once the children
+    /// still running have finished — rather than waiting for an answer that is not coming.
+    /// A run with nothing waiting is left exactly as it is.
     fn stop_what_a_failed_map_run_was_working(&mut self, arn: &str, now: SystemTime) {
         let Some(map_run) = self.map_runs.get(arn) else {
             return;
         };
-        // What the run is still WORKING on: an item whose child is waiting for an answer
-        // nothing has sent (no instant it is finished from) and one whose own work the
-        // clock has not carried it through yet.
-        let in_flight = |item: &&super::MapRunItem| item.due_at.is_none_or(|due_at| due_at > now);
-        let working = map_run.items.iter().filter(in_flight).count();
-        // And whether a child of it has not stopped at all, which is what the abort below
-        // ends.
-        let unfinished = self
-            .executions_by_map_run
-            .get(arn)
-            .is_some_and(|children| {
-                children.iter().any(|child| {
-                    self.executions
-                        .get(child)
-                        .is_some_and(|child| child.stop_date.is_none())
-                })
-            });
-        if working == 0 && !unfinished {
+        // What the run is WAITING FOR: an item whose child is waiting for an answer nothing
+        // has sent, which has no instant it is finished from. An item whose outcome the
+        // clock has still to reach is work under way and is left to reach it.
+        let unanswered = |item: &&super::MapRunItem| item.due_at.is_none();
+        let waiting: Vec<String> = map_run
+            .items
+            .iter()
+            .filter(unanswered)
+            .filter_map(|item| item.child_arn.clone())
+            .collect();
+        let queued = self.queued_child_starts_of(arn);
+        if !map_run.items.iter().any(|item| unanswered(&item)) && !queued {
             return;
         }
         self.drop_queued_child_starts_of(arn);
-        self.abort_child_executions_of(arn, now);
+        self.abort_child_executions(&waiting, now);
         let Some(map_run) = self.map_runs.get_mut(arn) else {
             return;
         };
         let before = map_run.retained_bytes;
-        // The items the run was working on were caught in flight by its own failure, so
+        // The items the run was waiting for were caught in flight by its own failure, so
         // they are counted as the items it ABORTED — the status the children that ran them
-        // report too ([`Self::abort_child_executions_of`]) — and are then dropped, exactly
+        // report too ([`Self::abort_child_executions`]) — and are then dropped, exactly
         // as a stop of the execution around the run counts and drops them
         // ([`Self::abort_map_runs_of`]): no item is both counted in flight and counted
         // under an outcome of its own. An item the run had not started is left PENDING,
@@ -3729,7 +3729,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         let (items, iterations) = map_run
             .items
             .iter()
-            .filter(in_flight)
+            .filter(unanswered)
             .fold((0i64, 0i64), |(items, iterations), item| {
                 (items.saturating_add(item.count), iterations.saturating_add(1))
             });
@@ -3737,7 +3737,7 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         map_run.aborted_executions = map_run.aborted_executions.saturating_add(iterations);
         map_run
             .items
-            .retain(|item| !in_flight(&item));
+            .retain(|item| !unanswered(&item));
         map_run.retained_bytes = map_run.measure();
         let after = map_run.retained_bytes;
         self.retained_bytes = self
@@ -3761,8 +3761,19 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
             .get(map_run_arn)
             .cloned()
             .unwrap_or_default();
+        self.abort_child_executions(&arns, now);
+    }
+
+    /// Stop each of the child workflow executions `arns` names that has not reached a
+    /// terminal status, at `now`.
+    ///
+    /// The selective half of [`Self::abort_child_executions_of`]: a Map Run that FAILED
+    /// stops only the children it can no longer get an answer for, while the ones already
+    /// under way reach their own outcome
+    /// ([`Self::stop_what_a_failed_map_run_was_working`]).
+    fn abort_child_executions(&mut self, arns: &[String], now: SystemTime) {
         for arn in arns {
-            let Some(child) = self.executions.get_mut(&arn) else {
+            let Some(child) = self.executions.get_mut(arn) else {
                 continue;
             };
             if child.stop_date.is_some() {
@@ -3779,11 +3790,11 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
                 .retained_bytes
                 .saturating_add(after)
                 .saturating_sub(before);
-            self.pending_executions.retain(|pending| pending != &arn);
+            self.pending_executions.retain(|pending| pending != arn);
             // A child workflow execution is an execution in its own right, so the
             // terminal status this abort gives it is published exactly as any other
             // execution's is.
-            self.observe_execution_settled(&arn);
+            self.observe_execution_settled(arn);
         }
     }
 
@@ -3845,6 +3856,21 @@ impl ComAmazonawsSfnAwsstepfunctionsState {
         // caught from one that finished is therefore the exit its history does not hold,
         // which is also what the trace of the run reads it off
         // ([`super::xray_tracing`]).
+        //
+        // Which is why the events the walk had computed for instants AFTER this stop go
+        // with the outcome it cleared: a concurrent unit this execution had in flight —
+        // one held at a span of its own, one whose work is still to be answered — had
+        // reached none of them when the stop caught it, so an exit or a success among
+        // them would report work that never happened. The events are kept as the PREFIX
+        // whose instants have passed, exactly as the ones the clock owes are published
+        // ([`Execution::advance_history`]), so no event names a predecessor the history
+        // does not carry.
+        let happened = execution
+            .history
+            .iter()
+            .take_while(|event| event.timestamp <= now)
+            .count();
+        execution.history.truncate(happened);
         //
         // The event carries the error and the cause the STOP reported, so the history
         // keeps them whatever a later attempt of this execution computes.

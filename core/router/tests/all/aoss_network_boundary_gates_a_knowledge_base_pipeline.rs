@@ -25,8 +25,9 @@
 //!   accounting — `services/service-com-amazonaws-bedrockagent-\
 //!   amazonbedrockagentbuildtimelambda/tests/all/ingestion_writes_the_bound_collection_index.rs`
 //!   (the crate that owns the knowledge base and its `fieldMapping`), with
-//!   [`crate::aoss_ingestion_from_amazon_s3`] and
-//!   [`crate::aoss_ingestion_counts_each_source_object_encoding`] for the source handling and
+//!   `services/service-com-amazonaws-opensearchserverless-opensearchserverless/tests/all/\
+//!   ingestion_from_amazon_s3.rs` and its sibling
+//!   `ingestion_counts_each_source_object_encoding.rs` for the source handling and
 //!   the document decoding;
 //! * a running handler's own signed write to the published address —
 //!   [`crate::lambda_signed_write_to_an_aoss_collection_endpoint`].

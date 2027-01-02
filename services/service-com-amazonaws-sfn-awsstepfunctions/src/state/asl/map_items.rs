@@ -463,6 +463,18 @@ impl Interpreter<'_> {
     /// together ([`MAX_LIVE_MAP_ITERATIONS`]), so neither the fan-out a state produces
     /// nor what it holds in memory grows with the item count. The items past the
     /// ceiling are started as the live ones finish, so every item still runs.
+    ///
+    /// The iterations run CONCURRENTLY, so what they recorded is put in the order the
+    /// execution's history reports it before the attempt's own outcome is read off it:
+    /// one iteration's events are not a block of their own but are INTERLEAVED with its
+    /// siblings' by the instant each happened, which is the merge the branches of a
+    /// `Parallel` state are read through ([`Interpreter::interleave_branch_events`]) — one
+    /// rule for both of the language's concurrent states. The iterations are DISPATCHED
+    /// together and then stepped through one at a time, so the events of one instant keep
+    /// the order they ran in and what the merge moves is an event due LATER than a
+    /// sibling's. It is done here, before any teardown cuts a unit back
+    /// ([`Interpreter::abort_units`]), because each unit's own positions move with its
+    /// events.
     fn run_item_chunks(
         &mut self,
         plan: &MapPlan<'_>,
@@ -471,6 +483,32 @@ impl Interpreter<'_> {
         at: Duration,
         tallied: &mut Tallied,
     ) -> Attempt {
+        let (ended, at) = self.dispatch_item_chunks(plan, effective, context, at, tallied);
+        if let Some(moved) = self.interleave_branch_events(&mut tallied.units, false) {
+            // The merge MOVED the ids of the events it reordered, so every diagnosis one of
+            // these iterations worded is worded again from the id the history now holds its
+            // event under ([`super::Renumbered`]) — the one this attempt is carrying out of
+            // the state included.
+            let carried = tallied.first_failure.as_mut().map(|(failure, _)| failure);
+            self.reword_diagnoses(&moved, carried);
+        }
+        if let Some(attempt) = ended {
+            return attempt;
+        }
+        self.attempt_outcome(plan, at, tallied)
+    }
+
+    /// Run the state's items chunk by chunk, and report the attempt the dispatch ENDED on
+    /// where it ended before the items were all done — an iteration that SUSPENDED, and a
+    /// chunk that could not be run — beside the offset the dispatch reached.
+    fn dispatch_item_chunks(
+        &mut self,
+        plan: &MapPlan<'_>,
+        effective: &Value,
+        context: &Value,
+        at: Duration,
+        tallied: &mut Tallied,
+    ) -> (Option<Attempt>, Duration) {
         let batch = admitted_at_once(plan);
         // "ToleratedFailureCount" and "ToleratedFailurePercentage" are what lets a
         // state go on iterating past a failed item, and they are a MAP RUN's budget: the
@@ -485,7 +523,7 @@ impl Interpreter<'_> {
         for chunk in plan.items.chunks(batch) {
             match self.run_chunk(plan, chunk, effective, context, at, tallied, tolerant) {
                 Ok(end) => at = end,
-                Err(attempt) => return attempt,
+                Err(attempt) => return (Some(attempt), at),
             }
             // A state that tolerates no failure has already failed, so the items it
             // had not started yet are never started — and an iteration of it that was
@@ -504,7 +542,10 @@ impl Interpreter<'_> {
             // state whose items all run here are started as the ones before them end.
             if suspended(tallied) || !tallied.suspended.is_empty() {
                 self.frame_suspended_items(plan, tallied);
-                return (Ok(in_item_order(&mut tallied.results)), at);
+                return (
+                    Some((Ok(in_item_order(&mut tallied.results)), at)),
+                    at,
+                );
             }
             // And a state WITH a threshold stops dispatching as soon as its failed items
             // are past it: the threshold "is the maximum number of failed items before
@@ -533,7 +574,19 @@ impl Interpreter<'_> {
                 break;
             }
         }
+        (None, at)
+    }
 
+    /// What the attempt the dispatch ran ENDED as: the array its iterations produced, or
+    /// the failure that is the state's own — weighed against the tolerated-failure
+    /// threshold a Map Run has one of.
+    fn attempt_outcome(
+        &mut self,
+        plan: &MapPlan<'_>,
+        at: Duration,
+        tallied: &mut Tallied,
+    ) -> Attempt {
+        let tolerant = plan.distributed;
         if tallied.failures == 0 {
             return (Ok(in_item_order(&mut tallied.results)), at);
         }

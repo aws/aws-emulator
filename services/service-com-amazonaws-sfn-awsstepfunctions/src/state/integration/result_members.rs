@@ -80,11 +80,25 @@ use super::*;
 /// a `ResultPath` or a later state's path addresses, rather than the wire's own spelling
 /// below the first level.
 ///
+/// Step Functions' own reads are the fifth: `ListTagsForResource` answers the `tags` of a
+/// resource (a `Tag` of `key` and `value`) and `ListExecutions` the `executions` it served
+/// (an `ExecutionListItem` of ARNs, a name, a status, instants and counts) — every shape in
+/// those outputs' closures a structure, a list, an enum or a scalar, with no map keyed by a
+/// caller's own keys anywhere in them
+/// (`smithy_query(query="closure",operation="ListTagsForResource,ListExecutions",
+/// model_path="services/service-com-amazonaws-sfn-awsstepfunctions/smithy-model/
+/// com-amazonaws-sfn-awsstepfunctions.json")`). So a task over one of them reports
+/// `Tags[0].Key` and `Executions[0].ExecutionArn`, which is what a `ResultSelector`, a
+/// `ResultPath` or a later state's path — a `Choice` rule polling a tag set among them —
+/// addresses, rather than the wire's own spelling below the first level.
+///
 /// One entry per INTEGRATION rather than per operation, because the calls a run-a-job
 /// pattern makes for itself — the one that REPORTS the job and the one that STOPS it —
 /// answer the same model's shapes as the call that started it, and a task's result and the
 /// cause of its failure are read in one convention.
 const RESULT_MEMBERS_THROUGHOUT: &[(&str, &[&str])] = &[
+    ("states:listTagsForResource", &[]),
+    ("states:listExecutions", &[]),
     (ECS_RUN_TASK_INTEGRATION, &[]),
     (
         batch::SUBMIT_JOB_INTEGRATION,
