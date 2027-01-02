@@ -159,11 +159,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The token for the next page of results" (`$NextToken`) — anything else is refused
         // rather than read as an id, and it is refused before any other member is looked at,
         // so whether a bogus token is caught never depends on the rest of the request.
+        //
+        // This read is recorded stating that the token the request PROVIDED is invalid
+        // ([`state::invalid_provided_pagination_token`]), which is its ONE answer for every
+        // token it cannot resume from: a token this service mints carries its position
+        // opaquely, so "cannot be read" and "names no page" are one fact about the value
+        // rather than two.
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 state::decode_page_token(token)
-                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+                    .ok_or_else(state::invalid_provided_pagination_token)?,
             ),
         };
 

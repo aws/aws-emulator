@@ -1491,6 +1491,25 @@ pub fn invalid_group_id_malformed<E>(group_id: &str) -> crate::scaffolded::Scaff
     )
 }
 
+/// Refuse a value this SERVICE cannot read as a security group id, in the sentence it states
+/// such a value with: the fixed `The `, ` ID '` and `' is malformed` around this resource's own
+/// type name and the value the REQUEST sent ([`malformed_security_group_id_message`]).
+///
+/// The OTHER sentence [`INVALID_GROUP_ID_MALFORMED`] is answered with, beside
+/// [`invalid_group_id_malformed`]: that one is the request BOUNDARY's wording, for a value the
+/// boundary cannot read as an id at all (`Invalid id: "<value>"`), while this is the SERVICE's,
+/// for a value it read as this kind's id and could not resolve to one — which is what a value
+/// in this kind's own id space but in neither width EC2 prints, and a printed value this
+/// service never issued, both are. Both are recorded for this code, which is why the two
+/// readings are worded apart rather than collapsed.
+pub fn malformed_security_group_id<E>(group_id: &str) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_GROUP_ID_MALFORMED,
+        400,
+        malformed_security_group_id_message(group_id),
+    )
+}
+
 /// Refuse a request that named a security group rule id no rule of the account has, the
 /// way EC2 does: HTTP 400 `InvalidSecurityGroupRuleId.NotFound`.
 pub fn invalid_security_group_rule_id_not_found<E>(
@@ -1894,6 +1913,33 @@ pub fn invalid_pagination_token_specified<E>() -> crate::scaffolded::Scaffolded<
         INVALID_PAGINATION_TOKEN,
         400,
         PAGINATION_TOKEN_SPECIFIED_MESSAGE,
+    )
+}
+
+/// EC2's message for [`INVALID_PAGINATION_TOKEN`] on a read whose pagination layer states that
+/// the token the request PROVIDED is not one it can resume from: one fixed sentence, naming the
+/// member that carried the token and no part of the token itself.
+pub const PROVIDED_PAGINATION_TOKEN_MESSAGE: &str = "The provided NextToken is invalid";
+
+/// Refuse a `NextToken` a read cannot resume from, on a read recorded stating that the token the
+/// request PROVIDED is invalid: HTTP 400 `InvalidPaginationToken` carrying
+/// [`PROVIDED_PAGINATION_TOKEN_MESSAGE`].
+///
+/// The sentence names where the token came from rather than what it held, so it is the one
+/// answer such a read gives for every token it cannot resume from — a value written in the text
+/// a pagination token is written in ([`crate::state::pagination_token_is_well_formed`]) and a
+/// value that is no token at all alike.
+///
+/// WHICH of this module's sentences and codes a read answers is a fact of the OPERATION and not
+/// of the token, the same per-operation fact the page-size refusals are recorded as
+/// ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]): this is the sentence recorded for the reads
+/// that name the member this way, and a read whose own refusal has not been recorded keeps the
+/// service's default ([`invalid_pagination_token`]).
+pub fn invalid_provided_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_PAGINATION_TOKEN,
+        400,
+        PROVIDED_PAGINATION_TOKEN_MESSAGE,
     )
 }
 

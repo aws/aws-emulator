@@ -714,10 +714,14 @@ async fn describe_dhcp_options_refuses_what_it_cannot_answer() {
             "InvalidParameterValue",
         ),
         (
+            // This read's parameter layer refuses a token it cannot resume from as the
+            // PARAMETER that carried it, which is the wording recorded for it — pinned, with
+            // the sentence, by
+            // `super::unissued_next_token_refusals_and_dry_run_order`.
             "a pagination token this service did not issue",
             vec![param("NextToken", "not-a-token")],
             400,
-            "InvalidPaginationToken",
+            "InvalidParameterValue",
         ),
         // "If you have the required permissions, the error response is DryRunOperation"
         // (`DescribeDhcpOptionsRequest$DryRun`), which EC2 answers with HTTP 412.

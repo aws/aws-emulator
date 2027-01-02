@@ -174,11 +174,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeDhcpOptionsRequest$NextToken`) — anything else is refused rather than
         // read as an id, and it is refused before any other member is looked at, so whether
         // a bogus token is caught never depends on the rest of the request.
+        //
+        // This read is recorded wording a token it cannot resume from as the request PARAMETER
+        // it is — the parameter layer's own sentence, naming the member and repeating the value
+        // ([`crate::state::invalid_pagination_token_parameter_value`], the wording
+        // `crate::ops::describe_vpcs` answers too) — and that is its ONE answer for every such
+        // value, a value outside the text a pagination token is written in and a token-shaped
+        // value that names no page of this service alike: a token this service mints carries its
+        // position opaquely, so "cannot be read" and "names no page" are one fact about the
+        // value rather than two.
         let start_at = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
-                crate::state::decode_page_token(token)
-                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
+                crate::state::decode_page_token(token).ok_or_else(|| {
+                    crate::state::invalid_pagination_token_parameter_value(token)
+                })?,
             ),
         };
 

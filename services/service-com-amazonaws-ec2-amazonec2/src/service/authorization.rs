@@ -288,6 +288,7 @@ const ENCODED_AUTHORIZATION_MESSAGE_OPERATIONS: &[&str] = &[
     "CopyImage",
     "TerminateInstances",
     "ModifyLaunchTemplate",
+    "DeleteTransitGatewayPolicyTable",
 ];
 
 /// Whether `operation`'s refusal hands the caller an encoded authorization failure message

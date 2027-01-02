@@ -170,11 +170,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`]).
         // That is the SERVICE's own reading of the id rather than the boundary's, so it is
         // worded the way this surface words an id it cannot decode
-        // ([`malformed_security_group_id`]), and it is still asked before any id is resolved:
+        // ([`crate::state::malformed_security_group_id`]), and it is still asked before any id
+        // is resolved:
         // an id that decodes to nothing names no group that could ever have existed, while a
         // short-form id carries no identifier to decode and so is reported absent below.
         if store.long_form_id_was_never_issued(&input.group_id) {
-            return Err(malformed_security_group_id(&input.group_id));
+            return Err(crate::state::malformed_security_group_id(&input.group_id));
         }
 
         // "A VPC ID" (`$VpcId`): with every id of the request readable, the VPC the group is
@@ -290,22 +291,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse a `GroupId` in the printed id form that this service never ISSUED, so it decodes to
-/// no security group: HTTP 400 [`crate::state::INVALID_GROUP_ID_MALFORMED`], worded the way
-/// this surface words an id it cannot decode — the fixed `The `, ` ID '`, `' is malformed`
-/// around this resource's own type name ([`crate::state::RESOURCE_TYPE_SECURITY_GROUP`]) and
-/// the value the REQUEST sent, bounded the way every refusal of this crate bounds a value the
-/// caller chose the length of.
-///
-/// The code is the one [`crate::state::invalid_group_id_malformed`] answers, and only the
-/// SENTENCE differs: that one is the REQUEST BOUNDARY's wording, for a value the boundary
-/// cannot read as an id at all (`Invalid id: "<value>"`), while this is the SERVICE's, for a
-/// value it read and could not decode. Both are recorded for this code, which is why the two
-/// readings are worded apart rather than collapsed.
-fn malformed_security_group_id<E>(group_id: &str) -> crate::scaffolded::Scaffolded<E> {
-    crate::scaffolded::Scaffolded::service_error(
-        crate::state::INVALID_GROUP_ID_MALFORMED,
-        400,
-        crate::state::malformed_security_group_id_message(group_id),
-    )
-}
+// The refusal this surface answers a `GroupId` in the printed id form that this service never
+// ISSUED with — so it decodes to no security group — is the one this crate words such a value
+// with wherever it is read: `crate::state::malformed_security_group_id`, stated beside the id
+// resolution above.
+

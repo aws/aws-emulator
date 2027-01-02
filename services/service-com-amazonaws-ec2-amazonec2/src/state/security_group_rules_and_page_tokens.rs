@@ -2193,6 +2193,27 @@ pub fn security_group_id_is_well_formed(id: &str) -> bool {
     matches!(suffix.len(), 8 | 17) && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// Whether `id` is written in the PRINTED SHAPE of a security group id without being one
+/// ([`security_group_id_is_well_formed`]): the kind's prefix, one of the two widths EC2 prints,
+/// and EC2's own id alphabet — lowercase letters and digits — rather than the hexadecimal a
+/// printed id carries.
+///
+/// Such a value is one the service READ as this kind's id and could not resolve to a group, as
+/// against a value outside the printed shape altogether (another kind's prefix, a width EC2
+/// never prints), which is one the request BOUNDARY could not read at all. The two readings are
+/// refused in two sentences under one code — [`crate::state::malformed_security_group_id`] and
+/// [`crate::state::invalid_group_id_malformed`] — exactly as the same kind's two readings are
+/// told apart for the operation that associates a group with a VPC, so this is where the line
+/// between them is drawn once for every reader of a `GroupId`.
+pub fn security_group_id_is_in_the_printed_shape(id: &str) -> bool {
+    id.strip_prefix(SECURITY_GROUP_ID_PREFIX).is_some_and(|suffix| {
+        matches!(suffix.len(), 8 | 17)
+            && suffix
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+    })
+}
+
 /// Whether `value` belongs to the security group id SPACE: the kind's prefix followed by a
 /// non-empty run of lowercase letters and digits, whatever its length
 /// ([`value_is_in_id_space`]).
@@ -2678,17 +2699,39 @@ impl ComAmazonawsEc2Amazonec2State {
 /// group the request did not ask for.
 ///
 /// Whether the account still HOLDS a group named by id ALONE is the caller's question to
-/// ask, so such an id is returned unchecked: an operation that needs the group refuses an
-/// unknown one with [`invalid_group_not_found`] itself. An id given BESIDE a name is looked
-/// up here, because the two can only be checked against each other through the stored
-/// group, and an id no group answers to is "no such group" rather than a complaint about
-/// the parameter pair.
+/// ask, so such an id is returned without being looked up: an operation that needs the group
+/// refuses an unknown one with [`invalid_group_not_found`] itself. Its FORM is read here
+/// either way ([`security_group_id_is_well_formed`]): a value no `sg-` id could be names no
+/// group in any account, so it is refused as a malformed id rather than reported as a group
+/// that does not exist. An id given BESIDE a name is looked up here, because the two can only
+/// be checked against each other through the stored group, and an id no group answers to is
+/// "no such group" rather than a complaint about the parameter pair.
 pub fn resolve_security_group_id<E>(
     store: &mut ComAmazonawsEc2Amazonec2State,
     region: &str,
     group_id: Option<&str>,
     group_name: Option<&str>,
 ) -> Result<String, Scaffolded<E>> {
+    // A value that is no security group id AT ALL names no group in any account, so it is a
+    // fault of the REQUEST rather than a group that is gone: it is refused as a malformed id
+    // before the store is searched for one, whatever the request put beside it. The screen is
+    // the one every reader of a `GroupId` in this crate takes
+    // ([`security_group_id_is_well_formed`]), and WHICH of the two sentences that code carries
+    // follows the reading the value failed: a value in the PRINTED shape of this kind's id
+    // ([`security_group_id_is_in_the_printed_shape`]) is one the service read and could not
+    // resolve, so it answers the service's own sentence
+    // ([`malformed_security_group_id`]), while a value outside that shape is one the request
+    // boundary could not read at all and answers the boundary's
+    // ([`invalid_group_id_malformed`]). Here, in the resolver every operation that takes the
+    // member reads it through, rather than in each handler.
+    if let Some(group_id) = group_id {
+        if !security_group_id_is_well_formed(group_id) {
+            return Err(match security_group_id_is_in_the_printed_shape(group_id) {
+                true => malformed_security_group_id(group_id),
+                false => invalid_group_id_malformed(group_id),
+            });
+        }
+    }
     match (group_id, group_name) {
         (None, None) => Err(missing_parameter(
             "The request must contain either the parameter GroupId or GroupName",

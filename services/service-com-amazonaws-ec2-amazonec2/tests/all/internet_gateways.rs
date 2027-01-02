@@ -712,7 +712,10 @@ async fn the_report_pages_in_id_order() {
         "one page: nothing follows the last gateway, so no token is due, got body {body}"
     );
 
-    // A token this service never issued is refused rather than read as an id.
+    // A token this service never issued is refused rather than read as an id. This read's
+    // parameter layer refuses it as the PARAMETER that carried it, which is the wording
+    // recorded for it — pinned, with the sentence, by
+    // `super::unissued_next_token_refusals_and_dry_run_order`.
     for bogus in ["not-a-token", "aWdjLTA=", ""] {
         let (status, body) = describe(&router, &[param("NextToken", bogus)]).await;
         assert_eq!(
@@ -721,7 +724,7 @@ async fn the_report_pages_in_id_order() {
         );
         assert_eq!(
             error_code(&body),
-            "InvalidPaginationToken",
+            "InvalidParameterValue",
             "case {bogus:?}: expected a pagination-token refusal, got body {body}"
         );
     }

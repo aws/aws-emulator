@@ -287,6 +287,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The permission question, answered AHEAD of the request's pagination token: the flag
+        // asks whether the CALLER MAY make the request, and it is answered "without actually
+        // making the request" (`DryRun`) — the pagination layer is part of making it, so a
+        // probe never reaches it and is answered the verdict whatever token it carried. "If you
+        // have the required permissions, the error response is DryRunOperation".
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
         // "The token for the next page of results" (`NextToken`) — a token this service did
         // not mint is refused rather than read as a position, and it is refused before
         // anything is read, so whether a bogus token is caught never depends on what the
@@ -301,14 +310,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .ok_or_else(|| state::invalid_pagination_token_for(token))?,
             ),
         };
-
-        // The permission question, answered after every parameter has been read and before
-        // the account's state is: the flag asks whether the CALLER MAY make the request.
-        // "If you have the required permissions, the error response is DryRunOperation"
-        // (`DryRun`).
-        if input.dry_run == Some(true) {
-            return Err(state::dry_run_operation());
-        }
 
         let store = state::require_service_state(&*self.engine)?;
         let mut store = store.lock();

@@ -58,29 +58,66 @@ const LONG_ID_HEX_DIGITS: usize = 17;
 /// EXTENDS another (`tgw-attach` beside `tgw`) is its own entry and never read as the
 /// shorter one. A kind that is addressed by NAME rather than by id (an AMI, a key pair, a
 /// placement group) is deliberately absent: its ARN cannot be built from the id alone.
+///
+/// Every kind whose id a request of this service carries belongs here: a kind the table leaves
+/// out is a decision taken — and a refusal stated — over every resource rather than on the
+/// resource the request addressed, which is not what IAM does for an action that supports
+/// resource-level permissions.
 pub const RESOURCE_TYPE_BY_ID_PREFIX: &[(&str, &str)] = &[
     ("acl", "network-acl"),
+    ("cagw", "carrier-gateway"),
+    ("cgw", "customer-gateway"),
     ("cr", "capacity-reservation"),
+    ("crf", "capacity-reservation-fleet"),
+    ("cvpn-endpoint", "client-vpn-endpoint"),
     ("dopt", "dhcp-options"),
+    ("eigw", "egress-only-internet-gateway"),
     ("eipalloc", "elastic-ip"),
     ("eni", "network-interface"),
     ("fl", "vpc-flow-log"),
+    ("h", "dedicated-host"),
     ("i", "instance"),
+    ("iew", "instance-event-window"),
     ("igw", "internet-gateway"),
+    ("ipam", "ipam"),
+    ("ipam-pool", "ipam-pool"),
+    ("ipam-scope", "ipam-scope"),
+    ("lgw", "local-gateway"),
+    ("lgw-rtb", "local-gateway-route-table"),
     ("lt", "launch-template"),
     ("nat", "natgateway"),
+    ("nia", "network-insights-analysis"),
+    ("nip", "network-insights-path"),
+    ("nis", "network-insights-access-scope"),
+    ("nisa", "network-insights-access-scope-analysis"),
     ("pcx", "vpc-peering-connection"),
+    ("pl", "prefix-list"),
     ("rtb", "route-table"),
     ("sg", "security-group"),
+    ("sgr", "security-group-rule"),
+    ("sir", "spot-instances-request"),
     ("snap", "snapshot"),
     ("subnet", "subnet"),
     ("tgw", "transit-gateway"),
     ("tgw-attach", "transit-gateway-attachment"),
+    ("tgw-connect-peer", "transit-gateway-connect-peer"),
+    ("tgw-mcast-domain", "transit-gateway-multicast-domain"),
+    ("tgw-ptb", "transit-gateway-policy-table"),
     ("tgw-rtb", "transit-gateway-route-table"),
+    ("tmf", "traffic-mirror-filter"),
+    ("tmfr", "traffic-mirror-filter-rule"),
+    ("tms", "traffic-mirror-session"),
+    ("tmt", "traffic-mirror-target"),
+    ("vae", "verified-access-endpoint"),
+    ("vagr", "verified-access-group"),
+    ("vai", "verified-access-instance"),
+    ("vatp", "verified-access-trust-provider"),
+    ("vgw", "vpn-gateway"),
     ("vol", "volume"),
     ("vpc", "vpc"),
     ("vpce", "vpc-endpoint"),
     ("vpce-svc", "vpc-endpoint-service"),
+    ("vpn", "vpn-connection"),
 ];
 
 /// The resource TYPES whose published ARN carries NO account section: "Resource types defined

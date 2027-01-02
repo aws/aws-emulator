@@ -507,7 +507,13 @@ fn executable_by_matches(
 ///
 /// `tag:<key>` is the one name with a variable part, so it is matched by prefix rather
 /// than listed here. Every entry must be answered by [`filter_values`].
-const IMAGE_FILTERS: [&str; 45] = [
+///
+/// `platform-details` is served beside them although the member's own list in THIS checkout's
+/// model leaves it out: the catalog is the names the operation SERVES, and the live wire is
+/// recorded selecting by an image's billing platform details. An attribute the operation
+/// reports but publishes no filter name for (`Image$UsageOperation`) stays out for the same
+/// reason — nothing shows EC2 reading it as a filter.
+const IMAGE_FILTERS: [&str; 54] = [
     "architecture",
     "block-device-mapping.delete-on-termination",
     "block-device-mapping.device-name",
@@ -537,13 +543,22 @@ const IMAGE_FILTERS: [&str; 45] = [
     "name",
     "owner-alias",
     "owner-id",
+    "owner-organization-path",
     "platform",
+    "platform-details",
     "product-code",
     "product-code.type",
     "public-ssm-parameter-name",
     "ramdisk-id",
     "root-device-name",
     "root-device-type",
+    "scan-result.critical-fix-available-since",
+    "scan-result.finding-scan-date",
+    "scan-result.high-fix-available-since",
+    "scan-result.highest-finding-severity-label",
+    "scan-result.informational-fix-available-since",
+    "scan-result.low-fix-available-since",
+    "scan-result.medium-fix-available-since",
     "source-image-id",
     "source-image-region",
     "source-instance-id",
@@ -613,6 +628,8 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
     let mappings = || image.block_device_mappings.iter().flatten();
     let ebs = || mappings().filter_map(|mapping| mapping.ebs.as_ref());
     let watermarks = || image.image_watermarks.iter().flatten();
+    let scanned = || image.scan_results.iter();
+    let organization_paths = || image.owner_organization_paths.iter().flatten();
     let instance_types = |supported: bool| {
         image
             .instance_type_specification
@@ -688,12 +705,25 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
         "name" => text(image.name.as_deref()),
         "owner-alias" => text(image.image_owner_alias.as_deref()),
         "owner-id" => text(image.owner_id.as_deref()),
+        // "The organization path of the owning account, in the format of the
+        // `aws:PrincipalOrgPaths` condition key" (`DescribeImagesRequest$Filters`): an image
+        // shared through an organization reports one path per entry, so every path the image
+        // carries is a value the filter compares against.
+        "owner-organization-path" => organization_paths()
+            .filter_map(|owned| owned.path.as_deref())
+            .map(ToString::to_string)
+            .collect(),
         // The member reports the lower-case word its own documentation publishes
         // ([`IMAGE_PLATFORM_WINDOWS`]), and the filter selects by comparing the caller's value
         // against THAT value and nothing else: a filter answers off the value the operation
         // reports for the member it names, so no second spelling of one value selects an image
         // the member does not report it for.
         "platform" => text(image.platform.as_deref()),
+        // The billing platform of the AMI, compared against the value the operation reports for
+        // the member it names ([`Image::platform_details`]) and nothing else — an image whose
+        // platform details this service holds none for carries no value for the filter, so it
+        // is selected by no value at all.
+        "platform-details" => text(image.platform_details.as_deref()),
         "product-code" => image
             .product_codes
             .iter()
@@ -723,6 +753,33 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
         "ramdisk-id" => text(image.ramdisk_id.as_deref()),
         "root-device-name" => text(image.root_device_name.as_deref()),
         "root-device-type" => text(image.root_device_type.as_deref()),
+        // The Amazon Inspector scan of the AMI, as the operation reports it
+        // ([`ScanResults`]): an image nothing scanned carries no scan result, so every one of
+        // these filters compares against NO value for it and selects it for no value the
+        // caller can state — which is how an unscanned image is excluded rather than reported
+        // beside the scanned ones.
+        "scan-result.critical-fix-available-since" => scanned()
+            .flat_map(|results| timestamp(results.critical_fix_available_since.as_ref()))
+            .collect(),
+        "scan-result.finding-scan-date" => scanned()
+            .flat_map(|results| timestamp(results.finding_scan_date.as_ref()))
+            .collect(),
+        "scan-result.high-fix-available-since" => scanned()
+            .flat_map(|results| timestamp(results.high_fix_available_since.as_ref()))
+            .collect(),
+        "scan-result.highest-finding-severity-label" => scanned()
+            .filter_map(|results| results.highest_finding_severity_label.as_deref())
+            .map(ToString::to_string)
+            .collect(),
+        "scan-result.informational-fix-available-since" => scanned()
+            .flat_map(|results| timestamp(results.informational_fix_available_since.as_ref()))
+            .collect(),
+        "scan-result.low-fix-available-since" => scanned()
+            .flat_map(|results| timestamp(results.low_fix_available_since.as_ref()))
+            .collect(),
+        "scan-result.medium-fix-available-since" => scanned()
+            .flat_map(|results| timestamp(results.medium_fix_available_since.as_ref()))
+            .collect(),
         "source-image-id" => text(image.source_image_id.as_deref()),
         "source-image-region" => text(image.source_image_region.as_deref()),
         "source-instance-id" => text(image.source_instance_id.as_deref()),

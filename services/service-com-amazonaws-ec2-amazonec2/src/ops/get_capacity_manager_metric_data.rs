@@ -310,27 +310,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The permission question, answered AHEAD of the request's pagination token: the flag
+        // asks whether the CALLER MAY make the request, and it is answered "without actually
+        // making the request" (`DryRun`) — the pagination layer is part of making it, so a
+        // probe never reaches it and is answered the verdict whatever token it carried. "If you
+        // have the required permissions, the error response is DryRunOperation".
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
         // "The token for the next page of results" (`NextToken`) — a token this service did
         // not mint names no position in any walk, so it is refused rather than read as one,
         // and it is refused before the account's state is read. The token is SCOPED to the
         // query it was minted for: each query has its own datapoints in their own order, and
-        // a token must not resume inside another's walk.
+        // a token must not resume inside another's walk. The refusal is this service's default
+        // wording for a token a read cannot resume from ([`state::invalid_pagination_token`]):
+        // what THIS read answers has not been recorded, and a read whose own wording is unknown
+        // keeps the default rather than inventing a sentence of its own.
         let scope = page_scope(metric_names, group_by, &compiled, &input);
         let cursor = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(
                 state::decode_scoped_page_token(token, &scope)
-                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+                    .ok_or_else(state::invalid_pagination_token)?,
             ),
         };
-
-        // The permission question, answered after every parameter has been read and before
-        // the account's state is: the flag asks whether the CALLER MAY make the request. "If
-        // you have the required permissions, the error response is DryRunOperation"
-        // (`DryRun`).
-        if input.dry_run == Some(true) {
-            return Err(state::dry_run_operation());
-        }
 
         let store = state::require_service_state(&*self.engine)?;
         let mut store = store.lock();
