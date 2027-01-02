@@ -112,6 +112,9 @@ pub mod origin_identity;
 /// and which names that map may carry at all.
 pub mod airflow_variables;
 
+/// The session of the execution role a run makes its own AWS calls in.
+pub mod execution_role_session;
+
 /// The region used in minted ARNs when the request carries no usable SigV4
 /// credential scope. Every generated emulator defaults to `us-east-1`.
 pub const DEFAULT_REGION: &str = "us-east-1";

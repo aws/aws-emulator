@@ -357,3 +357,210 @@ fn the_names_a_run_resolves_are_the_ones_its_commands_look_up() {
         );
     }
 }
+
+/// RULE: the secret a CONNECTION lookup reads is addressed under the backend's own
+/// `connections_prefix` and `sep`, with the Apache Airflow default where the configuration
+/// names none, and an identifier its `connections_lookup_pattern` excludes is not addressed
+/// at all — which is what [`the_backend_addresses_a_variable_under_its_configured_prefix`]
+/// states for a variable.
+#[test]
+fn the_backend_addresses_a_connection_under_its_configured_prefix() {
+    // (case, the kwargs document, the connection identifier, the secret id it reads)
+    let rows: &[(&str, &str, &str, Option<&str>)] = &[
+        (
+            "a configured prefix",
+            "{\"connections_prefix\":\"stem/connections\"}",
+            "warehouse",
+            Some("stem/connections/warehouse"),
+        ),
+        (
+            "no prefix configured, so the backend's own default",
+            "{}",
+            "warehouse",
+            Some("airflow/connections/warehouse"),
+        ),
+        (
+            "a configured separator, which both prefixes share",
+            "{\"connections_prefix\":\"stem\",\"sep\":\"-\"}",
+            "warehouse",
+            Some("stem-warehouse"),
+        ),
+        (
+            "an identifier the lookup pattern admits",
+            "{\"connections_prefix\":\"stem\",\"connections_lookup_pattern\":\"^keep\"}",
+            "keep_me",
+            Some("stem/keep_me"),
+        ),
+        (
+            "an identifier the lookup pattern excludes",
+            "{\"connections_prefix\":\"stem\",\"connections_lookup_pattern\":\"^keep\"}",
+            "skip_me",
+            None,
+        ),
+        (
+            // The variables pattern governs variables alone, so a connection is still read.
+            "a variables pattern, which says nothing about a connection",
+            "{\"connections_prefix\":\"stem\",\"variables_lookup_pattern\":\"^keep\"}",
+            "skip_me",
+            Some("stem/skip_me"),
+        ),
+    ];
+    for (case, kwargs, connection_id, expected) in rows {
+        let variables: BTreeMap<String, String> = backend_settings(kwargs)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+        let backend = configured_backend(&variables)
+            .unwrap_or_else(|| panic!("case {case:?}: the Secrets Manager backend is configured"));
+        let actual = backend.connection_secret_id_of(connection_id);
+        assert_eq!(
+            actual.as_deref(),
+            *expected,
+            "case {case:?}: expected the lookup of {connection_id:?} to address {expected:?}, \
+             got {actual:?}"
+        );
+    }
+}
+
+/// RULE: a lookup pattern is matched at the START of the name the backend looks up, so a name
+/// that merely carries the pattern somewhere inside it is excluded like any other the pattern
+/// does not begin.
+///
+/// The rows span what the rule generalises over: where in the name the pattern occurs (at the
+/// start, inside, at the end), a pattern written with its own anchor, one written as
+/// alternatives, and a pattern matching every name.
+#[test]
+fn a_lookup_pattern_is_matched_at_the_start_of_the_name() {
+    // (case, the pattern, the name, whether the name is looked up)
+    let rows: &[(&str, &str, &str, bool)] = &[
+        ("the pattern the name starts with", "keep", "keep_me", true),
+        ("the pattern inside the name", "keep", "please_keep_me", false),
+        ("the pattern at the end of the name", "keep", "please_keep", false),
+        ("the pattern as the whole name", "keep", "keep", true),
+        ("a pattern written with its own anchor", "^keep", "keep_me", true),
+        (
+            "that same anchored pattern inside the name",
+            "^keep",
+            "please_keep",
+            false,
+        ),
+        ("alternatives, the first of them", "keep|hold", "keep_me", true),
+        ("alternatives, the second of them", "keep|hold", "hold_me", true),
+        ("alternatives, neither of them", "keep|hold", "drop_me", false),
+        ("a pattern matching anything", ".*", "anything", true),
+        (
+            "a pattern anchored at both ends",
+            "^keep$",
+            "keep_me",
+            false,
+        ),
+    ];
+    for (case, pattern, name, looked_up) in rows {
+        let document = format!(
+            "{{\"variables_prefix\":\"stem\",\"variables_lookup_pattern\":\"{pattern}\"}}"
+        );
+        let variables: BTreeMap<String, String> = backend_settings(&document)
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+        let backend = configured_backend(&variables)
+            .unwrap_or_else(|| panic!("case {case:?}: the Secrets Manager backend is configured"));
+        let actual = backend.secret_id_of(name);
+        assert_eq!(
+            actual.is_some(),
+            *looked_up,
+            "case {case:?}: expected the pattern {pattern:?} to look {name:?} up = {looked_up}, \
+             got {actual:?}"
+        );
+    }
+}
+
+/// RULE: the connections a run resolves are the ones its definition's templates read, and no
+/// others — the same rule [`the_names_a_run_resolves_are_the_ones_its_commands_look_up`]
+/// states for a variable, over every template a task declares.
+#[test]
+fn the_connections_a_run_resolves_are_the_ones_its_templates_read() {
+    let definition = "tasks:\n  - id: first\n    command: echo {{ conn.warehouse.host }}\n  \
+                      - id: second\n    command: echo {{ conn['api'].login }}\n    \
+                      sql: SELECT '{{ conn.get('reports').schema }}'\n  \
+                      - id: third\n    command: echo {{ var.value.alpha }}\n";
+    let connections = referenced_connection_ids(Some(definition));
+    let expected: BTreeSet<String> = ["api".to_string(), "reports".to_string(), "warehouse".to_string()]
+        .into_iter()
+        .collect();
+    assert_eq!(
+        connections, expected,
+        "case \"a definition whose templates read three connections\": expected {expected:?}, \
+         got {connections:?}"
+    );
+
+    for (case, definition) in [
+        ("no definition at all", None),
+        ("a definition reading no connection", Some("tasks:\n  - id: only\n    command: echo {{ var.value.alpha }}\n")),
+    ] {
+        let connections = referenced_connection_ids(definition);
+        assert!(
+            connections.is_empty(),
+            "case {case:?}: expected no connection to be looked up, got {connections:?}"
+        );
+    }
+}
+
+/// RULE: a task's command reads a CONNECTION's fields through its template, over the
+/// connection the backend served for that identifier, else the one the version's own
+/// `Environment` carries under `AIRFLOW_CONN_<ID>`.
+#[test]
+fn a_command_template_renders_the_fields_of_the_connection_it_reads() {
+    let mut run = RunEnvironment::of(Some(&environment(&[
+        ("AIRFLOW_CONN_WAREHOUSE", "postgres://env.internal/envdb"),
+        ("AIRFLOW_CONN_API", "https://api.example.com"),
+    ])));
+    run.record_connection("warehouse", "postgres://reader:secret@db.internal:5432/analytics");
+
+    // The rows differ along the FORM the template reads the connection with, the field it
+    // reads, and where the connection came from.
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "a field of the connection the store served",
+            "echo {{ conn.warehouse.host }}",
+            "echo db.internal",
+        ),
+        (
+            "another field of it",
+            "echo {{ conn.warehouse.login }}",
+            "echo reader",
+        ),
+        (
+            "a connection only the environment carries",
+            "echo {{ conn.api.host }}",
+            "echo api.example.com",
+        ),
+        (
+            "the subscript form",
+            "echo '{{ conn[\"warehouse\"].schema }}'",
+            "echo 'analytics'",
+        ),
+        (
+            "the accessor form",
+            "echo {{ conn.get('api').conn_type }}",
+            "echo https",
+        ),
+        (
+            "a field the stored connection does not carry",
+            "echo {{ conn.api.port }}",
+            "echo {{ conn.api.port }}",
+        ),
+        (
+            "a connection nothing resolved",
+            "echo {{ conn.missing.host }}",
+            "echo {{ conn.missing.host }}",
+        ),
+    ];
+    for (case, command, expected) in rows {
+        let actual = rendered_command(command, &run, "only");
+        assert_eq!(
+            actual, *expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+    }
+}

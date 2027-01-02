@@ -315,10 +315,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved HERE, with no store of this service held, because each lookup is a call
         // into the service that holds the secret.
         let run_environment = match to_resolve.as_ref() {
-            Some((_, environment, definition)) => {
+            Some((role_arn, environment, definition)) => {
                 crate::state::airflow_variables::resolve_run_environment(
+                    &*self.engine,
                     ctx,
                     &region,
+                    Some(role_arn.as_str()),
                     environment.as_ref(),
                     definition.as_deref(),
                 )

@@ -52,7 +52,7 @@ const MAX_ENVIRONMENT_VARIABLES: usize = 50;
 
 /// MWAA Serverless, Amazon S3 and Secrets Manager on ONE shared engine, exactly as
 /// `core/router/src/lib.rs` mounts every service.
-fn secrets_backend_router() -> MultiServiceRouter {
+pub(crate) fn secrets_backend_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -111,7 +111,7 @@ fn fresh_token() -> String {
 }
 
 /// Store `value` under the secret `name`, through Secrets Manager's own `CreateSecret`.
-async fn create_secret(router: &MultiServiceRouter, name: &str, value: &str) {
+pub(crate) async fn create_secret(router: &MultiServiceRouter, name: &str, value: &str) {
     let (status, created) = secrets(
         router,
         "CreateSecret",
@@ -130,7 +130,7 @@ async fn create_secret(router: &MultiServiceRouter, name: &str, value: &str) {
 
 /// The `Environment` a row configures: the two secrets backend settings plus whatever
 /// variables the row carries itself.
-fn environment(kwargs: &str, variables: &[(&str, &str)]) -> Value {
+pub(crate) fn environment(kwargs: &str, variables: &[(&str, &str)]) -> Value {
     let mut map = serde_json::Map::new();
     map.insert(
         SECRETS_BACKEND_KEY.to_string(),
@@ -145,7 +145,7 @@ fn environment(kwargs: &str, variables: &[(&str, &str)]) -> Value {
 
 /// Create a workflow whose definition is the object at `key`, carrying `environment`, and
 /// answer its ARN.
-async fn create_workflow_with_environment(
+pub(crate) async fn create_workflow_with_environment(
     router: &MultiServiceRouter,
     name: &str,
     key: &str,
@@ -179,7 +179,7 @@ fn comparing_definition(name: &str, expected: &str) -> String {
 }
 
 /// Start one run of `arn` and answer its `RunId`.
-async fn start_run(router: &MultiServiceRouter, arn: &str, case: &str) -> String {
+pub(crate) async fn start_run(router: &MultiServiceRouter, arn: &str, case: &str) -> String {
     let (status, started) = call(router, "StartWorkflowRun", json!({"WorkflowArn": arn})).await;
     assert_eq!(
         status, 200,
@@ -192,7 +192,12 @@ async fn start_run(router: &MultiServiceRouter, arn: &str, case: &str) -> String
 }
 
 /// The `RunState` a settled run of `arn` reports.
-async fn run_state(router: &MultiServiceRouter, arn: &str, run_id: &str, case: &str) -> String {
+pub(crate) async fn run_state(
+    router: &MultiServiceRouter,
+    arn: &str,
+    run_id: &str,
+    case: &str,
+) -> String {
     let report = run_to_completion(router, arn, run_id, case).await;
     report["RunDetail"]["RunState"]
         .as_str()

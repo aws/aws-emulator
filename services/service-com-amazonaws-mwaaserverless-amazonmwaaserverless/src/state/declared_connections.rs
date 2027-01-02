@@ -22,6 +22,12 @@
 //! Nothing here invents a credential and nothing here reads one: what a connection decides is
 //! only WHETHER the calls of a task using it carry the run's credential
 //! ([`crate::state::run_object_cli`] makes them) or none.
+//!
+//! The same stored value states the connection's own FIELDS ([`ConnectionFields`]) — the host,
+//! login, schema and port the endpoint it addresses is reached at — which is what a task's
+//! template reads through `{{ conn.<id>.<field> }}`
+//! ([`crate::state::airflow_variables::rendered_command`]). One reading of that value serves
+//! both, so the type a connection states and the fields it carries cannot be read two ways.
 
 use std::collections::BTreeMap;
 
@@ -63,20 +69,162 @@ pub const CONNECTION_VARIABLE_PREFIX: &str = "AIRFLOW_CONN_";
 ///
 /// Apache Airflow stores a connection either as a URI, whose SCHEME is the connection's type
 /// (`aws://`, `duckdb://`), or as a JSON object carrying `conn_type` — both of which state the
-/// type, and neither of which is read any further here: what a connection decides in this
-/// service is its type alone. `None` for a value that states none, which is an override with no
-/// credential provider of its own.
+/// type ([`ConnectionFields`]). `None` for a value that states none, which is an override with
+/// no credential provider of its own.
 fn stated_connection_type(value: &str) -> Option<String> {
-    let value = value.trim();
-    if let Some((scheme, _rest)) = value.split_once("://") {
-        return (!scheme.is_empty()).then(|| scheme.to_string());
-    }
-    let document: ::serde_json::Value = ::serde_json::from_str(value).ok()?;
-    document
-        .get("conn_type")
-        .and_then(::serde_json::Value::as_str)
-        .map(str::to_string)
+    ConnectionFields::of(value).conn_type
 }
+
+/// The FIELDS one stored Apache Airflow connection carries, as the value storing it spells
+/// them.
+///
+/// Apache Airflow stores a connection in ONE value — the `AIRFLOW_CONN_<ID>` variable a
+/// deployment carries it in ([`CONNECTION_VARIABLE_PREFIX`]) and the secret a secrets backend
+/// holds it under are the same document — written either as a connection URI
+/// (`<conn_type>://<login>:<password>@<host>:<port>/<schema>?<extra>`) or as a JSON object
+/// whose members are the connection's own fields, and a value that begins with `{` is read as
+/// the JSON form. Both state the same fields, so both are read into this one reading of them.
+///
+/// A field the value does not carry is `None`: nothing here supplies a value the stored
+/// connection does not state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConnectionFields {
+    /// The kind of endpoint the connection addresses — a URI's scheme, a document's
+    /// `conn_type`.
+    pub conn_type: Option<String>,
+    /// The host the connection addresses.
+    pub host: Option<String>,
+    /// The user the connection authenticates as.
+    pub login: Option<String>,
+    /// The secret it authenticates with.
+    pub password: Option<String>,
+    /// The schema (the database, the path) it addresses on that host.
+    pub schema: Option<String>,
+    /// The port it addresses, as the value writes it.
+    pub port: Option<String>,
+    /// The connection's extra configuration, as the text the value carries for it.
+    pub extra: Option<String>,
+}
+
+/// The names a connection's fields are read under — the attributes an Apache Airflow
+/// template reads a connection's own fields with (`{{ conn.<id>.host }}`).
+pub const CONNECTION_FIELD_NAMES: &[&str] = &[
+    "conn_type",
+    "host",
+    "login",
+    "password",
+    "schema",
+    "port",
+    "extra",
+];
+
+impl ConnectionFields {
+    /// The fields the stored value `value` carries.
+    #[must_use]
+    pub fn of(value: &str) -> Self {
+        let value = value.trim();
+        if value.starts_with(DOCUMENT_OPENING) {
+            return Self::of_document(value);
+        }
+        Self::of_uri(value)
+    }
+
+    /// The value of the field `name`, and `None` both for a field this connection does not
+    /// carry and for a name that is not one of [`CONNECTION_FIELD_NAMES`].
+    #[must_use]
+    pub fn field(&self, name: &str) -> Option<&str> {
+        match name {
+            "conn_type" => self.conn_type.as_deref(),
+            "host" => self.host.as_deref(),
+            "login" => self.login.as_deref(),
+            "password" => self.password.as_deref(),
+            "schema" => self.schema.as_deref(),
+            "port" => self.port.as_deref(),
+            "extra" => self.extra.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The fields a connection stored as a JSON document states: one member per field, with a
+    /// value written as a number (a port) read as the number it writes and one written as a
+    /// document (the extra configuration) as that document's own text.
+    fn of_document(value: &str) -> Self {
+        let Ok(::serde_json::Value::Object(members)) =
+            ::serde_json::from_str::<::serde_json::Value>(value)
+        else {
+            return Self::default();
+        };
+        let stated = |name: &str| -> Option<String> {
+            match members.get(name)? {
+                ::serde_json::Value::String(text) => Some(text.clone()),
+                ::serde_json::Value::Null => None,
+                other => Some(other.to_string()),
+            }
+        };
+        Self {
+            conn_type: stated("conn_type"),
+            host: stated("host"),
+            login: stated("login"),
+            password: stated("password"),
+            schema: stated("schema"),
+            port: stated("port"),
+            extra: stated("extra"),
+        }
+    }
+
+    /// The fields a connection stored as a URI states.
+    ///
+    /// The URI is read by the workspace's URL parser ([`::url`]) rather than by anything
+    /// that takes the syntax apart here: the authority, the path and the query are that
+    /// parser's to read, and each component is percent-decoded through the one reading of
+    /// that encoding this workspace takes
+    /// ([`::service_common::sigv4_sent_bytes::percent_decoded`]), because a stored connection
+    /// escapes the characters the syntax itself uses.
+    ///
+    /// The SCHEME is split off ahead of the parse and kept exactly as the value wrote it: an
+    /// Apache Airflow connection type is an identifier that may carry an underscore
+    /// (`duckdb_aws`), which the URL standard's own scheme grammar does not admit, so the
+    /// parser is handed a scheme it accepts and the type is the text the value carries.
+    fn of_uri(value: &str) -> Self {
+        let decoded = ::service_common::sigv4_sent_bytes::percent_decoded;
+        let Some((scheme, rest)) = value.split_once(SCHEME_SEPARATOR) else {
+            return Self::default();
+        };
+        let Ok(parsed) = ::url::Url::parse(&format!("{PARSED_SCHEME}{SCHEME_SEPARATOR}{rest}"))
+        else {
+            return Self::default();
+        };
+        // The path states the schema the connection addresses on its host, under the one
+        // separator a URI writes it after.
+        let schema = parsed.path().trim_start_matches('/');
+        Self {
+            conn_type: (!scheme.is_empty()).then(|| decoded(scheme)),
+            host: parsed
+                .host_str()
+                .filter(|host| !host.is_empty())
+                .map(decoded),
+            login: Some(parsed.username())
+                .filter(|login| !login.is_empty())
+                .map(decoded),
+            password: parsed.password().map(decoded),
+            schema: (!schema.is_empty()).then(|| decoded(schema)),
+            port: parsed.port().map(|port| port.to_string()),
+            extra: parsed.query().filter(|query| !query.is_empty()).map(decoded),
+        }
+    }
+}
+
+/// What separates a stored connection's TYPE from the rest of the URI it is written as.
+const SCHEME_SEPARATOR: &str = "://";
+
+/// What a stored connection written as a JSON document opens with, which is how Apache
+/// Airflow tells the two stored forms apart.
+const DOCUMENT_OPENING: char = '{';
+
+/// The scheme the URL parser is handed in place of the connection's own (see
+/// [`ConnectionFields::of_uri`]): one the URL standard's scheme grammar admits, and which
+/// nothing reads back — the type reported is the one the stored value carries.
+const PARSED_SCHEME: &str = "airflow-connection";
 
 /// The connections ONE run executes with: the overrides its definition declared, over the
 /// connections the execution environment provides.
@@ -181,8 +329,8 @@ impl RunConnections {
 #[cfg(test)]
 mod tests {
     use super::{
-        RunConnections, ANALYTICS_DEFAULT_CONNECTION, AWS_DEFAULT_CONNECTION,
-        CONNECTION_VARIABLE_PREFIX,
+        ConnectionFields, RunConnections, ANALYTICS_DEFAULT_CONNECTION, AWS_DEFAULT_CONNECTION,
+        CONNECTION_FIELD_NAMES, CONNECTION_VARIABLE_PREFIX,
     };
     use std::collections::BTreeMap;
 
@@ -444,6 +592,162 @@ mod tests {
                 answered, *expected,
                 "case {case:?}: expected {connection_id:?} to carry credentials = {expected}, \
                  got {answered} from {connections:?}"
+            );
+        }
+    }
+
+    /// RULE: the value a connection is stored in states its fields — a connection URI states
+    /// them in its authority, path and query, a JSON document in its members — and a field
+    /// the value does not carry is none.
+    ///
+    /// The rows span what the rule generalises over: the FORM the value takes (a URI, a
+    /// document), which components it carries (user info with and without a password, a port,
+    /// a schema, a query), how a value is written (percent-escaped, a number, a nested
+    /// document), and values that state no fields at all. The field names asked about are
+    /// [`CONNECTION_FIELD_NAMES`], the attributes an Apache Airflow template reads a
+    /// connection's own fields with.
+    #[test]
+    fn the_stored_value_states_a_connections_fields() {
+        // (case, the stored value, the field, what it states for it)
+        let rows: &[(&str, &str, &str, Option<&str>)] = &[
+            (
+                "a URI's host",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "host",
+                Some("db.internal"),
+            ),
+            (
+                "the same URI's type",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "conn_type",
+                Some("postgres"),
+            ),
+            (
+                "its login",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "login",
+                Some("reader"),
+            ),
+            (
+                "its password",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "password",
+                Some("secret"),
+            ),
+            (
+                "its port",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "port",
+                Some("5432"),
+            ),
+            (
+                "its schema",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "schema",
+                Some("analytics"),
+            ),
+            (
+                "its extra configuration",
+                "postgres://reader:secret@db.internal:5432/analytics?sslmode=require",
+                "extra",
+                Some("sslmode=require"),
+            ),
+            (
+                "a URI carrying a host alone",
+                "https://api.example.com",
+                "host",
+                Some("api.example.com"),
+            ),
+            (
+                "the port of a URI that states none",
+                "https://api.example.com",
+                "port",
+                None,
+            ),
+            (
+                "the login of a URI that states none",
+                "https://api.example.com",
+                "login",
+                None,
+            ),
+            (
+                "user info without a password",
+                "mysql://reader@db.internal/sales",
+                "login",
+                Some("reader"),
+            ),
+            (
+                "the password of that same value",
+                "mysql://reader@db.internal/sales",
+                "password",
+                None,
+            ),
+            (
+                "a percent-escaped password",
+                "postgres://reader:p%40ss%3Aword@db.internal/sales",
+                "password",
+                Some("p@ss:word"),
+            ),
+            (
+                "the host of that same value, read past the escaped separator",
+                "postgres://reader:p%40ss%3Aword@db.internal/sales",
+                "host",
+                Some("db.internal"),
+            ),
+            (
+                "a host written as a port-less address with a path",
+                "duckdb:///tmp/warehouse.db",
+                "schema",
+                Some("tmp/warehouse.db"),
+            ),
+            (
+                "a document's host",
+                "{\"conn_type\":\"postgres\",\"host\":\"json.internal\",\"port\":5432}",
+                "host",
+                Some("json.internal"),
+            ),
+            (
+                "a document's numeric port",
+                "{\"conn_type\":\"postgres\",\"host\":\"json.internal\",\"port\":5432}",
+                "port",
+                Some("5432"),
+            ),
+            (
+                "a document's nested extra configuration",
+                "{\"conn_type\":\"aws\",\"extra\":{\"region_name\":\"us-west-2\"}}",
+                "extra",
+                Some("{\"region_name\":\"us-west-2\"}"),
+            ),
+            (
+                "a member the document sets to null",
+                "{\"conn_type\":\"aws\",\"host\":null}",
+                "host",
+                None,
+            ),
+            ("a value that is no connection at all", "memory", "host", None),
+            (
+                "a name that is not one of the fields",
+                "https://api.example.com",
+                "region_name",
+                None,
+            ),
+        ];
+        for (case, value, field, expected) in rows {
+            let fields = ConnectionFields::of(value);
+            let actual = fields.field(field);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected the {field:?} of {value:?} to be {expected:?}, got \
+                 {actual:?}"
+            );
+        }
+
+        // Every name the rows ask about beside the one outside the rule is a field a
+        // template reads off a connection.
+        for (case, _, field, _) in rows {
+            assert!(
+                CONNECTION_FIELD_NAMES.contains(field) || *field == "region_name",
+                "case {case:?}: {field:?} is not one of the connection's own fields"
             );
         }
     }

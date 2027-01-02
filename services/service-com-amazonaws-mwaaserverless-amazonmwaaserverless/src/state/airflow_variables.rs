@@ -40,6 +40,15 @@
 //! store answers nothing for falls back to the value the version's own `Environment` carries
 //! for that name — the order Apache Airflow resolves a variable in.
 //!
+//! A CONNECTION (`{{ conn.<id>.<field> }}`) is resolved exactly the same way, because it is
+//! the same backend: the lookup is a `GetSecretValue` under that backend's
+//! `connections_prefix` ([`SecretsBackend::connection_secret_id_of`]), an identifier its
+//! `connections_lookup_pattern` excludes is not asked for, and a connection the store serves
+//! nothing for falls back to the one the version's own `Environment` carries under the
+//! `AIRFLOW_CONN_<ID>` spelling a deployment stores a connection in
+//! ([`RunEnvironment::connection_values`]). The fields a template then reads off it are the
+//! ones that stored value states ([`super::declared_connections::ConnectionFields`]).
+//!
 //! Nothing is invented: a value is one Secrets Manager served or one the caller's own
 //! `Environment` carries, and a name neither answers is left in the command exactly as the
 //! definition wrote it.
@@ -104,6 +113,15 @@ const DEFAULT_SEPARATOR: &str = "/";
 /// the pattern does not match is never asked for.
 const VARIABLES_LOOKUP_PATTERN_KWARG: &str = "variables_lookup_pattern";
 
+/// The keyword argument naming where in Secrets Manager the backend looks a CONNECTION up,
+/// and the prefix Apache Airflow's own backend defaults it to.
+const CONNECTIONS_PREFIX_KWARG: &str = "connections_prefix";
+const DEFAULT_CONNECTIONS_PREFIX: &str = "airflow/connections";
+
+/// The keyword argument naming which connections are looked up in the store at all, which is
+/// to a connection identifier what [`VARIABLES_LOOKUP_PATTERN_KWARG`] is to a variable name.
+const CONNECTIONS_LOOKUP_PATTERN_KWARG: &str = "connections_lookup_pattern";
+
 /// How large the automaton compiled from that pattern may be.
 ///
 /// The ceiling is the emulator's own: the pattern is caller-supplied, so what compiling it
@@ -118,6 +136,10 @@ const MAX_LOOKUP_PATTERN_PROGRAM_BYTES: usize = 64 * 1024;
 /// what one definition can ask for is bounded. It is set well past the handful of variables
 /// a task's command line reads.
 pub const MAX_RESOLVED_VARIABLES: usize = 64;
+
+/// How many distinct connections ONE run resolves through the backend, bounded for the same
+/// reason and set the same way: a definition's tasks read a handful of connections.
+pub const MAX_RESOLVED_CONNECTIONS: usize = 64;
 
 /// How many bytes of ONE resolved value a run carries into its tasks' commands. A longer
 /// value is cut to fit on a character boundary rather than dropped, so what the store
@@ -212,6 +234,10 @@ pub struct RunEnvironment {
     /// look up. Empty for a run whose version configures no backend this service resolves,
     /// and for one whose lookups the store answered nothing for.
     resolved: BTreeMap<String, String>,
+    /// The same for each CONNECTION its tasks read: the value the backend served for that
+    /// connection identifier, which the value the version's own `Environment` carries for it
+    /// is the fallback to ([`Self::connection_values`]).
+    resolved_connections: BTreeMap<String, String>,
     /// WHICH RUN this is, once the run it belongs to has been recorded ([`RunContext`]) —
     /// `None` while the environment describes no particular run, whose tasks then read no run
     /// of their own.
@@ -225,6 +251,7 @@ impl RunEnvironment {
         Self {
             variables: environment_variables(environment),
             resolved: BTreeMap::new(),
+            resolved_connections: BTreeMap::new(),
             run_context: None,
         }
     }
@@ -295,6 +322,47 @@ impl RunEnvironment {
         }
         self.resolved
             .insert(name.to_string(), clipped(value).to_string());
+    }
+
+    /// The value every Apache Airflow CONNECTION this run can read is stored as, keyed by the
+    /// identifier a template reads it under: what the secrets backend served for that
+    /// identifier, over what this version's own `Environment` carries for it under the
+    /// `AIRFLOW_CONN_<ID>` spelling an Apache Airflow deployment stores a connection in
+    /// ([`super::declared_connections::CONNECTION_VARIABLE_PREFIX`]) — the order Apache
+    /// Airflow resolves a connection in.
+    ///
+    /// An identifier is read in lower case, which is the spelling the environment's own
+    /// upper-case variable name stands for.
+    pub fn connection_values(&self) -> BTreeMap<String, String> {
+        let mut values: BTreeMap<String, String> = BTreeMap::new();
+        for (name, value) in &self.variables {
+            let Some(connection_id) =
+                name.strip_prefix(super::declared_connections::CONNECTION_VARIABLE_PREFIX)
+            else {
+                continue;
+            };
+            if connection_id.is_empty() {
+                continue;
+            }
+            values.insert(connection_id.to_ascii_lowercase(), value.clone());
+        }
+        // What the backend served is the connection; the environment is the FALLBACK.
+        values.extend(
+            self.resolved_connections
+                .iter()
+                .map(|(connection_id, value)| (connection_id.clone(), value.clone())),
+        );
+        values
+    }
+
+    /// Record what the backend served for the connection `connection_id`, cut the same way a
+    /// resolved variable's value is.
+    fn record_connection(&mut self, connection_id: &str, value: &str) {
+        if self.resolved_connections.len() >= MAX_RESOLVED_CONNECTIONS {
+            return;
+        }
+        self.resolved_connections
+            .insert(connection_id.to_ascii_lowercase(), clipped(value).to_string());
     }
 }
 
@@ -372,36 +440,65 @@ fn environment_variables(environment: Option<&Environment>) -> BTreeMap<String, 
 }
 
 /// The secrets backend a run's workers are configured with: where in Secrets Manager a
-/// variable is looked up, and which names are looked up at all.
+/// variable or a connection is looked up, and which names are looked up at all.
 #[derive(Debug, Clone)]
 pub struct SecretsBackend {
     /// `variables_prefix`: what the secret a variable lookup reads is addressed under.
     variables_prefix: String,
-    /// `sep`: what goes between that prefix and the variable's own name.
+    /// `connections_prefix`: the same for the secret a connection lookup reads.
+    connections_prefix: String,
+    /// `sep`: what goes between a prefix and the variable's or connection's own name.
     separator: String,
-    /// `variables_lookup_pattern`: the names that are looked up in the store at all, and
-    /// `None` when the configuration names no pattern, in which case every name is.
+    /// `variables_lookup_pattern`: the variable names that are looked up in the store at
+    /// all, and `None` when the configuration names no pattern, in which case every name is.
     lookup_pattern: Option<::regex::Regex>,
+    /// `connections_lookup_pattern`: the same over connection identifiers.
+    connections_lookup_pattern: Option<::regex::Regex>,
 }
 
 impl SecretsBackend {
     /// The secret id the variable `name` is looked up under, and `None` for a name this
     /// backend's `variables_lookup_pattern` excludes — which is never asked for.
     pub fn secret_id_of(&self, name: &str) -> Option<String> {
-        if self
-            .lookup_pattern
-            .as_ref()
-            .is_some_and(|pattern| !pattern.is_match(name))
-        {
+        Self::addressed(
+            &self.variables_prefix,
+            self.lookup_pattern.as_ref(),
+            &self.separator,
+            name,
+        )
+    }
+
+    /// The secret id the connection `connection_id` is looked up under, and `None` for an
+    /// identifier this backend's `connections_lookup_pattern` excludes.
+    pub fn connection_secret_id_of(&self, connection_id: &str) -> Option<String> {
+        Self::addressed(
+            &self.connections_prefix,
+            self.connections_lookup_pattern.as_ref(),
+            &self.separator,
+            connection_id,
+        )
+    }
+
+    /// The secret id a lookup of `name` under `prefix` addresses, and `None` for a name
+    /// `pattern` excludes.
+    ///
+    /// A lookup pattern is matched at the START of the name, which is how the backend
+    /// applies it: a pattern naming a prefix admits the names carrying that prefix, and a
+    /// name that merely holds the pattern somewhere inside it is excluded like any other the
+    /// pattern does not begin.
+    fn addressed(
+        prefix: &str,
+        pattern: Option<&::regex::Regex>,
+        separator: &str,
+        name: &str,
+    ) -> Option<String> {
+        if pattern.is_some_and(|pattern| !pattern.is_match(name)) {
             return None;
         }
-        if self.variables_prefix.is_empty() {
+        if prefix.is_empty() {
             return Some(name.to_string());
         }
-        Some(format!(
-            "{}{}{name}",
-            self.variables_prefix, self.separator
-        ))
+        Some(format!("{prefix}{separator}{name}"))
     }
 }
 
@@ -413,29 +510,37 @@ pub fn configured_backend(variables: &BTreeMap<String, String>) -> Option<Secret
         return None;
     }
     let kwargs = backend_kwargs(variables);
-    let lookup_pattern = kwargs
-        .get(VARIABLES_LOOKUP_PATTERN_KWARG)
-        .and_then(|pattern| {
-            // The pattern is a value of the request's own map, so what it may COMPILE to is
-            // bounded here as well as in length by the member's own `@length`: the engine is
-            // held to a compiled size, and a pattern past it configures no lookup filter
-            // rather than a large automaton.
-            ::regex::RegexBuilder::new(pattern)
-                .size_limit(MAX_LOOKUP_PATTERN_PROGRAM_BYTES)
-                .build()
-                .ok()
-        });
     Some(SecretsBackend {
         variables_prefix: kwargs
             .get(VARIABLES_PREFIX_KWARG)
             .cloned()
             .unwrap_or_else(|| DEFAULT_VARIABLES_PREFIX.to_string()),
+        connections_prefix: kwargs
+            .get(CONNECTIONS_PREFIX_KWARG)
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_CONNECTIONS_PREFIX.to_string()),
         separator: kwargs
             .get(SEPARATOR_KWARG)
             .cloned()
             .unwrap_or_else(|| DEFAULT_SEPARATOR.to_string()),
-        lookup_pattern,
+        lookup_pattern: lookup_pattern(kwargs.get(VARIABLES_LOOKUP_PATTERN_KWARG)),
+        connections_lookup_pattern: lookup_pattern(kwargs.get(CONNECTIONS_LOOKUP_PATTERN_KWARG)),
     })
+}
+
+/// The engine a configured lookup pattern compiles to, ANCHORED at the start of the name the
+/// backend matches it against, and `None` for a configuration naming no pattern — in which
+/// case every name is looked up.
+fn lookup_pattern(configured: Option<&String>) -> Option<::regex::Regex> {
+    let pattern = configured?;
+    // The pattern is a value of the request's own map, so what it may COMPILE to is
+    // bounded here as well as in length by the member's own `@length`: the engine is
+    // held to a compiled size, and a pattern past it configures no lookup filter
+    // rather than a large automaton.
+    ::regex::RegexBuilder::new(&format!("\\A(?:{pattern})"))
+        .size_limit(MAX_LOOKUP_PATTERN_PROGRAM_BYTES)
+        .build()
+        .ok()
 }
 
 /// The keyword arguments the configuration hands the backend: the JSON document
@@ -466,21 +571,30 @@ fn backend_kwargs(variables: &BTreeMap<String, String>) -> BTreeMap<String, Stri
     kwargs
 }
 
-/// The variable names the commands of `definition`'s tasks look up, in one total order.
+/// The variable names the templates of `definition`'s tasks look up, in one total order.
 ///
-/// What a run has to resolve before it executes: a name no command names is never asked
+/// What a run has to resolve before it executes: a name no template names is never asked
 /// for, so a definition that reads no variable makes no call at all.
 pub fn referenced_variable_names(definition: Option<&str>) -> BTreeSet<String> {
-    let Some(definition) = definition else {
-        return BTreeSet::new();
-    };
+    referenced(definition, VARIABLE_ACCESSOR, MAX_RESOLVED_VARIABLES)
+}
+
+/// The connection identifiers those same templates read, in one total order — which is to a
+/// connection what [`referenced_variable_names`] is to a variable.
+pub fn referenced_connection_ids(definition: Option<&str>) -> BTreeSet<String> {
+    referenced(definition, CONNECTION_ACCESSOR, MAX_RESOLVED_CONNECTIONS)
+        .into_iter()
+        .map(|connection_id| connection_id.to_ascii_lowercase())
+        .collect()
+}
+
+/// The names the templates of `definition`'s tasks read under `accessor`, at most `ceiling`
+/// of them.
+fn referenced(definition: Option<&str>, accessor: &[&str], ceiling: usize) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    for task in super::workflow_definition::declared_tasks(definition).tasks {
-        let Some(command) = task.command.as_deref() else {
-            continue;
-        };
-        for name in looked_up_names(command) {
-            if names.len() >= MAX_RESOLVED_VARIABLES {
+    for template in declared_templates(definition) {
+        for name in accessed_names(&template, accessor, ceiling) {
+            if names.len() >= ceiling {
                 return names;
             }
             names.insert(name);
@@ -489,48 +603,107 @@ pub fn referenced_variable_names(definition: Option<&str>) -> BTreeSet<String> {
     names
 }
 
-/// The Apache Airflow variable names the template `command` looks up, read off the
-/// ENGINE's own token stream rather than by reading the template language a second time:
-/// the forms a template names a variable with are `var.value.<name>`,
-/// `var.value['<name>']` and `var.value.get('<name>', …)`, each of which is the `var` and
-/// `value` identifiers followed by the name.
+/// The TEMPLATES a definition's tasks declare: every field of a task whose execution renders
+/// one ([`super::workflow_execution`] renders the declared command line and the declared
+/// statements alike), in the order the definition writes them.
+fn declared_templates(definition: Option<&str>) -> Vec<String> {
+    let Some(definition) = definition else {
+        return Vec::new();
+    };
+    super::workflow_definition::declared_tasks(definition)
+        .tasks
+        .into_iter()
+        .flat_map(|task| [task.command, task.sql])
+        .flatten()
+        .collect()
+}
+
+/// How an Apache Airflow template reads a VARIABLE: the `var` and `value` identifiers,
+/// followed by the variable's own name.
+const VARIABLE_ACCESSOR: &[&str] = &["var", "value"];
+
+/// How one reads a CONNECTION: the `conn` identifier, followed by the connection's own
+/// identifier.
+const CONNECTION_ACCESSOR: &[&str] = &["conn"];
+
+/// The names the template `template` reads under `accessor`, read off the ENGINE's own token
+/// stream rather than by reading the template language a second time: the forms a template
+/// names an entry with are `<accessor>.<name>`, `<accessor>['<name>']` and
+/// `<accessor>.get('<name>', …)`, each of which is the accessor's own identifiers followed by
+/// the name.
 ///
 /// A template the tokenizer cannot read at all names nothing here; the render below reports
 /// what the engine makes of it.
-fn looked_up_names(command: &str) -> Vec<String> {
+fn accessed_names(template: &str, accessor: &[&str], ceiling: usize) -> Vec<String> {
     use ::minijinja::machinery::{tokenize, Token};
 
+    /// How far into the accessor expression — and then into the name that follows it — the
+    /// token stream has come.
+    #[derive(Clone, Copy)]
+    enum At {
+        /// `matched` of the accessor's identifiers have been read and the next one is due.
+        Identifier(usize),
+        /// The same, with the dot between two of them still to come.
+        Dot(usize),
+        /// The whole accessor has been read: a dot or a subscript opens the name after it.
+        Accessor,
+        /// That dot has been read: the identifier after it names the entry, or is the
+        /// accessor's own `get`.
+        Member,
+        /// The accessor's `get` has been read: its `(` opens the name.
+        Getter,
+        /// A subscript, or that `(`, has been opened: the string in it names the entry.
+        Quoted,
+    }
+
+    // A token that is not the one the walk was waiting for starts the walk again — at the
+    // accessor's first identifier when that is what the token itself is.
+    let restart = |token: &Token<'_>| match token {
+        Token::Ident(first) if Some(first) == accessor.first() => {
+            if accessor.len() == 1 {
+                At::Accessor
+            } else {
+                At::Dot(1)
+            }
+        }
+        _ => At::Identifier(0),
+    };
+
     let mut names = Vec::new();
-    // How far into `var` `.` `value` the stream has come, so the name that FOLLOWS that
-    // expression is the one a lookup names.
-    let mut at_variable = 0usize;
-    let mut tokens = tokenize(command, false, Default::default(), Default::default());
+    let mut at = At::Identifier(0);
+    let mut tokens = tokenize(template, false, Default::default(), Default::default());
     while let Some(Ok((token, _span))) = tokens.next() {
-        at_variable = match (at_variable, &token) {
-            (0, Token::Ident("var")) => 1,
-            (1, Token::Dot) => 2,
-            (2, Token::Ident("value")) => 3,
-            // The attribute form names the variable with the identifier after the dot; the
+        at = match (at, &token) {
+            (At::Identifier(matched), Token::Ident(name))
+                if accessor.get(matched) == Some(name) =>
+            {
+                if matched + 1 == accessor.len() {
+                    At::Accessor
+                } else {
+                    At::Dot(matched + 1)
+                }
+            }
+            (At::Dot(matched), Token::Dot) => At::Identifier(matched),
+            // The attribute form names the entry with the identifier after the dot; the
             // accessor form names it with the first string argument of `get`.
-            (3, Token::Dot) => 4,
-            (4, Token::Ident("get")) => 5,
-            (4, Token::Ident(name)) => {
+            (At::Accessor, Token::Dot) => At::Member,
+            (At::Member, Token::Ident("get")) => At::Getter,
+            (At::Member, Token::Ident(name)) => {
                 names.push((*name).to_string());
-                0
+                At::Identifier(0)
             }
             // The subscript form names it with the string inside the brackets, and so does
             // the accessor's first argument.
-            (3, Token::BracketOpen) | (5, Token::ParenOpen) => 6,
-            (6, Token::Str(name)) => {
+            (At::Accessor, Token::BracketOpen) | (At::Getter, Token::ParenOpen) => At::Quoted,
+            (At::Quoted, Token::Str(name)) => {
                 names.push(name.to_string());
-                0
+                At::Identifier(0)
             }
-            // A `var` that is not this expression, or an expression that is not a lookup:
-            // nothing is named, and the walk starts looking again.
-            (_, Token::Ident("var")) => 1,
-            _ => 0,
+            // An expression that is not a lookup: nothing is named, and the walk starts
+            // looking again.
+            _ => restart(&token),
         };
-        if names.len() >= MAX_RESOLVED_VARIABLES {
+        if names.len() >= ceiling {
             break;
         }
     }
@@ -595,6 +768,12 @@ pub fn rendered_command(command: &str, environment: &RunEnvironment, task_id: &s
     context.insert(
         "task".to_string(),
         ::minijinja::context! { task_id => task_id },
+    );
+    // `conn.<id>` is how an Apache Airflow template reads a CONNECTION, whose own fields it
+    // then reads as that value's attributes ([`AirflowConnections`]).
+    context.insert(
+        "conn".to_string(),
+        ::minijinja::Value::from_object(AirflowConnections(environment.connection_values())),
     );
     // The MACROS an Apache Airflow template computes with: `macros.uuid` is "the standard lib's
     // uuid package" in Apache Airflow's templates reference, whose `uuid4()` is a random
@@ -671,6 +850,88 @@ impl ::minijinja::value::Object for AirflowVariables {
 /// variable through when it states its own value for a name nothing holds.
 const ACCESSOR_METHOD: &str = "get";
 
+/// The Apache Airflow connections a run can read, as a template reads them: `conn.<id>` and
+/// `conn['<id>']` are the connection stored under that identifier, and `conn.get('<id>')` the
+/// same through the accessor — each of them a value whose own attributes are that
+/// connection's fields ([`AirflowConnection`]).
+///
+/// An identifier the run holds no connection for is UNDEFINED, exactly as an unheld variable
+/// name is, which keeps a command this service cannot render whole as the definition wrote
+/// it.
+#[derive(Debug)]
+struct AirflowConnections(BTreeMap<String, String>);
+
+impl AirflowConnections {
+    /// The connection stored under `connection_id`, as a template reads it.
+    fn connection(&self, connection_id: &str) -> Option<::minijinja::Value> {
+        let stored = self.0.get(&connection_id.to_ascii_lowercase())?;
+        Some(::minijinja::Value::from_object(AirflowConnection {
+            connection_id: connection_id.to_ascii_lowercase(),
+            fields: super::declared_connections::ConnectionFields::of(stored),
+        }))
+    }
+}
+
+impl ::minijinja::value::Object for AirflowConnections {
+    fn get_value(
+        self: &::std::sync::Arc<Self>,
+        key: &::minijinja::Value,
+    ) -> Option<::minijinja::Value> {
+        self.connection(key.as_str()?)
+    }
+
+    fn call_method(
+        self: &::std::sync::Arc<Self>,
+        _state: &::minijinja::State<'_, '_>,
+        method: &str,
+        args: &[::minijinja::Value],
+    ) -> Result<::minijinja::Value, ::minijinja::Error> {
+        if method != ACCESSOR_METHOD {
+            return Err(::minijinja::Error::from(
+                ::minijinja::ErrorKind::UnknownMethod,
+            ));
+        }
+        let (connection_id, stated): (&str, Option<::minijinja::Value>) =
+            ::minijinja::value::from_args(args)?;
+        Ok(self
+            .connection(connection_id)
+            .or(stated)
+            .unwrap_or_default())
+    }
+}
+
+/// ONE connection a run reads, as a template reads its fields: `conn.<id>.<field>` is the
+/// value that connection's own stored document carries for that field
+/// ([`super::declared_connections::ConnectionFields`]), and `conn.<id>.conn_id` the
+/// identifier it is stored under.
+///
+/// A field the stored connection does not carry is UNDEFINED rather than given a value of
+/// this service's own.
+#[derive(Debug)]
+struct AirflowConnection {
+    /// The identifier the connection is stored under, which is one of the fields a template
+    /// reads off it.
+    connection_id: String,
+    /// The fields the stored value states.
+    fields: super::declared_connections::ConnectionFields,
+}
+
+/// The name a connection's own identifier is read under.
+const CONNECTION_ID_FIELD: &str = "conn_id";
+
+impl ::minijinja::value::Object for AirflowConnection {
+    fn get_value(
+        self: &::std::sync::Arc<Self>,
+        key: &::minijinja::Value,
+    ) -> Option<::minijinja::Value> {
+        let field = key.as_str()?;
+        if field == CONNECTION_ID_FIELD {
+            return Some(::minijinja::Value::from(self.connection_id.as_str()));
+        }
+        self.fields.field(field).map(::minijinja::Value::from)
+    }
+}
+
 /// The MACROS an Apache Airflow template computes with, as a template reaches them:
 /// `macros.uuid` is "the standard lib's `uuid` package" in Apache Airflow's templates reference.
 ///
@@ -719,7 +980,7 @@ impl ::minijinja::value::Object for UuidMacros {
 
 /// The environment ONE run of the version described by `environment` and `definition`
 /// executes with: the variables that version froze, plus what the secrets backend it
-/// configures serves for each variable its tasks look up.
+/// configures serves for each variable and each connection its tasks read.
 ///
 /// Resolved PER RUN, which is what makes a value that changed in the store since the last
 /// run reach this one with no update of the workflow: a version freezes the configuration
@@ -730,9 +991,17 @@ impl ::minijinja::value::Object for UuidMacros {
 /// seam for calling another emulated service — so the value a run's tasks see is the one
 /// that service serves, and a name it serves nothing for keeps the value the version's own
 /// `Environment` carries. Call it with NO store of this service held: it awaits.
-pub async fn resolve_run_environment(
+///
+/// The lookups are made AS THE RUN'S EXECUTION ROLE (`role_arn`, the role the version froze):
+/// a workflow's workers resolve a secret with that role's credential
+/// ([`super::execution_role_session`]), so which secrets a run may read is the called
+/// service's decision over the documents in force on it, and the account's event history
+/// attributes each lookup to that role's session.
+pub async fn resolve_run_environment<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    role_arn: Option<&str>,
     environment: Option<&Environment>,
     definition: Option<&str>,
 ) -> RunEnvironment {
@@ -741,37 +1010,66 @@ pub async fn resolve_run_environment(
         return resolved;
     };
     let names = referenced_variable_names(definition);
-    if names.is_empty() {
+    let connection_ids = referenced_connection_ids(definition);
+    if names.is_empty() && connection_ids.is_empty() {
         return resolved;
     }
-    let client = secrets_manager_client(ctx, region);
+    // The session this run's lookups are made in, where one can be opened of its execution
+    // role; with none, they carry the credential every other in-process call of this
+    // emulator presents.
+    let session = super::execution_role_session::open(engine, ctx, role_arn);
+    let client = secrets_manager_client(ctx, region, session.as_ref());
     for name in names {
         // A name the backend's own lookup pattern excludes is not asked for at all.
         let Some(secret_id) = backend.secret_id_of(&name) else {
             continue;
         };
-        match client.get_secret_value().secret_id(&secret_id).send().await {
-            // "SecretString: the decrypted secret value, if the secret value was
-            // originally provided as a string" — a variable is a string, so a version
-            // holding only binary bytes holds no value for one.
-            Ok(answer) => {
-                if let Some(text) = answer.secret_string() {
-                    resolved.record(&name, text);
-                }
-            }
-            // The store ANSWERED that it holds no such secret, refused the read, or was
-            // not there to ask: none of them is a value, so the lookup falls back to what
-            // this version's own `Environment` carries for that name.
-            Err(error) => {
-                ::tracing::debug!(
-                    secret_id = %secret_id,
-                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                    "no secret value was served for an Airflow variable lookup"
-                );
-            }
+        if let Some(text) = served_secret(&client, &secret_id).await {
+            resolved.record(&name, &text);
         }
     }
+    // A CONNECTION is resolved the same way and under the backend's own connections prefix:
+    // the store's value for it, else the one the version's `Environment` carries under the
+    // `AIRFLOW_CONN_<ID>` spelling ([`RunEnvironment::connection_values`]).
+    for connection_id in connection_ids {
+        let Some(secret_id) = backend.connection_secret_id_of(&connection_id) else {
+            continue;
+        };
+        if let Some(text) = served_secret(&client, &secret_id).await {
+            resolved.record_connection(&connection_id, &text);
+        }
+    }
+    // The session was opened for these lookups alone: it is forgotten as soon as they are
+    // made.
+    if let Some(session) = session.as_ref() {
+        super::execution_role_session::close(engine, ctx, session);
+    }
     resolved
+}
+
+/// The string value Secrets Manager serves for the secret `secret_id`, and `None` for a
+/// lookup it served no such value for.
+///
+/// "SecretString: the decrypted secret value, if the secret value was originally provided as
+/// a string" — a variable and a stored connection are both strings, so a version holding only
+/// binary bytes holds no value for either. The store ANSWERING that it holds no such secret,
+/// refusing the read, or not being there to ask is no value either, so the lookup falls back
+/// to what this version's own `Environment` carries for that name.
+async fn served_secret(
+    client: &::aws_sdk_secretsmanager::Client,
+    secret_id: &str,
+) -> Option<String> {
+    match client.get_secret_value().secret_id(secret_id).send().await {
+        Ok(answer) => answer.secret_string().map(str::to_string),
+        Err(error) => {
+            ::tracing::debug!(
+                secret_id = %secret_id,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "no secret value was served for an Airflow lookup"
+            );
+            None
+        }
+    }
 }
 
 /// A Secrets Manager client over the in-process callback into this same emulator, at the
@@ -779,30 +1077,49 @@ pub async fn resolve_run_environment(
 /// workflow reads the secrets of the endpoint it was created through.
 ///
 /// Built exactly as this crate's other cross-service client is
-/// (`super::workflow_definition`): no network client is configured, there is nothing to
-/// retry, time out or watch for a stalled stream, and the call is signed with the
-/// emulator's own credentials.
+/// (`super::workflow_definition`): no network client is configured, and there is nothing to
+/// retry, time out or watch for a stalled stream.
+///
+/// `session` is the session of the run's execution role the calls are signed with
+/// ([`super::execution_role_session`]), so the called service decides them over the documents
+/// in force on that role and the account's event history attributes them to it. With none,
+/// they carry the emulator's own credentials, like every other in-process call.
 fn secrets_manager_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    session: Option<&super::execution_role_session::ExecutionRoleSession>,
 ) -> ::aws_sdk_secretsmanager::Client {
-    let config = ::aws_sdk_secretsmanager::Config::builder()
+    let mut config = ::aws_sdk_secretsmanager::Config::builder()
         .behavior_version(::aws_sdk_secretsmanager::config::BehaviorVersion::latest())
         .region(::aws_sdk_secretsmanager::config::Region::new(
             region.to_string(),
         ))
         .endpoint_url(format!("https://secretsmanager.{region}.amazonaws.com"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
         .http_client(ctx.callback().http_client())
         .retry_config(::aws_sdk_secretsmanager::config::retry::RetryConfig::disabled())
         .timeout_config(::aws_sdk_secretsmanager::config::timeout::TimeoutConfig::disabled())
         .identity_cache(::aws_sdk_secretsmanager::config::IdentityCache::no_cache())
         .stalled_stream_protection(
             ::aws_sdk_secretsmanager::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    ::aws_sdk_secretsmanager::Client::from_conf(config)
+        );
+    config = match session {
+        Some(session) => config.credentials_provider(
+            ::aws_sdk_secretsmanager::config::Credentials::new(
+                session.access_key_id.clone(),
+                session.secret_access_key.clone(),
+                Some(session.session_token.clone()),
+                None,
+                EXECUTION_ROLE_CREDENTIAL_SOURCE,
+            ),
+        ),
+        None => config.credentials_provider(ctx.callback().aws_credentials_provider()),
+    };
+    ::aws_sdk_secretsmanager::Client::from_conf(config.build())
 }
+
+/// What the credential a run's lookups are signed with is named by, as the client's own
+/// provider name: the session of the execution role this service opened for the run.
+const EXECUTION_ROLE_CREDENTIAL_SOURCE: &str = "MWAAServerlessWorkflowRunExecutionRole";
 
 #[cfg(test)]
 mod tests;

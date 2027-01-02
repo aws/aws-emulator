@@ -56,6 +56,11 @@ service-com-amazonaws-sso-swbportalservice = { workspace = true }
 # command line really calls another service as that role (`state::run_object_cli`), so the call
 # is weighed against the identity-based policies the service that HOLDS them records.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The token service's own mint, which is where every session of this emulator is minted: a
+# run's workers make their AWS calls in a session of the execution role the version froze
+# (`state::execution_role_session`), so the called service decides them over the documents in
+# force on that role and the account's event history attributes them to it.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The Secrets Manager client a run's Apache Airflow variable lookups are served by, over the
 # in-process callback into this same emulator: a workflow whose workers are configured with
 # the Secrets Manager secrets backend resolves each variable its tasks read through that
@@ -78,6 +83,9 @@ uuid = { version = "1", features = ["v4"] }
 # (`state::declared_sql`). The same version every other service crate of this workspace reads
 # SQL with, so one parser is linked.
 sqlparser = "0.59"
+# `url`: an Apache Airflow connection is stored as a URI, whose authority, path and query are
+# read by this parser rather than taken apart by hand (`state::declared_connections`).
+url = "2.5"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
