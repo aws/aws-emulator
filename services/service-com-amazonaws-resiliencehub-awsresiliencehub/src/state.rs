@@ -6,11 +6,13 @@ pub mod grouping_recommendations;
 pub mod mapped_resources;
 pub mod metrics_export;
 pub mod resource_groupings;
+pub mod resource_imports;
+pub mod source_discovery;
 
 use crate::ops::types::{
-    App, AppAssessment, AppComponent, DisruptionCompliance, FailurePolicy, LogicalResourceId,
-    PhysicalResource, PhysicalResourceId, ResiliencyPolicy, DISRUPTION_TYPE_VALUES,
-    ESTIMATED_COST_TIER_VALUES,
+    App, AppAssessment, AppComponent, AppInputSource, DisruptionCompliance, FailurePolicy,
+    LogicalResourceId, PhysicalResource, PhysicalResourceId, ResiliencyPolicy,
+    DISRUPTION_TYPE_VALUES, ESTIMATED_COST_TIER_VALUES,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -295,6 +297,15 @@ pub struct AppVersionContents {
     /// [`MAX_RESOURCES_PER_APP_VERSION`] entries, the same ceiling `resources` is
     /// bounded by.
     pub declared_exclusions: BTreeMap<String, LogicalResourceId>,
+    /// The INPUT SOURCES this version's resources were imported from, keyed by
+    /// [`source_discovery::ImportSource::key`] — what identifies one source, so
+    /// importing the same stack, group, state file or cluster namespace twice
+    /// registers one source rather than two.
+    ///
+    /// A `BTreeMap` for the same reason `resources` is one: a reader of the
+    /// version's input sources needs one stable order across calls. At most
+    /// [`resource_imports::MAX_INPUT_SOURCES_PER_APP_VERSION`] entries.
+    pub input_sources: BTreeMap<String, AppInputSource>,
 }
 
 impl AppVersionContents {
@@ -672,7 +683,10 @@ fn same_app_components(left: Option<&[AppComponent]>, right: Option<&[AppCompone
 /// `metrics_exports` is bounded by [`metrics_export::MAX_METRICS_EXPORTS`], and
 /// `grouping_tasks` by `apps` (an entry is recorded only for a stored application
 /// and `DeleteApp` drops it) times
-/// [`grouping_recommendations::MAX_GROUPING_TASKS_PER_APP`].
+/// [`grouping_recommendations::MAX_GROUPING_TASKS_PER_APP`]. `resource_imports`
+/// holds one entry per stored application, each carrying the sources one import was
+/// started with, which one app version's input-source ceiling
+/// ([`resource_imports::MAX_INPUT_SOURCES_PER_APP_VERSION`]) bounds.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// Every stored application, keyed by its minted `appArn`. At most
@@ -747,6 +761,18 @@ pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// [`grouping_recommendations`]) as the only access: the per-application ceiling
     /// cannot be bypassed by a handler inserting directly.
     grouping_tasks: HashMap<String, VecDeque<grouping_recommendations::GroupingRecommendationTask>>,
+    /// The import of each application's DRAFT version: `appArn` -> the last import
+    /// started for it ([`resource_imports`]). An entry is recorded only for a
+    /// stored application and dropped by [`Self::forget_app_versions`], so this map
+    /// never outlives `apps`; one entry per application, because an application has
+    /// one import to report, each holding the sources that import REGISTERED and so
+    /// bounded by [`resource_imports::MAX_INPUT_SOURCES_PER_APP_VERSION`].
+    ///
+    /// PRIVATE, with [`Self::record_draft_resource_import`] /
+    /// [`Self::draft_resource_import`] (both in [`resource_imports`]) as the only
+    /// access, so a handler cannot record an import of an application this map
+    /// would then outlive.
+    resource_imports: HashMap<String, resource_imports::ResourceImport>,
 }
 
 impl ComAmazonawsResiliencehubAwsresiliencehubState {
@@ -907,10 +933,12 @@ impl ComAmazonawsResiliencehubAwsresiliencehubState {
     }
 
     /// Forget every app version of `app_arn`, so deleting an application releases
-    /// what its versions allocated — their contents and their resolutions alike.
+    /// what its versions allocated — their contents, their resolutions and the
+    /// import recorded against their draft alike.
     pub fn forget_app_versions(&mut self, app_arn: &str) {
         self.app_versions.remove(app_arn);
         self.resolutions.remove(app_arn);
+        self.resource_imports.remove(app_arn);
     }
 
     /// `app_arn`'s application as a read finds it at `now`: the stored record,

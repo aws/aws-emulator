@@ -225,6 +225,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // logical resources that template keeps out of the application.
             additional_info: draft.additional_info,
             declared_exclusions: draft.declared_exclusions,
+            // The input sources the draft's resources were imported from are part of
+            // the application's configuration at the instant it was published, so a
+            // snapshot freezes them with the resources they contributed.
+            input_sources: draft.input_sources,
             version_name: Some(
                 input
                     .version_name

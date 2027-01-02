@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDraftAppVersionResourcesImportStatus
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDraftAppVersionResourcesImportStatus`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDraftAppVersionResourcesImportStatus::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the import of the addressed application's DRAFT version: the last one
+//! `ImportResourcesToDraftAppVersion` started for it, with the status and the
+//! status-change instant the clock gives it
+//! ([`crate::state::resource_imports`]).
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +165,75 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDraftAppVersionResourcesImportStatus` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDraftAppVersionResourcesImportStatusErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDraftAppVersionResourcesImportStatus"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // `appArn`'s pattern, the one modelled constraint on this input, is already
+        // refused by the boundary validator before this handler runs.
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+
+        // The import read is OF an application, so the application has to resolve
+        // first: "no import of this application yet" is a different answer from
+        // "there is no such application", and a client probing for one has to be able
+        // to tell them apart.
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+        let Some(import) = store.draft_resource_import(&input.app_arn) else {
+            return Err(import_not_found(&input.app_arn));
+        };
+
+        Ok(DescribeDraftAppVersionResourcesImportStatusOutput {
+            app_arn: input.app_arn.clone(),
+            app_version: crate::state::DRAFT_APP_VERSION.to_string(),
+            status: import.status_at(now).to_string(),
+            status_change_time: import.status_change_time_at(now),
+            // `errorMessage` and `errorDetails` report why an import FAILED. This
+            // import did not: every source it was started with was read, and a
+            // request naming one that could not be was refused outright, so there is
+            // no failure to report.
+            error_message: None,
+            error_details: None,
+        })
     }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> DescribeDraftAppVersionResourcesImportStatusError {
+    DescribeDraftAppVersionResourcesImportStatusErrorModeled::InternalServerException(
+        InternalServerException {
+            message: Some("resiliencehub state is unavailable on this engine".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` that was never created, or was
+/// deleted, worded as this service words that error class.
+fn app_not_found(app_arn: &str) -> DescribeDraftAppVersionResourcesImportStatusError {
+    DescribeDraftAppVersionResourcesImportStatusErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::app_not_found_message(app_arn)),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("App".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 404 for an application no import has been started for: the application exists
+/// and the import does not, so the refusal is about the import request that was
+/// never made rather than about the application.
+fn import_not_found(app_arn: &str) -> DescribeDraftAppVersionResourcesImportStatusError {
+    DescribeDraftAppVersionResourcesImportStatusErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::resource_imports::no_resource_import_message()),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("AppVersion".to_string()),
+        },
+    )
+    .into()
 }

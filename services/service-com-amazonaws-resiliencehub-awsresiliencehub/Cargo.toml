@@ -41,6 +41,12 @@ aws-sdk-sqs = { version = "1", default-features = false, features = ["rt-tokio",
 aws-sdk-sns = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-dynamodb = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-lambda = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# The owning-service reads `state::source_discovery` imports an input source's
+# resources through, over the same in-process callback: a CloudFormation stack's own
+# resources, and a Resource Groups group's membership. An imported resource exists
+# only where the service holding the source returns it from its own read.
+aws-sdk-cloudformation = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+aws-sdk-resourcegroups = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 # Renders the comma-separated document a metrics export writes into its Amazon S3
 # bucket, so the quoting and line endings are the crate's rather than hand-rolled.
 csv = "1.4"
@@ -58,6 +64,13 @@ service-com-amazonaws-s3-amazons3 = { path = "../service-com-amazonaws-s3-amazon
 service-com-amazonaws-sqs-amazonsqs = { path = "../service-com-amazonaws-sqs-amazonsqs" }
 service-com-amazonaws-sns-amazonsimplenotificationservice = { path = "../service-com-amazonaws-sns-amazonsimplenotificationservice" }
 service-com-amazonaws-dynamodb-dynamodb-20120810 = { path = "../service-com-amazonaws-dynamodb-dynamodb-20120810" }
+# The holder of the input sources an import reads resources off: the suite that reads
+# the import rule mounts Resource Groups beside this service on one engine, so a
+# group's membership is imported from that service's own listing.
+service-com-amazonaws-resourcegroups-ardi = { path = "../service-com-amazonaws-resourcegroups-ardi" }
+# Declares one `mod` per `tests/all/<name>.rs`, so a suite is picked up by existing
+# where the layout puts it.
+automod = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ImportResourcesToDraftAppVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ImportResourcesToDraftAppVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ImportResourcesToDraftAppVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Imports the resources of the input sources a request names into the addressed
+//! application's DRAFT version: each source is registered on that version, and the
+//! resources the service that OWNS each source reports for it are stored as
+//! discovered resources of the version ([`crate::state::source_discovery`]). The
+//! import itself is work that takes time, so the call reports the import it started
+//! and [`crate::state::resource_imports`] is what the clock moves on.
 //!
 //! ## Shape of an operation
 //!
@@ -185,18 +183,254 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ImportResourcesToDraftAppVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ImportResourcesToDraftAppVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Every modelled constraint on this input is already refused by the boundary
+        // validator before this handler runs. What is left is the request's own
+        // sense: an import reads resources OFF input sources, so the request has to
+        // name at least one source, and each `sourceArns` entry has to name a kind
+        // of source this service reads resources off. Judged before anything is
+        // read, so a request that names no importable source is refused as the
+        // non-retryable validation failure it is.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ImportResourcesToDraftAppVersion"))
+        // The COUNT is judged first of all, from the lengths alone: every source an
+        // import names costs a reading of the component that holds it, and `ArnList`
+        // carries no modelled `@length`, so the per-version input-source ceiling is
+        // what bounds the readings one request can ask for — weighed before any
+        // source is resolved, read or stored.
+        let requested = crate::state::source_discovery::requested_source_count(
+            input.source_arns.as_deref().unwrap_or_default(),
+            input.terraform_sources.as_deref().unwrap_or_default(),
+            input.eks_sources.as_deref().unwrap_or_default(),
+        );
+        if requested > crate::state::resource_imports::MAX_INPUT_SOURCES_PER_APP_VERSION {
+            return Err(quota_exceeded(
+                crate::state::resource_imports::too_many_input_sources_message(requested),
+            ));
+        }
+        let sources = crate::state::source_discovery::requested_sources(
+            input.source_arns.as_deref().unwrap_or_default(),
+            input.terraform_sources.as_deref().unwrap_or_default(),
+            input.eks_sources.as_deref().unwrap_or_default(),
+        )
+        .map_err(invalid_request)?;
+
+        // The import is INTO an application, so the application has to exist:
+        // registering sources under an unknown `appArn` would make a later read
+        // report an import of something that was never created. Resolved in a scope
+        // of its own, because the sources below are read over the emulator's
+        // in-process callback and no store guard is held while another component
+        // answers.
+        {
+            let store = state.lock();
+            if !store.apps.contains_key(&input.app_arn) {
+                return Err(app_not_found(&input.app_arn));
+            }
+        }
+
+        let readings = crate::state::source_discovery::read_sources(
+            ctx.callback(),
+            &sources,
+            ::engine::emulator_account_id(),
+        )
+        .await;
+
+        // A source the OWNING service answers it holds nothing under backs no
+        // resource at all, and registering it would claim the application is
+        // configured from something that does not exist. Only that service's own
+        // answer refuses the import: a source nobody answered for is registered and
+        // discovers nothing, which is what "this emulator could not ask" means.
+        if let Some(absent) = readings
+            .iter()
+            .find(|reading| reading.owner_reports_no_source)
+        {
+            let named = absent
+                .source
+                .source_arn()
+                .map(str::to_string)
+                .unwrap_or_else(|| absent.source.source_name());
+            return Err(invalid_request(
+                crate::state::resource_imports::absent_import_source_message(&named),
+            ));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // Re-resolved under the guard the write takes: the application may have been
+        // deleted while the sources were being read.
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+
+        // `ReplaceAll` replaces what earlier imports put in the draft; `AddOnly` —
+        // the strategy a request that states none follows — leaves it in place. Only
+        // what an import contributed is replaced: a resource a caller declared
+        // through the application's template came from no input source, so no import
+        // strategy removes it.
+        let replace_all = input.import_strategy.as_deref()
+            == Some(crate::state::resource_imports::IMPORT_STRATEGY_REPLACE_ALL);
+
+        // The two ceilings are weighed BEFORE anything is stored, over what the draft
+        // would hold once this import is applied, so a refused import leaves the
+        // draft exactly as it was.
+        let projected = projected_contents(&store, &input.app_arn, &readings, replace_all);
+        if projected.sources > crate::state::resource_imports::MAX_INPUT_SOURCES_PER_APP_VERSION {
+            return Err(quota_exceeded(
+                crate::state::resource_imports::too_many_input_sources_message(projected.sources),
+            ));
+        }
+        if projected.resources > crate::state::MAX_RESOURCES_PER_APP_VERSION {
+            return Err(quota_exceeded(
+                crate::state::resource_imports::too_many_imported_resources_message(
+                    projected.resources,
+                ),
+            ));
+        }
+
+        let draft = store.draft_app_version_mut(&input.app_arn);
+        if replace_all {
+            draft.input_sources.clear();
+            draft.resources.retain(|_, resource| {
+                resource.source_type.as_deref()
+                    != Some(crate::state::resource_imports::DISCOVERED_SOURCE_TYPE)
+            });
+        }
+        for reading in &readings {
+            draft.input_sources.insert(
+                reading.source.key(),
+                reading.source.as_input_source(reading.resources.len()),
+            );
+            for resource in &reading.resources {
+                // A resource the draft already holds under the same logical identity
+                // keeps the record it has: `AddOnly` adds what the version does not
+                // hold, and under `ReplaceAll` everything an import contributed is
+                // already gone, so the first reading of a resource is the one stored.
+                draft
+                    .resources
+                    .entry(crate::state::logical_resource_key(
+                        &resource.logical_resource_id,
+                    ))
+                    .or_insert_with(|| resource.clone());
+            }
+        }
+
+        // Importing is work that TAKES TIME, so the call reports the import it
+        // started, not a finished one: the status comes from the import's own
+        // completion instant, which is one span after this call. The record keeps
+        // the sources the import REGISTERED — each named source once — rather than
+        // the request's own lists, so what one application retains is bounded by the
+        // same input-source ceiling the import was weighed against.
+        let import = store.record_draft_resource_import(
+            &input.app_arn,
+            crate::state::resource_imports::ResourceImport::started_at(
+                now,
+                crate::state::source_discovery::registered_source_arns(&sources),
+                crate::state::source_discovery::registered_terraform_sources(&sources),
+                crate::state::source_discovery::registered_eks_sources(&sources),
+            ),
+        );
+
+        Ok(ImportResourcesToDraftAppVersionOutput {
+            app_arn: input.app_arn,
+            app_version: crate::state::DRAFT_APP_VERSION.to_string(),
+            source_arns: import.reported_source_arns(),
+            terraform_sources: import.reported_terraform_sources(),
+            eks_sources: import.reported_eks_sources(),
+            status: import.status_at(now).to_string(),
+        })
     }
+}
+
+/// What the addressed draft version would hold once an import is applied: how many
+/// input sources, and how many resources.
+struct ProjectedContents {
+    sources: usize,
+    resources: usize,
+}
+
+/// The size the draft of `app_arn` would reach if `readings` were applied with this
+/// import's strategy — computed without writing anything, because it is what the
+/// per-version ceilings are weighed against.
+fn projected_contents(
+    store: &crate::state::ComAmazonawsResiliencehubAwsresiliencehubState,
+    app_arn: &str,
+    readings: &[crate::state::source_discovery::SourceReading],
+    replace_all: bool,
+) -> ProjectedContents {
+    let held = store.app_version(app_arn, crate::state::DRAFT_APP_VERSION);
+    let mut sources: ::std::collections::BTreeSet<String> = match (held, replace_all) {
+        (Some(contents), false) => contents.input_sources.keys().cloned().collect(),
+        _ => ::std::collections::BTreeSet::new(),
+    };
+    let mut resources: ::std::collections::BTreeSet<String> = match (held, replace_all) {
+        // `ReplaceAll` keeps exactly the resources no import contributed.
+        (Some(contents), true) => contents
+            .resources
+            .iter()
+            .filter(|(_, resource)| {
+                resource.source_type.as_deref()
+                    != Some(crate::state::resource_imports::DISCOVERED_SOURCE_TYPE)
+            })
+            .map(|(key, _)| key.clone())
+            .collect(),
+        (Some(contents), false) => contents.resources.keys().cloned().collect(),
+        (None, _) => ::std::collections::BTreeSet::new(),
+    };
+    for reading in readings {
+        sources.insert(reading.source.key());
+        for resource in &reading.resources {
+            resources.insert(crate::state::logical_resource_key(
+                &resource.logical_resource_id,
+            ));
+        }
+    }
+    ProjectedContents {
+        sources: sources.len(),
+        resources: resources.len(),
+    }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ImportResourcesToDraftAppVersionError {
+    ImportResourcesToDraftAppVersionErrorModeled::InternalServerException(InternalServerException {
+        message: Some("resiliencehub state is unavailable on this engine".to_string()),
+    })
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` that was never created, or was
+/// deleted, worded as this service words that error class.
+fn app_not_found(app_arn: &str) -> ImportResourcesToDraftAppVersionError {
+    ImportResourcesToDraftAppVersionErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::app_not_found_message(app_arn)),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("App".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 400 `ValidationException` — the operation's OWN modelled one, not the
+/// scaffold's synthetic shape — for a request outside a rule this service enforces
+/// and the model does not express.
+fn invalid_request(message: String) -> ImportResourcesToDraftAppVersionError {
+    ImportResourcesToDraftAppVersionErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A 402 `ServiceQuotaExceededException` for an import that would leave one app
+/// version holding more than this emulator stores.
+fn quota_exceeded(message: String) -> ImportResourcesToDraftAppVersionError {
+    ImportResourcesToDraftAppVersionErrorModeled::ServiceQuotaExceededException(
+        ServiceQuotaExceededException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

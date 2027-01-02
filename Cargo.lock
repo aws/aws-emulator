@@ -23357,6 +23357,7 @@ dependencies = [
 name = "service-com-amazonaws-resiliencehub-awsresiliencehub"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -23364,8 +23365,10 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-sdk-cloudformation",
  "aws-sdk-dynamodb",
  "aws-sdk-lambda",
+ "aws-sdk-resourcegroups",
  "aws-sdk-s3",
  "aws-sdk-sns",
  "aws-sdk-sqs",
@@ -23378,6 +23381,7 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-dynamodb-dynamodb-20120810",
+ "service-com-amazonaws-resourcegroups-ardi",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",
  "service-com-amazonaws-sqs-amazonsqs",

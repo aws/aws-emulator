@@ -1987,3 +1987,671 @@ mod resource_mapping_existence {
         published.ok("the publish");
     }
 }
+
+/// The resources of an app version that were IMPORTED from its input sources,
+/// rather than declared one by one through the app template.
+///
+/// The rule under test: `ImportResourcesToDraftAppVersion` registers each input
+/// source the request names on the addressed application's DRAFT version and stores,
+/// as discovered resources of that version, the resources the service that OWNS each
+/// source reports for it, honouring the request's import strategy — `ReplaceAll`
+/// replacing what earlier imports contributed, the additive default leaving it in
+/// place — and answers the import it started, whose status the clock moves to its
+/// terminal value one span later and which
+/// `DescribeDraftAppVersionResourcesImportStatus` reports until another import
+/// supersedes it. A source the owning service answers it holds nothing under, and a
+/// request naming no source this service reads resources off at all, are refused with
+/// the modelled 400.
+///
+/// The half of that rule that takes two crates to read (Resilience Hub asks, the
+/// service holding the source answers), mounted on ONE engine here — which this
+/// crate's own integration-test target can do, the holder of the sources it asks
+/// about being a dev-dependency. It lives here rather than in the router's test
+/// target because that target links EVERY service crate into one binary, whose
+/// compiled code has to stay inside the link budget.
+mod draft_app_version_resource_import {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use bytes::Bytes;
+    use serde_json::{json, Value};
+    use service_com_amazonaws_resiliencehub_awsresiliencehub::state::resource_imports::{
+        IMPORT_STATUS_PENDING, IMPORT_STATUS_SUCCESS, MAX_INPUT_SOURCES_PER_APP_VERSION,
+    };
+    use service_com_amazonaws_resiliencehub_awsresiliencehub::state::ComAmazonawsResiliencehubAwsresiliencehubState;
+    use smithy_server_runtime::MultiServiceRouter;
+
+    /// The region every request below is signed for, and so the region each group
+    /// and each imported resource belongs to.
+    const REGION: &str = "us-east-1";
+
+    /// The account id every ARN this emulator mints carries.
+    const ACCOUNT: &str = "000000000000";
+
+    /// The service configuration a group has to carry for Resource Groups to record
+    /// a static membership against it — one of the types that service's
+    /// `GroupResources` documents, and one declaring no allowed-resource-types
+    /// limit, so the group admits a member of any class.
+    const STATIC_MEMBERSHIP_CONFIGURATION: &str = "AWS::EC2::HostManagement";
+
+    /// The refusal a read of an application's import status earns while no import
+    /// has been started for it. Source: the recorded Resilience Hub answer for that
+    /// read, which states the import request rather than the application.
+    const NO_IMPORT_MESSAGE: &str = "Resource import request was never made.";
+
+    /// Resilience Hub and the service that HOLDS the input sources it imports from,
+    /// mounted on ONE engine exactly as `core/router/src/lib.rs` mounts them, with
+    /// the engine handed back so a case can move the clock an import is waiting on.
+    struct Emulator {
+        engine: Arc<engine::InMemoryEngine>,
+        router: MultiServiceRouter,
+    }
+
+    /// Build that emulator.
+    fn emulator() -> Emulator {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        // Signing is not the subject here, so requests are unauthenticated; the
+        // credential scope is still carried, because it is what names the Region and
+        // routes the request.
+        router.set_request_authentication(false);
+        router.register_service(
+            service_com_amazonaws_resiliencehub_awsresiliencehub::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        router.register_service(
+            service_com_amazonaws_resourcegroups_ardi::EmulatedService::new(Arc::clone(&engine)),
+        );
+        Emulator { engine, router }
+    }
+
+    /// A SigV4 `Authorization` header whose credential scope names `signing_name`,
+    /// which is what routes the request. The signature is never checked.
+    fn authorization(signing_name: &str) -> String {
+        format!(
+            "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20260101/{REGION}/{signing_name}/\
+             aws4_request, SignedHeaders=host, Signature=00"
+        )
+    }
+
+    /// What a dispatched request answered: the status, the `x-amzn-errortype` code
+    /// (empty on a success) and the parsed body.
+    #[derive(Debug)]
+    struct Answer {
+        status: u16,
+        code: String,
+        body: Value,
+    }
+
+    impl Answer {
+        /// The body, asserting the call succeeded.
+        fn ok(&self, case: &str) -> &Value {
+            assert_eq!(
+                self.status, 200,
+                "case {case:?}: expected HTTP 200, got {} {:?} {:?}",
+                self.status, self.code, self.body
+            );
+            &self.body
+        }
+
+        /// The `message` the answer carried.
+        fn message(&self) -> String {
+            self.body["message"].as_str().unwrap_or_default().to_string()
+        }
+    }
+
+    /// One restJson1 call to `signing_name`: `POST <path>` with a JSON body.
+    async fn call(
+        router: &MultiServiceRouter,
+        signing_name: &str,
+        path: &str,
+        body: &Value,
+    ) -> Answer {
+        let request = http::Request::builder()
+            .method("POST")
+            .uri(format!("https://{signing_name}.{REGION}.amazonaws.com{path}"))
+            .header("host", format!("{signing_name}.{REGION}.amazonaws.com"))
+            .header("content-type", "application/json")
+            .header("authorization", authorization(signing_name))
+            .body(Bytes::from(body.to_string()))
+            .expect("a well-formed request");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let code = response
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        let body = if response.body().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+        };
+        Answer { status, code, body }
+    }
+
+    /// One Resilience Hub call.
+    async fn resiliencehub(router: &MultiServiceRouter, path: &str, body: &Value) -> Answer {
+        call(router, "resiliencehub", path, body).await
+    }
+
+    /// One Resource Groups call.
+    async fn resource_groups(router: &MultiServiceRouter, path: &str, body: &Value) -> Answer {
+        call(router, "resource-groups", path, body).await
+    }
+
+    /// Create an application and answer its ARN.
+    async fn create_an_app(router: &MultiServiceRouter, name: &str) -> String {
+        let created = resiliencehub(router, "/create-app", &json!({"name": name})).await;
+        created.ok(name)["app"]["appArn"]
+            .as_str()
+            .expect("a minted appArn")
+            .to_string()
+    }
+
+    /// Create a resource group holding `members`, and answer its ARN.
+    async fn create_a_group(
+        router: &MultiServiceRouter,
+        name: &str,
+        members: &[String],
+    ) -> String {
+        let created = resource_groups(
+            router,
+            "/groups",
+            &json!({
+                "Name": name,
+                "Configuration": [{"Type": STATIC_MEMBERSHIP_CONFIGURATION}],
+            }),
+        )
+        .await;
+        let group_arn = created.ok(name)["Group"]["GroupArn"]
+            .as_str()
+            .expect("a minted GroupArn")
+            .to_string();
+        if !members.is_empty() {
+            resource_groups(
+                router,
+                "/group-resources",
+                &json!({"Group": group_arn, "ResourceArns": members}),
+            )
+            .await
+            .ok(name);
+        }
+        group_arn
+    }
+
+    /// Import `body` into a draft version.
+    async fn import(router: &MultiServiceRouter, body: &Value) -> Answer {
+        resiliencehub(router, "/import-resources-to-draft-app-version", body).await
+    }
+
+    /// The resources `app_arn`'s draft version holds, read back the way a client
+    /// reads an app version's resources: resolve the version, then list what that
+    /// resolution mapped.
+    async fn resolved_resources(
+        router: &MultiServiceRouter,
+        case: &str,
+        app_arn: &str,
+    ) -> Vec<Value> {
+        resiliencehub(
+            router,
+            "/resolve-app-version-resources",
+            &json!({"appArn": app_arn, "appVersion": "draft"}),
+        )
+        .await
+        .ok(case);
+        let listed = resiliencehub(
+            router,
+            "/list-app-version-resources",
+            &json!({"appArn": app_arn, "appVersion": "draft"}),
+        )
+        .await;
+        listed.ok(case)["physicalResources"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The physical identifiers of `resources`, sorted, so a case compares the SET a
+    /// version holds rather than one listing's order.
+    fn physical_identifiers(resources: &[Value]) -> Vec<String> {
+        let mut identifiers: Vec<String> = resources
+            .iter()
+            .map(|resource| {
+                resource["physicalResourceId"]["identifier"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect();
+        identifiers.sort();
+        identifiers
+    }
+
+    /// The ARN of a queue of this account and region.
+    fn queue_arn(name: &str) -> String {
+        format!("arn:aws:sqs:{REGION}:{ACCOUNT}:{name}")
+    }
+
+    /// The ARN of a bucket — an object store ARN names neither a region nor an
+    /// account, so an imported bucket takes both from the source it came from.
+    fn bucket_arn(name: &str) -> String {
+        format!("arn:aws:s3:::{name}")
+    }
+
+    /// One row of the import table: what the source holds, and what the draft holds
+    /// once it has been imported.
+    struct Import {
+        label: &'static str,
+        /// The group's members, or none for a row that imports no group at all.
+        members: Vec<String>,
+        /// Whether the row imports a Terraform state file instead of a group.
+        terraform: bool,
+        /// The physical identifiers the draft must hold afterwards.
+        expected: Vec<String>,
+    }
+
+    /// The whole table: an import stores exactly the resources the service holding
+    /// the source reports for it.
+    ///
+    /// The rows differ along what the rule generalises over: how many resources the
+    /// source holds (none, one, several), the CLASS of each one and the form its ARN
+    /// takes (a regional ARN naming its own account, a global one naming neither),
+    /// and a kind of source no component of this emulator holds resources for, which
+    /// is registered and discovers nothing.
+    #[tokio::test]
+    async fn an_import_stores_the_resources_the_source_service_reports() {
+        let Emulator { router, .. } = emulator();
+        let rows = [
+            Import {
+                label: "a group holding one queue",
+                members: vec![queue_arn("rh-import-orders")],
+                terraform: false,
+                expected: vec![queue_arn("rh-import-orders")],
+            },
+            Import {
+                label: "a group holding a queue and a bucket",
+                members: vec![queue_arn("rh-import-events"), bucket_arn("rh-import-store")],
+                terraform: false,
+                expected: vec![bucket_arn("rh-import-store"), queue_arn("rh-import-events")],
+            },
+            Import {
+                label: "a group holding nothing",
+                members: Vec::new(),
+                terraform: false,
+                expected: Vec::new(),
+            },
+            Import {
+                label: "a Terraform state file no component here holds resources for",
+                members: Vec::new(),
+                terraform: true,
+                expected: Vec::new(),
+            },
+        ];
+
+        for (position, row) in rows.iter().enumerate() {
+            let case = row.label;
+            let app_arn = create_an_app(&router, &format!("rh-import-{position}")).await;
+            let request = if row.terraform {
+                json!({
+                    "appArn": app_arn,
+                    "terraformSources": [{"s3StateFileUrl": "s3://rh-import-state/app.tfstate"}],
+                })
+            } else {
+                let group_arn =
+                    create_a_group(&router, &format!("rh-import-group-{position}"), &row.members)
+                        .await;
+                json!({"appArn": app_arn, "sourceArns": [group_arn]})
+            };
+            let started = import(&router, &request).await;
+            let reported = started.ok(case);
+            assert_eq!(
+                reported["appVersion"].as_str(),
+                Some("draft"),
+                "case {case:?}: an import writes the draft, got {reported}"
+            );
+            assert_eq!(
+                reported["status"].as_str(),
+                Some(IMPORT_STATUS_PENDING),
+                "case {case:?}: expected the started import's status, got {reported}"
+            );
+            assert_eq!(
+                reported["sourceArns"], request["sourceArns"],
+                "case {case:?}: expected the imported sources echoed, got {reported}"
+            );
+            assert_eq!(
+                reported["terraformSources"], request["terraformSources"],
+                "case {case:?}: expected the imported state files echoed, got {reported}"
+            );
+
+            let held = resolved_resources(&router, case, &app_arn).await;
+            let actual = physical_identifiers(&held);
+            assert_eq!(
+                actual, row.expected,
+                "case {case:?}: expected the draft to hold {:?}, got {actual:?}",
+                row.expected
+            );
+            for resource in &held {
+                assert_eq!(
+                    resource["sourceType"].as_str(),
+                    Some("Discovered"),
+                    "case {case:?}: an imported resource is discovered, got {resource}"
+                );
+                assert_eq!(
+                    resource["physicalResourceId"]["type"].as_str(),
+                    Some("Arn"),
+                    "case {case:?}: a member named by ARN is identified by one, got {resource}"
+                );
+                assert_eq!(
+                    resource["physicalResourceId"]["awsRegion"].as_str(),
+                    Some(REGION),
+                    "case {case:?}: expected the source's own Region, got {resource}"
+                );
+                assert_eq!(
+                    resource["physicalResourceId"]["awsAccountId"].as_str(),
+                    Some(ACCOUNT),
+                    "case {case:?}: expected the source's own account, got {resource}"
+                );
+                assert_eq!(
+                    resource["logicalResourceId"]["resourceGroupName"].as_str(),
+                    Some(format!("rh-import-group-{position}").as_str()),
+                    "case {case:?}: expected the group the resource belongs to, got {resource}"
+                );
+            }
+        }
+    }
+
+    /// The strategy decides what an import REPLACES: the additive default leaves
+    /// what the draft holds, `ReplaceAll` drops what earlier imports contributed —
+    /// and neither touches a resource a caller declared through the app template,
+    /// which came from no input source.
+    #[tokio::test]
+    async fn the_import_strategy_decides_what_an_import_replaces() {
+        let Emulator { router, .. } = emulator();
+        let app_arn = create_an_app(&router, "rh-import-strategy").await;
+        let first = create_a_group(
+            &router,
+            "rh-import-strategy-one",
+            &[queue_arn("rh-strategy-orders")],
+        )
+        .await;
+        let second = create_a_group(
+            &router,
+            "rh-import-strategy-two",
+            &[bucket_arn("rh-strategy-store")],
+        )
+        .await;
+
+        // A resource the CALLER declared, which no import strategy may remove. No
+        // object store is mounted here, so nothing answers that the bucket is
+        // missing and the mapping stands.
+        resiliencehub(
+            &router,
+            "/create-app-version-resource",
+            &json!({
+                "appArn": app_arn,
+                "logicalResourceId": {"identifier": "DeclaredBucket"},
+                "physicalResourceId": "rh-strategy-declared",
+                "resourceType": "AWS::S3::Bucket",
+                "appComponents": ["appcommon"],
+            }),
+        )
+        .await
+        .ok("the declared resource");
+
+        let declared = "rh-strategy-declared".to_string();
+        for (case, request, expected) in [
+            (
+                "the first group, with no strategy stated",
+                json!({"appArn": app_arn, "sourceArns": [first]}),
+                vec![declared.clone(), queue_arn("rh-strategy-orders")],
+            ),
+            (
+                "the same group again, added only",
+                json!({
+                    "appArn": app_arn,
+                    "sourceArns": [first],
+                    "importStrategy": "AddOnly",
+                }),
+                vec![declared.clone(), queue_arn("rh-strategy-orders")],
+            ),
+            (
+                "a second group, added only",
+                json!({
+                    "appArn": app_arn,
+                    "sourceArns": [second],
+                    "importStrategy": "AddOnly",
+                }),
+                vec![
+                    bucket_arn("rh-strategy-store"),
+                    declared.clone(),
+                    queue_arn("rh-strategy-orders"),
+                ],
+            ),
+            (
+                "the second group alone, replacing all",
+                json!({
+                    "appArn": app_arn,
+                    "sourceArns": [second],
+                    "importStrategy": "ReplaceAll",
+                }),
+                vec![bucket_arn("rh-strategy-store"), declared.clone()],
+            ),
+        ] {
+            import(&router, &request).await.ok(case);
+            let held = resolved_resources(&router, case, &app_arn).await;
+            let actual = physical_identifiers(&held);
+            let mut expected = expected;
+            expected.sort();
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the draft to hold {expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A request that names no source this service can read resources off is
+    /// refused, and nothing is registered for it.
+    ///
+    /// The rows differ along what the rule generalises over: a request naming no
+    /// source at all, an ARN naming a resource rather than a source, an ARN naming a
+    /// source kind this service does not import from, a source the owning service
+    /// answers it holds nothing under, and an application that does not exist.
+    #[tokio::test]
+    async fn an_import_is_refused_where_the_request_names_no_readable_source() {
+        let Emulator { router, .. } = emulator();
+        let app_arn = create_an_app(&router, "rh-import-refusals").await;
+        let absent_group = format!("arn:aws:resource-groups:{REGION}:{ACCOUNT}:group/rh-no-group");
+        let unknown_app = format!("arn:aws:resiliencehub:{REGION}:{ACCOUNT}:app/rh-no-app");
+        // One entry past the ceiling on the sources one app version holds — which is
+        // also the ceiling on the readings one import may ask for, each entry costing
+        // a reading of the component that holds it.
+        let over_the_ceiling: Vec<String> = (0..=MAX_INPUT_SOURCES_PER_APP_VERSION)
+            .map(|index| {
+                format!("arn:aws:resource-groups:{REGION}:{ACCOUNT}:group/rh-many-{index}")
+            })
+            .collect();
+
+        for (case, request, status, code) in [
+            (
+                "a request naming no source at all",
+                json!({"appArn": app_arn}),
+                400,
+                "ValidationException",
+            ),
+            (
+                "a request naming one source more than an app version holds",
+                json!({"appArn": app_arn, "sourceArns": over_the_ceiling}),
+                402,
+                "ServiceQuotaExceededException",
+            ),
+            (
+                "an ARN naming a resource rather than a source",
+                json!({"appArn": app_arn, "sourceArns": [queue_arn("rh-refused-queue")]}),
+                400,
+                "ValidationException",
+            ),
+            (
+                "an ARN naming a source kind this service does not import from",
+                json!({
+                    "appArn": app_arn,
+                    "sourceArns": [format!(
+                        "arn:aws:servicecatalog:{REGION}:{ACCOUNT}:applications/rh-app"
+                    )],
+                }),
+                400,
+                "ValidationException",
+            ),
+            (
+                "a group the owning service answers it does not hold",
+                json!({"appArn": app_arn, "sourceArns": [absent_group.clone()]}),
+                400,
+                "ValidationException",
+            ),
+            (
+                "an application that does not exist",
+                json!({"appArn": unknown_app, "sourceArns": [absent_group.clone()]}),
+                404,
+                "ResourceNotFoundException",
+            ),
+        ] {
+            let refused = import(&router, &request).await;
+            assert_eq!(
+                (refused.status, refused.code.as_str()),
+                (status, code),
+                "case {case:?}: expected {status} {code}, got {} {:?} {:?}",
+                refused.status,
+                refused.code,
+                refused.body
+            );
+            assert!(
+                !refused.message().is_empty(),
+                "case {case:?}: a refusal states why, got {:?}",
+                refused.body
+            );
+        }
+
+        // Nothing was registered by any of them: the application still has no import
+        // to report.
+        let unimported = resiliencehub(
+            &router,
+            "/describe-draft-app-version-resources-import-status",
+            &json!({"appArn": app_arn}),
+        )
+        .await;
+        assert_eq!(
+            (unimported.status, unimported.code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case \"a refused import registers nothing\": expected the modelled 404, got {} {:?} \
+             {:?}",
+            unimported.status,
+            unimported.code,
+            unimported.body
+        );
+        let actual = unimported.message();
+        assert_eq!(
+            actual, NO_IMPORT_MESSAGE,
+            "case \"a refused import registers nothing\": expected {NO_IMPORT_MESSAGE:?}, got \
+             {actual:?}"
+        );
+    }
+
+    /// The import's STATUS is the clock's: it is reported non-terminal until the
+    /// import is due and terminal from then on, with the instant it changed status
+    /// beside it — and an application no import has been started for has no import
+    /// to report.
+    #[tokio::test]
+    async fn the_import_status_is_the_clock_s() {
+        let Emulator { engine, router } = emulator();
+        let app_arn = create_an_app(&router, "rh-import-status").await;
+        let group = create_a_group(
+            &router,
+            "rh-import-status-group",
+            &[queue_arn("rh-status-orders")],
+        )
+        .await;
+
+        let missing = resiliencehub(
+            &router,
+            "/describe-draft-app-version-resources-import-status",
+            &json!({"appArn": app_arn}),
+        )
+        .await;
+        assert_eq!(
+            (missing.status, missing.code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case \"an application no import was started for\": expected the modelled 404, got {} \
+             {:?} {:?}",
+            missing.status,
+            missing.code,
+            missing.body
+        );
+        let actual = missing.message();
+        assert_eq!(
+            actual, NO_IMPORT_MESSAGE,
+            "case \"an application no import was started for\": expected {NO_IMPORT_MESSAGE:?}, \
+             got {actual:?}"
+        );
+
+        import(&router, &json!({"appArn": app_arn, "sourceArns": [group]}))
+            .await
+            .ok("the import");
+
+        let running = resiliencehub(
+            &router,
+            "/describe-draft-app-version-resources-import-status",
+            &json!({"appArn": app_arn}),
+        )
+        .await;
+        let reported = running.ok("a running import");
+        assert_eq!(
+            reported["status"].as_str(),
+            Some(IMPORT_STATUS_PENDING),
+            "case \"a running import\": expected the non-terminal status, got {reported}"
+        );
+        let started_change = reported["statusChangeTime"].as_f64().unwrap_or_default();
+        assert!(
+            started_change > 0.0,
+            "case \"a running import\": expected the instant it was started, got {reported}"
+        );
+
+        // The clock the import is waiting on, moved to just after the instant it was
+        // started, so this case reads what the FINISHED import reports without
+        // waiting for its span — and the instant it finished still follows the
+        // instant it began.
+        {
+            let state = engine.state::<ComAmazonawsResiliencehubAwsresiliencehubState>();
+            let mut store = state.lock();
+            let import = store
+                .draft_resource_import_mut(&app_arn)
+                .expect("the import the call recorded");
+            import.completes_at = import.started_at + Duration::from_millis(1);
+        }
+
+        let finished = resiliencehub(
+            &router,
+            "/describe-draft-app-version-resources-import-status",
+            &json!({"appArn": app_arn}),
+        )
+        .await;
+        let reported = finished.ok("a finished import");
+        assert_eq!(
+            reported["status"].as_str(),
+            Some(IMPORT_STATUS_SUCCESS),
+            "case \"a finished import\": expected the terminal status, got {reported}"
+        );
+        let finished_change = reported["statusChangeTime"].as_f64().unwrap_or_default();
+        assert!(
+            finished_change > started_change,
+            "case \"a finished import\": expected a later statusChangeTime than \
+             {started_change}, got {finished_change}"
+        );
+        assert!(
+            reported.get("errorMessage").is_none() && reported.get("errorDetails").is_none(),
+            "case \"a finished import\": an import that did not fail reports no failure, got \
+             {reported}"
+        );
+    }
+}
