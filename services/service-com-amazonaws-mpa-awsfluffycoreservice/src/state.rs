@@ -10,16 +10,18 @@
 //! # Policies attached to a resource
 //!
 //! A team's `Policies` references are also the POLICIES ATTACHED to that team as a
-//! resource, so the resource-policy reads (`GetResourcePolicy`) answer from the same
-//! records rather than from a second copy, and resolve each reference through the
-//! catalog below so that every member they report is the policy record's own:
+//! resource, so the resource-policy reads (`GetResourcePolicy` and
+//! `ListResourcePolicies`, the two reads of this class) answer from the same records
+//! rather than from a second copy, and resolve each reference through the catalog below
+//! so that every member they report is the policy record's own:
 //! [`ComAmazonawsMpaAwsfluffycoreserviceState::attached_resource_policy`] turns one
 //! attached `QualifiedPolicyArn` into the [`ResourcePolicy`] those reads report
 //! ([`parse_policy_version_arn`] reading the ARN back, `$DEFAULT` resolving to the
-//! policy's current default version), and
-//! [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_policies`] /
-//! [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_policy`] resolve them for a
-//! resource ARN.
+//! policy's current default version), and they resolve it for a resource ARN through
+//! [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_policies`] (the whole attachment
+//! list, which `ListResourcePolicies` pages over) and
+//! [`ComAmazonawsMpaAwsfluffycoreserviceState::resource_policy`] (the one attachment a
+//! name and type pair names, which `GetResourcePolicy` answers with).
 //!
 //! # The clock, and who materialises it
 //!
