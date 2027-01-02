@@ -40,15 +40,16 @@
 //! `ShortStringAttribute`'s `@pattern` — a constraint on what a REQUEST may send — does not
 //! admit; a response reports the title as it is published, which is what the recorded
 //! catalog entry of this class shows. That extends to the WHITESPACE of published text, in
-//! a title and in a description alike: one
-//! recorded entry of this class separates the template from the product with U+00A0
-//! NO-BREAK SPACE rather than an ASCII space, and publishes its description with U+00A0 on
-//! either side of the template's name, so the row carrying it stores those characters
+//! a title and in a description alike: the
+//! recorded entries of this class that separate the template from the product with U+00A0
+//! NO-BREAK SPACE rather than an ASCII space also publish their description with U+00A0 on
+//! either side of the template's name, so the rows carrying them store those characters
 //! — text whose spacing has been normalised is text no publisher published. Which spacing a
-//! row carries is content of the record, so it is stated PER ROW: the other rows of the
+//! row carries is content of the record, so it is stated PER MEMBER, on the row: the other
+//! rows of the
 //! class are published with the ASCII space in both members, so the class's shared text
-//! ([`ACCESSIBILITY_DESCRIPTION`]) carries that and the row published with the no-break
-//! spacing carries its own ([`ACCESSIBILITY_DESCRIPTION_NO_BREAK`]). Each
+//! ([`ACCESSIBILITY_DESCRIPTION`]) carries that and each row published with the no-break
+//! spacing carries the no-break spelling ([`ACCESSIBILITY_DESCRIPTION_NO_BREAK`]). Each
 //! `description` satisfies `LongStringAttribute`'s
 //! `^[^<>]*$` within 1..=2048 characters.
 
@@ -81,8 +82,8 @@ const ACCESSIBILITY_DESCRIPTION: &str =
      communications technology including: Section 508 (U.S.), EN 301 549 (EU), and \
      W3C/WAI WCAG.";
 
-/// The same published description, as the entry that publishes it with NO-BREAK SPACES
-/// carries it: U+00A0 on either side of the template's name rather than the ASCII space
+/// The same published description, as the entries that publish it with NO-BREAK SPACES
+/// carry it: U+00A0 on either side of the template's name rather than the ASCII space
 /// [`ACCESSIBILITY_DESCRIPTION`] carries there.
 ///
 /// The two texts are the same sentence and differ only in those two code points, which is
@@ -362,11 +363,14 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport<'static>] = &[
         // separator between the template and the product evaluated is U+00A0 NO-BREAK SPACE
         // where this entry is published, not the ASCII space the rows above carry.
         name: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Batch",
-        // The class's ASCII-spaced published text: the recorded description of this entry is
-        // quoted with the ordinary space on either side of the template's name, where the
-        // quotation of the no-break-spaced entry below shows U+00A0 there, so this row
-        // carries the spelling [`ACCESSIBILITY_DESCRIPTION`] holds.
-        description: ACCESSIBILITY_DESCRIPTION,
+        // The published description of this entry, character for character: it carries
+        // U+00A0 NO-BREAK SPACE on either side of the template's name, the way this entry's
+        // title carries one before the product evaluated. The quotation of this entry's
+        // recorded description spells both of those separators as U+00A0, so the row carries
+        // the no-break spelling rather than the class's ASCII-spaced one — the spacing of a
+        // published string belongs to the ENTRY, and the rows above publish the same
+        // sentence with the ASCII space there.
+        description: ACCESSIBILITY_DESCRIPTION_NO_BREAK,
         series: ACCESSIBILITY_SERIES,
         category: CERTIFICATIONS_CATEGORY,
         acceptance_type: ACCESSIBILITY_ACCEPTANCE,

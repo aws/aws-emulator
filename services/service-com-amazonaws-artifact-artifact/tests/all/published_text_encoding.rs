@@ -65,7 +65,8 @@ struct Encoded {
 /// title and the description below with `European Banking Authority\u{2019}s` and
 /// `(\u{201C}Circular 285\u{201D})`, the recorded entry of the
 /// accessibility-conformance class carries that class's description with `ITI VPAT\u{00ae}`,
-/// and the entry keyed `…/report/report-G1t3WuRDBH148xiD:1` carries both its title and its
+/// and the entries keyed `…/report/report-8edLvaBFbvnQCR1L:1` and
+/// `…/report/report-G1t3WuRDBH148xiD:1` carry both their title and their
 /// description with U+00A0 NO-BREAK SPACE where the other entries of that same class carry
 /// the ASCII space.
 /// Spelled out here rather than read from `src/state.rs`, so a row reseeded with an ASCII
@@ -115,6 +116,36 @@ const ENCODED: &[Encoded] = &[
                  technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
                  WCAG.",
         marks: &['\u{00ae}'],
+    },
+    Encoded {
+        // A SECOND entry of that class published with the no-break spacing: the recorded
+        // entry keyed `…/report/report-8edLvaBFbvnQCR1L:1` carries U+00A0 between the
+        // template and the product evaluated in its title…
+        id: "report-8edLvaBFbvnQCR1L",
+        member: "name",
+        published: "Accessibility Conformance Report (VPAT) -\u{a0}AWS Batch",
+        folded: "Accessibility Conformance Report (VPAT) - AWS Batch",
+        marks: &['\u{00a0}'],
+    },
+    Encoded {
+        // …and, in the same entry, on either side of the template's name in its description,
+        // so the entry is served with its own spacing in BOTH members and not with the
+        // ASCII-spaced sentence the other entries of the class publish.
+        id: "report-8edLvaBFbvnQCR1L",
+        member: "description",
+        published: "This document is an Accessibility Conformance Report (ACR) based on \
+                    the\u{a0}ITI VPAT\u{00ae}\u{a0}and is intended to provide information \
+                    on the accessibility of the relevant AWS product or service. The VPAT \
+                    references accessibility standards for information and communications \
+                    technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
+                    WCAG.",
+        folded: "This document is an Accessibility Conformance Report (ACR) based on \
+                 the ITI VPAT(R) and is intended to provide information \
+                 on the accessibility of the relevant AWS product or service. The VPAT \
+                 references accessibility standards for information and communications \
+                 technology including: Section 508 (U.S.), EN 301 549 (EU), and W3C/WAI \
+                 WCAG.",
+        marks: &['\u{00a0}', '\u{00ae}'],
     },
     Encoded {
         // The recorded entry keyed `…/report/report-G1t3WuRDBH148xiD:1` carries this title

@@ -16,8 +16,8 @@
 //! publishes one description about the template it reports on ("the relevant AWS product or
 //! service"), which every report of the class carries — the recorded catalog entry of that
 //! class is what shows it — while the product each one reports on is carried by its title.
-//! One entry of that class publishes that same sentence with U+00A0 NO-BREAK SPACE on
-//! either side of the template's name, as its recorded entry shows, so the text a row
+//! Some entries of that class publish that same sentence with U+00A0 NO-BREAK SPACE on
+//! either side of the template's name, as their recorded entries show, so the text a row
 //! carries is the one ITS entry is published with, character for character.
 //!
 //! The rows below span the whole catalog, which differs along what the rule generalises
@@ -50,10 +50,10 @@ const ACCESSIBILITY_DESCRIPTION: &str =
      communications technology including: Section 508 (U.S.), EN 301 549 (EU), and \
      W3C/WAI WCAG.";
 
-/// The same sentence as the entry that publishes it with NO-BREAK SPACES carries it: U+00A0
-/// on either side of the template's name, as the recorded entry keyed
-/// `…/report/report-G1t3WuRDBH148xiD:1` publishes its description
-/// (`published_text_encoding.rs` pins the code points of both spellings).
+/// The same sentence as the entries that publish it with NO-BREAK SPACES carry it: U+00A0
+/// on either side of the template's name, as the recorded entries keyed
+/// `…/report/report-G1t3WuRDBH148xiD:1` and `…/report/report-8edLvaBFbvnQCR1L:1` publish
+/// their description (`published_text_encoding.rs` pins the code points of both spellings).
 const ACCESSIBILITY_DESCRIPTION_NO_BREAK: &str =
     "This document is an Accessibility Conformance Report (ACR) based on the\u{a0}ITI \
      VPAT®\u{a0}and is intended to provide information on the accessibility of the \
@@ -138,10 +138,11 @@ const PUBLISHED: &[(&str, &str)] = &[
         // `…/report/report-8edLvaBFbvnQCR1L:1`, which names this report as an Accessibility
         // Conformance Report of this class, titled for the product it reports on, and
         // discloses the period its one published version covers. The description quoted for
-        // that entry is this class's published text with the ordinary space on either side of
-        // the template's name, where the no-break-spaced entry below carries U+00A0 there.
+        // that entry carries U+00A0 NO-BREAK SPACE on either side of the template's name, the
+        // way its title carries one before the product evaluated, so this row carries the
+        // no-break spelling rather than the class's ASCII-spaced text.
         "report-8edLvaBFbvnQCR1L",
-        ACCESSIBILITY_DESCRIPTION,
+        ACCESSIBILITY_DESCRIPTION_NO_BREAK,
     ),
     (
         "report-G1t3WuRDBH148xiD",
