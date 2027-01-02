@@ -711,8 +711,15 @@ fn unorderable(dataset: &str, column: &str, op: Comparison, source: &str) -> Str
     )
 }
 
-/// How [`unorderable`] names a value a REQUEST bound to `parameter` through its
-/// `filterValues`: the parameter that carried the value, and not the value.
+/// How [`unorderable`] names a value a REQUEST bound to `parameter` through the
+/// filter-value map at `values_path`: the member that carried the value, the parameter it
+/// arrived under, and not the value.
+///
+/// `values_path` is the path the request member the value came from is named by — the
+/// operation's own `filterValues`, or the one inside a list entry, spelled as the request
+/// boundary spells a member of that entry — so a refusal about one request's map names the
+/// map the caller actually sent and never a sibling member of the same name (see
+/// [`bind`]).
 ///
 /// A refusal of this service states no byte of the member it refuses — it names the
 /// member path and what the value had to satisfy (`crate::service`) — and the
@@ -720,13 +727,19 @@ fn unorderable(dataset: &str, column: &str, op: Comparison, source: &str) -> Str
 /// would put the caller's own secret in the response body and in every log of that
 /// response. Nothing is lost: the member, the parameter and the clause are what the
 /// caller has to change.
-fn unorderable_binding(dataset: &str, column: &str, op: Comparison, parameter: &str) -> String {
+fn unorderable_binding(
+    dataset: &str,
+    column: &str,
+    op: Comparison,
+    parameter: &str,
+    values_path: &str,
+) -> String {
     unorderable(
         dataset,
         column,
         op,
         &format!(
-            "filterValues binds the filter expression parameter ${parameter} to a non-numeric \
+            "{values_path} binds the filter expression parameter ${parameter} to a non-numeric \
              value"
         ),
     )
@@ -965,10 +978,18 @@ impl<'a> EntryFacts<'a> {
 /// supply that the clause cannot compare — an ordering operator against text: the
 /// asymmetry above is about a value the request OMITS, and a supplied value the clause
 /// cannot apply is reported here rather than filtering nothing.
+///
+/// `values_path` is the path the request member `filter_values` arrived on is named by, and
+/// every refusal about that map names it by that path: the operation's own `filterValues`,
+/// or the `filterValues` of one entry of a list the request carries, spelled the way the
+/// request boundary spells a member of that entry
+/// (`service_common::validation::element_member_path`). One request can carry several of
+/// these maps, so the path is what keeps a refusal about one of them from naming another.
 pub fn bind(
     expression: &FilterExpression,
     entity: Entity,
     filter_values: Option<&HashMap<String, String>>,
+    values_path: &str,
 ) -> Result<BoundFilter, String> {
     if expression.subject != entity {
         return Err(format!(
@@ -1010,7 +1031,7 @@ pub fn bind(
                 }
                 match unbound {
                     Some(name) => {
-                        unbound_parameter(expression.kind, &name)?;
+                        unbound_parameter(expression.kind, &name, values_path)?;
                         continue;
                     }
                     None => BoundPredicate::In {
@@ -1024,14 +1045,19 @@ pub fn bind(
             Predicate::Compare { op, operand } => {
                 match resolve(operand, filter_values).and_then(|resolved| resolved.into_iter().next())
                 {
-                    Some(value) => {
-                        bound_comparison(*op, &clause.dataset, &clause.column, operand, value)?
-                    }
+                    Some(value) => bound_comparison(
+                        *op,
+                        &clause.dataset,
+                        &clause.column,
+                        operand,
+                        value,
+                        values_path,
+                    )?,
                     None => {
                         // Only a parameter can go unbound: a literal operand stands for
                         // itself.
                         if let Operand::Parameter(name) = operand {
-                            unbound_parameter(expression.kind, name)?;
+                            unbound_parameter(expression.kind, name, values_path)?;
                         }
                         continue;
                     }
@@ -1057,14 +1083,15 @@ pub fn bind(
 ///
 /// `=` and `<>` test equality, which a value of either kind answers. An ordering
 /// operator compares numbers, so a value naming none leaves the clause unapplicable:
-/// `Err` reports it — naming the `filterValues` parameter it came from — rather than
-/// keeping a clause that could hold for no entry.
+/// `Err` reports it — naming the member at `values_path` and the parameter it came from —
+/// rather than keeping a clause that could hold for no entry.
 fn bound_comparison(
     op: Comparison,
     dataset: &str,
     column: &str,
     operand: &Operand,
     value: String,
+    values_path: &str,
 ) -> Result<BoundPredicate, String> {
     if !op.orders() {
         return Ok(BoundPredicate::Equals {
@@ -1079,7 +1106,9 @@ fn bound_comparison(
         // the refusal withholds it ([`unorderable_binding`]), while a literal is the
         // stored expression's own text.
         None => Err(match operand {
-            Operand::Parameter(name) => unorderable_binding(dataset, column, op, name),
+            Operand::Parameter(name) => {
+                unorderable_binding(dataset, column, op, name, values_path)
+            }
             Operand::Literal(literal) => unorderable_literal(dataset, column, op, literal),
         }),
     }
@@ -1094,10 +1123,13 @@ fn bound_comparison(
 /// a name no `filterValues` key can carry never reaches a stored expression
 /// ([`bindable_parameter`]) — so this reports what one request left out, never a filter
 /// nothing can use.
-fn unbound_parameter(kind: FilterKind, name: &str) -> Result<(), String> {
+///
+/// The refusal names the map the request was supposed to bind it in by `values_path`, the
+/// path that member is named by (see [`bind`]), so it names the member the caller sent.
+fn unbound_parameter(kind: FilterKind, name: &str, values_path: &str) -> Result<(), String> {
     if kind == FilterKind::Include {
         return Err(format!(
-            "filterValues provides no value for the filter expression parameter \
+            "{values_path} provides no value for the filter expression parameter \
              ${name}, which the INCLUDE expression requires"
         ));
     }

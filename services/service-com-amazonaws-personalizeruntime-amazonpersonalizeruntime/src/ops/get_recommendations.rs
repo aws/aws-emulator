@@ -370,6 +370,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 registry::present(input.filter_arn.as_deref()),
                 Entity::Items,
                 input.filter_values.as_ref(),
+                registry::FILTER_VALUES_PATH,
                 INVALID_ARN_WORDING,
                 now,
             )
@@ -728,6 +729,13 @@ fn requested_promotion(
 /// the stored expression cannot apply, is reported once the promotion's own members are
 /// known to be well formed.
 ///
+/// Every refusal this binding states about the promotion's own `filterValues` — a
+/// parameter its expression requires that the promotion bound no value for, or a value one
+/// of its ordering clauses cannot apply — names that member by the promotion's own path
+/// ([`promotion_member_path`]), exactly as the absent-member clause for the `filterArn`
+/// beside it does. The request's top-level `filterValues` is a DIFFERENT member, bound
+/// separately, so the map the refusal names is the one the caller sent.
+///
 /// The filter-value bound is measured HERE for a promotion's own map, rather than in the
 /// request-only stage the request's own `filterValues` is held to it in
 /// ([`crate::state::filter_value_length_refusal`]): a request whose promotion carries an
@@ -750,6 +758,7 @@ fn bind_promotion(
             Some(requested.filter_arn),
             Entity::Items,
             requested.filter_values,
+            &promotion_member_path(registry::FILTER_VALUES_PATH),
             INVALID_ARN_WORDING,
             now,
         )

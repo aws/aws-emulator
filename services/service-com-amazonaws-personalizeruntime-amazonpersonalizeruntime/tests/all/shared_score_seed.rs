@@ -833,7 +833,13 @@ fn expected_pipeline<Entry: CatalogEntry>(
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
-        registry::filter::bind(&parsed, entity, Some(&values)).unwrap_or_else(|error| {
+        registry::filter::bind(
+            &parsed,
+            entity,
+            Some(&values),
+            registry::FILTER_VALUES_PATH,
+        )
+        .unwrap_or_else(|error| {
             panic!("case {case}: {expression:?} must bind to {values:?}, got {error}")
         })
     });

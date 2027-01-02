@@ -33,7 +33,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use ::serde_json::{json, Value};
-use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::filter;
+use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
+    filter, FILTER_VALUES_PATH,
+};
 
 use crate::ops::types::{BatchSegmentJob, BatchSegmentJobInput, BatchSegmentJobOutput, S3DataConfig, Tag};
 use crate::state::import::{self, S3Location};
@@ -352,7 +354,10 @@ fn bind_item_condition(expression: &str) -> Result<filter::BoundFilter, String> 
         filter::SUBJECT_ITEM_ID,
         canonical_dataset_qualifiers(expression)
     ))?;
-    filter::bind(&parsed, filter::Entity::Items, None)
+    // A binding refusal names the member the values would have arrived on; an
+    // `itemAttributes` condition takes none, so the refusal names the filter-value map a
+    // request binding such an expression does supply.
+    filter::bind(&parsed, filter::Entity::Items, None, FILTER_VALUES_PATH)
 }
 
 /// `expression` with every `<dataset>.` qualifier written in the spelling the expression

@@ -69,6 +69,15 @@ const COLUMN_EVENT_VALUE: &str = "EVENT_VALUE";
 /// The user every row personalizes for.
 const USER: &str = "user-withhold";
 
+/// The path the operation's own filter-value map is named by.
+const FILTER_VALUES: &str = "filterValues";
+
+/// The path the `filterValues` of the request's promotion is named by: the list member,
+/// the entry's 1-based position, the collection step and the member inside it, as the
+/// request boundary spells a member of that entry (`refusal_wording.rs` pins
+/// `promotions.1.member.name` for the promotion's own `name`).
+const PROMOTION_FILTER_VALUES: &str = "promotions.1.member.filterValues";
+
 /// How many entries each seeded catalog holds: the smallest set over which an ordering
 /// clause selects a known subset.
 const CATALOG_SIZE: usize = 3;
@@ -181,6 +190,9 @@ struct Path {
     column: &'static str,
     /// The ordering operator the clause carries.
     operator: &'static str,
+    /// The path the request member carrying the value is named by: the operation's own
+    /// `filterValues`, or the `filterValues` of the promotion the request sends.
+    values_path: &'static str,
     /// The request body, built around one `filterValues` value.
     body: BodyFor,
 }
@@ -198,6 +210,7 @@ fn paths() -> Vec<Path> {
             dataset: "Items",
             column: COLUMN_YEAR,
             operator: ">=",
+            values_path: FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_ITEMS,
@@ -216,6 +229,7 @@ fn paths() -> Vec<Path> {
             dataset: "Items",
             column: COLUMN_YEAR,
             operator: "<",
+            values_path: FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_ITEMS,
@@ -234,6 +248,7 @@ fn paths() -> Vec<Path> {
             dataset: "Interactions",
             column: COLUMN_EVENT_VALUE,
             operator: ">=",
+            values_path: FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_ITEMS,
@@ -252,6 +267,7 @@ fn paths() -> Vec<Path> {
             dataset: "Items",
             column: COLUMN_YEAR,
             operator: ">",
+            values_path: PROMOTION_FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_ITEMS,
@@ -274,6 +290,7 @@ fn paths() -> Vec<Path> {
             dataset: "Items",
             column: COLUMN_YEAR,
             operator: "<=",
+            values_path: FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_RANKING,
@@ -292,6 +309,7 @@ fn paths() -> Vec<Path> {
             dataset: "Actions",
             column: COLUMN_ACTION_VALUE,
             operator: ">",
+            values_path: FILTER_VALUES,
             body: |arn, parameter, raw| {
                 json!({
                     "campaignArn": CAMPAIGN_ACTIONS,
@@ -382,9 +400,9 @@ fn value_forms() -> Vec<ValueForm> {
 /// apply the value, and no part of the value itself.
 fn expected_message(path: &Path) -> String {
     format!(
-        "filterValues binds the filter expression parameter ${} to a non-numeric value, which \
+        "{} binds the filter expression parameter ${} to a non-numeric value, which \
          the {}.{} {} comparison cannot apply: {} compares numbers only",
-        path.parameter, path.dataset, path.column, path.operator, path.operator
+        path.values_path, path.parameter, path.dataset, path.column, path.operator, path.operator
     )
 }
 
@@ -437,7 +455,7 @@ async fn the_withheld_value_is_the_only_thing_missing_from_the_refusal() {
             )
             .await;
         for part in [
-            "filterValues".to_string(),
+            path.values_path.to_string(),
             format!("${}", path.parameter),
             format!("{}.{}", path.dataset, path.column),
             path.operator.to_string(),

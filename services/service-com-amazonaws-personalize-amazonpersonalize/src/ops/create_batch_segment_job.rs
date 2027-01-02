@@ -105,7 +105,9 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::filter;
+use ::service_com_amazonaws_personalizeruntime_amazonpersonalizeruntime::state::{
+    filter, FILTER_VALUES_PATH,
+};
 
 use crate::state::batch_segments::{
     batch_segment_job_arn, num_results_outside_message, output_object_key, path_outside_s3_message,
@@ -290,7 +292,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     };
                     let parsed =
                         filter::parse(&record.filter_expression).map_err(invalid_input)?;
-                    Some(filter::bind(&parsed, filter::Entity::Items, None).map_err(invalid_input)?)
+                    //    A binding refusal names the member the values would have arrived
+                    //    on; this operation carries no such member, so the refusal names the
+                    //    filter-value map a request binding such an expression does supply.
+                    Some(
+                        filter::bind(&parsed, filter::Entity::Items, None, FILTER_VALUES_PATH)
+                            .map_err(invalid_input)?,
+                    )
                 }
             };
             let arn = batch_segment_job_arn(&region, &input.job_name);

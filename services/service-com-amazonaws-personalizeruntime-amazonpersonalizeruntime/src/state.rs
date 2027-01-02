@@ -771,11 +771,21 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
     /// to this request's `filter_values` for entries of kind `entity`.
     ///
     /// `Ok(None)` means the request named no filter, so nothing is filtered out.
+    ///
+    /// `filter_values_path` is the path the member `filter_values` arrived on is named by,
+    /// which is what every refusal about that map names ([`filter::bind`]): a request can
+    /// carry more than one such map — the operation's own `filterValues` and the
+    /// `filterValues` of an entry of a list it sends — and a refusal about one of them names
+    /// that one, by the path the request boundary names it by, never a sibling member of the
+    /// same name. Callers spell it with [`FILTER_VALUES_PATH`] for the operation's own map
+    /// and with `service_common::validation::element_member_path` for a map inside a list
+    /// entry.
     pub fn bind_filter(
         &self,
         arn: Option<&str>,
         entity: Entity,
         filter_values: Option<&HashMap<String, String>>,
+        filter_values_path: &str,
         wording: InvalidArnWording,
         now: SystemTime,
     ) -> Result<Option<BoundFilter>, Denied> {
@@ -783,7 +793,7 @@ impl ComAmazonawsPersonalizeruntimeAmazonpersonalizeruntimeState {
             return Ok(None);
         };
         let stored = self.filter(arn, wording, now)?;
-        filter::bind(&stored.parsed, entity, filter_values)
+        filter::bind(&stored.parsed, entity, filter_values, filter_values_path)
             .map(Some)
             .map_err(Denied::invalid)
     }

@@ -324,6 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 registry::present(input.filter_arn.as_deref()),
                 Entity::Actions,
                 input.filter_values.as_ref(),
+                registry::FILTER_VALUES_PATH,
                 INVALID_ARN_WORDING,
                 now,
             )
