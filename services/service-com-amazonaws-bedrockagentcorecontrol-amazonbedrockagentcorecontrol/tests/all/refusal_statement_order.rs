@@ -11,15 +11,17 @@
 //! rather than of any one operation, so the rows span several families and several types:
 //!
 //! 1. A MEMBER'S BROKEN RULES are stated in the order the BACKEND serving the operation
-//!    states them, which this endpoint reads off the resource family the first segment of the
-//!    operation's URI names — the same key its echo policy and its clause form are read off,
-//!    because one endpoint fronts several AgentCore services and they do not word a refusal
-//!    alike. Every family but `/payments` states the `@length` FLOOR that member's value broke
+//!    states them, which this endpoint reads off the RESOURCE the operation addresses — the
+//!    literal segments of its URI, one level deeper than the family its echo policy and its
+//!    clause form are read off, because one endpoint fronts several AgentCore services and
+//!    two resources of ONE family can be served by two of them. The gateway's rate limits,
+//!    and the branch name of a configuration bundle, state the `@length` FLOOR a value broke
 //!    first, then the `@pattern` the value had to match, then every other requirement — the
 //!    `@length` CEILING included — whatever order the validating walk ran the checks in; the
-//!    `/payments` family states the `@length` BOUND the value broke, its ceiling as much as
-//!    its floor, ahead of the expression. The rows span four families, both halves of the
-//!    window, a member bound to a path label, to a query
+//!    `/payments` resources, the gateway's RULES (a sibling of its rate limits under one
+//!    family) and the agent runtimes state the `@length` BOUND the value broke, its ceiling as
+//!    much as its floor, ahead of the expression. The rows span four families, both halves of
+//!    the window, a member bound to a path label, to a query
 //!    string and to the body, a value whose characters the expression admits and one whose
 //!    characters it does not, and a member broken by one rule alone: the order is the serving
 //!    BACKEND's, not a property of the member, the shape it targets or the
@@ -279,10 +281,11 @@ fn rate_limit_update_body() -> Value {
 }
 
 /// RULE 1: the clauses about ONE member are stated in the order the BACKEND serving the
-/// operation states them — every family but `/payments` with the `@length` FLOOR that
-/// member's value broke ahead of the `@pattern` the same value broke and every other
-/// requirement (the `@length` CEILING included) behind the expression, and `/payments` with
-/// the bound the value broke ahead of it — across four resource families, a
+/// operation states them — the gateway's rate limits and the configuration bundles with the
+/// `@length` FLOOR that member's value broke ahead of the `@pattern` the same value broke and
+/// every other requirement (the `@length` CEILING included) behind the expression, and the
+/// `/payments` resources, the gateway's RULES and the agent runtimes with the bound the value
+/// broke ahead of it — across four resource families, a
 /// family
 /// that quotes the
 /// submitted value and one that does not, a member bound to a path label, to the query
@@ -432,7 +435,7 @@ async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
         },
         OrderRow {
             case: "DeleteGatewayRule, the same rule id on the delete route",
@@ -442,7 +445,7 @@ async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
         },
         OrderRow {
             case: "UpdateGatewayRule, the same rule id with a body the model accepts",
@@ -452,7 +455,7 @@ async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them(
             member: "ruleId",
             submitted: OVER_LONG_RULE_ID.to_string(),
             echo: Echo::Submitted,
-            requirements: vec![pattern(RULE_ID_PATTERN), max_length(RULE_ID_LENGTH)],
+            requirements: vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
         },
         OrderRow {
             // The floor of that same single-length window, one character short.
@@ -476,8 +479,8 @@ async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them(
             submitted: unnumbered_version.to_string(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RUNTIME_VERSION_PATTERN),
                 max_length(RUNTIME_VERSION_MAX),
+                pattern(RUNTIME_VERSION_PATTERN),
             ],
         },
         OrderRow {
@@ -490,8 +493,8 @@ async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them(
             submitted: over_long_version.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(RUNTIME_VERSION_PATTERN),
                 max_length(RUNTIME_VERSION_MAX),
+                pattern(RUNTIME_VERSION_PATTERN),
             ],
         },
         OrderRow {
@@ -625,6 +628,73 @@ async fn one_refusal_states_each_length_bound_at_its_own_place_around_the_expres
             answer.message
         );
     }
+}
+
+/// RULE 1's KEY: the order is the serving backend's, named by the RESOURCE the operation
+/// addresses rather than by the family its first URI segment names — so two resources of ONE
+/// family are ordered differently, the gateway's rules stating the `@length` ceiling ahead of
+/// the expression and its rate limits stating it behind.
+///
+/// The two requests are the same situation on the same family, one route segment apart: a
+/// path-label identifier ONE character past its `@length` ceiling, every character of it one
+/// the member's own expression admits, so each refusal carries exactly the two clauses and
+/// only their order can differ. The rows also assert the two orders are not the same, which is
+/// what no rule over the family, the member or the classes the value broke could produce.
+#[tokio::test]
+async fn two_resources_of_one_family_state_one_members_clauses_in_their_own_orders() {
+    // One past `GatewayRateLimitId`'s ceiling, inside every class its expression admits.
+    let over_long_rate_limit_id = "r".repeat(RATE_LIMIT_ID_MAX + 1);
+
+    let rows: [(&str, String, &str, &str, Vec<String>); 2] = [
+        (
+            "the gateway's rules: the ceiling, then the expression",
+            format!("/gateways/{VALID_GATEWAY_ID}/rules/{OVER_LONG_RULE_ID}"),
+            "ruleId",
+            OVER_LONG_RULE_ID,
+            vec![max_length(RULE_ID_LENGTH), pattern(RULE_ID_PATTERN)],
+        ),
+        (
+            "the gateway's rate limits: the expression, then the ceiling",
+            format!("/gateways/{VALID_GATEWAY_ID}/rate-limits/{over_long_rate_limit_id}"),
+            "rateLimitId",
+            over_long_rate_limit_id.as_str(),
+            vec![
+                pattern(RATE_LIMIT_ID_PATTERN),
+                max_length(RATE_LIMIT_ID_MAX),
+            ],
+        ),
+    ];
+
+    let router = router();
+    let mut stated_orders: Vec<Vec<String>> = Vec::new();
+    for (case, uri, member, submitted, expected) in &rows {
+        let answer = send(&router, "GET", uri, None).await;
+        assert_refused(&answer, case);
+        let actual = requirements_at(&answer.message, member);
+        assert_eq!(
+            &actual, expected,
+            "case {case:?}: expected the clauses at {member:?} in that order for {submitted:?}, \
+             got {actual:?} in {:?}",
+            answer.message
+        );
+        // Each requirement read down to the CLASS it is about, so the two rows' orders are
+        // comparable across their different members, bounds and expressions.
+        stated_orders.push(
+            actual
+                .iter()
+                .map(|requirement| {
+                    requirement
+                        .split_once("regular expression")
+                        .map_or_else(|| "length".to_owned(), |_| "expression".to_owned())
+                })
+                .collect(),
+        );
+    }
+    assert_ne!(
+        stated_orders[0], stated_orders[1],
+        "case \"two resources of one family\": the two backends must not state one member's \
+         clauses in the same order, got {stated_orders:?}"
+    );
 }
 
 /// One refused request whose member carries a value outside an enumerated type.

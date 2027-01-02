@@ -3,15 +3,14 @@
 //! Where the payments plane resolves the resources its URI PATH addresses, relative to a
 //! reference the request BODY carries.
 //!
-//! RULE under test: an operation resolves the resources its PATH addresses BEFORE it judges
-//! anything the body says, a reference to a resource of another store included. So a
+//! RULE under test: a `credentialProviderArn` a connector write carries is judged BEFORE the
+//! resources that write's PATH addresses are resolved — the reference is a value of the
+//! request, so an ARN naming no payment credential provider of this account's token vault is
+//! the modelled `ValidationException` (HTTP 400) carrying the sentence that names that member,
+//! whatever the path names. Only once every reference the body carries resolves is a
 //! `paymentManagerId` (and, for the update, a `paymentConnectorId`) this account holds nothing
-//! under is the modelled `ResourceNotFoundException` (HTTP 404), in the sentence the payments
-//! plane words that missing resource in, whatever `credentialProviderArn` the body carries —
-//! a request addressed to a resource that is not there is answered for that resource. Only
-//! once the path addresses a resource this account holds is a `credentialProviderArn` naming
-//! no payment credential provider of this account's token vault the modelled
-//! `ValidationException` (HTTP 400) carrying the sentence that names that member.
+//! under the modelled `ResourceNotFoundException` (HTTP 404), in the sentence the payments
+//! plane words that missing resource in.
 //!
 //! `smithy_query(query="operation",operation="CreatePaymentConnector,UpdatePaymentConnector")`:
 //! both carry `paymentManagerId` as `@httpLabel @required` and both carry
@@ -24,8 +23,8 @@
 //! connector through that manager), the connector `type` the configuration is carried for
 //! (and so the union member it is carried in), which part of the ARN makes it resolve
 //! nothing, and which half of the path is the gap (the manager, the connector, or neither).
-//! The control rows drive the very same bodies against a path that IS entirely there, so a
-//! row cannot pass by refusing everything with one status.
+//! The rows carrying a reference that DOES resolve drive the very same paths, so a row cannot
+//! pass by refusing everything with one status.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -338,11 +337,12 @@ const VENDORS: [Vendor; 2] = [
     },
 ];
 
-/// RULE: a path this account holds nothing under is the modelled 404 for the resource that
-/// path addresses, whatever the body's reference resolves to — the manager on both
-/// operations, and the connector on the update once its manager is there.
+/// RULE: a `credentialProviderArn` that resolves nothing is the modelled 400 naming that
+/// member whatever the path addresses; only a body whose every reference resolves leaves the
+/// path's own 404 to answer — the manager on both operations, and the connector on the update
+/// once its manager is there.
 #[tokio::test]
-async fn an_absent_path_is_reported_before_the_bodys_reference() {
+async fn the_bodys_reference_is_judged_before_the_path_resolves() {
     let emulator = Emulator::new();
     let manager_id = emulator.create_manager("referenceorder").await;
     let coinbase_arn = emulator
@@ -351,32 +351,36 @@ async fn an_absent_path_is_reported_before_the_bodys_reference() {
 
     // Every ARN below is one `PaymentCredentialProviderArn`'s own form admits and that no
     // provider of this account reports, each differing from a resolvable one in a different
-    // part of the ARN — plus the one that DOES resolve, so the answer is the path's either
-    // way.
-    let references: [(&str, String); 5] = [
+    // part of the ARN — plus the one that DOES resolve, which is what leaves the path to
+    // answer.
+    let references: [(&str, String, bool); 5] = [
         (
             "a provider name nothing was created under",
             format!(
                 "arn:aws:bedrock-agentcore:{REGION}:{ACCOUNT}:token-vault/default/\
                  paymentcredentialprovider/never-created"
             ),
+            false,
         ),
         (
             "the held provider's name under another token vault",
             coinbase_arn.replace("token-vault/default", "token-vault/other-vault"),
+            false,
         ),
         (
             "the held provider's name under another account",
             coinbase_arn.replace(ACCOUNT, "210987654321"),
+            false,
         ),
         (
             "the held provider's name in another partition",
             coinbase_arn.replace("arn:aws:", "arn:aws-us-gov:"),
+            false,
         ),
-        ("a reference that resolves", coinbase_arn.clone()),
+        ("a reference that resolves", coinbase_arn.clone(), true),
     ];
 
-    for (arn_case, arn) in &references {
+    for (arn_case, arn, resolves) in &references {
         for vendor in &VENDORS {
             let body = json!({
                 "name": "unresolvableReference",
@@ -385,28 +389,39 @@ async fn an_absent_path_is_reported_before_the_bodys_reference() {
             });
 
             // The create addresses the manager's connector collection, so the manager is
-            // what a path that resolves nothing fails to address.
+            // what a path that resolves nothing fails to address — reported only once the
+            // body's own reference resolves.
             let refused = emulator.create_connector(ABSENT_MANAGER, &body).await;
             let case = format!("{arn_case}/{} (CreatePaymentConnector)", vendor.connector_type);
-            assert_eq!(
-                (refused.status, refused.code(), refused.text("message")),
+            let expected = if *resolves {
                 (
                     404,
                     "ResourceNotFoundException".to_string(),
-                    parent_manager_not_found(ABSENT_MANAGER)
-                ),
-                "case {case:?}: expected the path's own 404, got {} ({})",
+                    parent_manager_not_found(ABSENT_MANAGER),
+                )
+            } else {
+                (
+                    400,
+                    "ValidationException".to_string(),
+                    ARN_UNRESOLVED.to_string(),
+                )
+            };
+            assert_eq!(
+                (refused.status, refused.code(), refused.text("message")),
+                expected,
+                "case {case:?}: expected {expected:?}, got {} ({})",
                 refused.status,
                 refused.body
             );
 
             // The update addresses one connector THROUGH its manager: the manager while
-            // that is the gap, and the connector once the manager is there.
+            // that is the gap, and the connector once the manager is there — both behind
+            // the body's reference.
             let patch = json!({
                 "type": vendor.connector_type,
                 "credentialProviderConfigurations": configuration(vendor.member, arn),
             });
-            for (path_case, manager, connector, expected) in [
+            for (path_case, manager, connector, absent) in [
                 (
                     "a manager this account does not hold",
                     ABSENT_MANAGER,
@@ -425,14 +440,19 @@ async fn an_absent_path_is_reported_before_the_bodys_reference() {
                     "{arn_case}/{}/{path_case} (UpdatePaymentConnector)",
                     vendor.connector_type
                 );
+                let expected = if *resolves {
+                    (404, "ResourceNotFoundException".to_string(), absent)
+                } else {
+                    (
+                        400,
+                        "ValidationException".to_string(),
+                        ARN_UNRESOLVED.to_string(),
+                    )
+                };
                 assert_eq!(
                     (refused.status, refused.code(), refused.text("message")),
-                    (
-                        404,
-                        "ResourceNotFoundException".to_string(),
-                        expected.clone()
-                    ),
-                    "case {case:?}: expected the path's own 404, got {} ({})",
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {} ({})",
                     refused.status,
                     refused.body
                 );
@@ -460,7 +480,7 @@ async fn an_absent_path_is_reported_before_the_bodys_reference() {
 }
 
 /// The other half of the rule, so the rows above cannot pass by answering every request with
-/// the path's 404: once the path addresses a resource this account holds, an unresolvable
+/// one status: on a path that addresses a resource this account holds, an unresolvable
 /// `credentialProviderArn` is the modelled 400 naming that member — and a reference that
 /// resolves is served.
 #[tokio::test]

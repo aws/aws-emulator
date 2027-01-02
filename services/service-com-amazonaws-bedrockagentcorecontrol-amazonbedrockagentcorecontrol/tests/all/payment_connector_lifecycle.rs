@@ -819,21 +819,20 @@ async fn a_create_that_cannot_name_a_credential_provider_is_refused() {
     );
 }
 
-/// RULE: an operation resolves the resources its PATH addresses before it judges anything
-/// the request BODY says, a reference to a resource of another store — the
-/// `credentialProviderArn` naming a payment credential provider of this account's token vault
-/// — included. So a `paymentManagerId` the account holds no manager under is the modelled
-/// `ResourceNotFoundException` (HTTP 404) naming that manager whatever the reference resolves
-/// to, and an ARN that references no provider of this account is the modelled
-/// `ValidationException` (HTTP 400) carrying the sentence that names that member only once
-/// the path addresses a manager this account holds.
+/// RULE: the `credentialProviderArn` a request BODY carries — the reference naming a payment
+/// credential provider of this account's token vault — is judged before the resources the
+/// PATH addresses are resolved. So an ARN that references no provider of this account is the
+/// modelled `ValidationException` (HTTP 400) carrying the sentence that names that member
+/// whatever manager the path names, and a `paymentManagerId` the account holds no manager
+/// under is the modelled `ResourceNotFoundException` (HTTP 404) naming that manager once
+/// every reference the body carries resolves.
 ///
 /// The rows differ along what the rule generalises over: which part of the ARN makes it
 /// resolve nothing (the provider's name, the token vault, the account, the Region and the
 /// partition), the connector `type` the configuration is carried for, and whether the
 /// manager the path names is one this account holds at all.
 #[tokio::test]
-async fn the_path_is_resolved_before_the_bodys_credential_provider_reference() {
+async fn the_bodys_credential_provider_reference_is_judged_before_the_path() {
     let emulator = Emulator::new();
     let manager_id = emulator.create_manager("arnOrder").await;
     let coinbase_arn = emulator
@@ -902,23 +901,14 @@ async fn the_path_is_resolved_before_the_bodys_credential_provider_reference() {
                         }),
                     )
                     .await;
-                // Which resource is reported is decided by the PATH: a manager this account
-                // holds leaves the body's unresolvable reference as what fails, while a
-                // manager it does not hold is reported as the missing manager it is,
-                // whatever the body carries.
-                let expected = if addressed == "a manager this account holds" {
-                    (
-                        400,
-                        "ValidationException".to_string(),
-                        ARN_UNRESOLVED.to_string(),
-                    )
-                } else {
-                    (
-                        404,
-                        "ResourceNotFoundException".to_string(),
-                        format!("Payment manager not found: managerId={ABSENT_MANAGER}"),
-                    )
-                };
+                // The reference decides, whatever the path addressed: a manager this
+                // account holds and one it does not are both answered for the member whose
+                // value resolves nothing.
+                let expected = (
+                    400,
+                    "ValidationException".to_string(),
+                    ARN_UNRESOLVED.to_string(),
+                );
                 assert_eq!(
                     (
                         refused.status,
@@ -934,9 +924,9 @@ async fn the_path_is_resolved_before_the_bodys_credential_provider_reference() {
         }
     }
 
-    // The order, exactly: with a provider this account DOES hold, the same absent manager is
-    // still reported as the missing manager it is — so the rows above cannot pass by keying
-    // the answer off the reference alone.
+    // The order, exactly: with a provider this account DOES hold, the absent manager is
+    // reported as the missing manager it is — so the rows above cannot pass by answering
+    // every create of an absent manager the same way.
     for (connector_type, member, arn) in [
         (TYPE_COINBASE_CDP, MEMBER_COINBASE_CDP, &coinbase_arn),
         (TYPE_STRIPE_PRIVY, MEMBER_STRIPE_PRIVY, &privy_arn),

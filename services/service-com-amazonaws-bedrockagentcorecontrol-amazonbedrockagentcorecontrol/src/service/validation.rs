@@ -19,12 +19,14 @@
 //!    (member, requirement), joined with `; ` ([`envelope`]). The MEMBERS are stated in the
 //!    order the validating walk found them, and the clauses about ONE member in the order the
 //!    BACKEND serving the operation states a member's broken rules ([`stated_order`]), which
-//!    is read off the resource family exactly as rule 5's echo policy and rule 6's form are.
-//!    Every family but one states its `@length` FLOOR, then the `@pattern` the value had to
-//!    match, then every other requirement — its `@length` ceiling included; the families of
-//!    [`LENGTH_BOUNDS_FIRST_FAMILIES`] state the `@length` bound a value broke, its CEILING as
-//!    much as its floor, ahead of the expression. Both orders are the tree's shared ones
-//!    (`service_common::validation_message::in_length_floor_first_order` and
+//!    is read off the RESOURCE the operation addresses — the literal segments of its modelled
+//!    `@http` URI ([`resource_path`]), one segment deeper than the family rule 5's echo policy
+//!    and rule 6's form are read off, because a family can front more than one backend.
+//!    Every resource but the listed ones states its `@length` FLOOR, then the `@pattern` the
+//!    value had to match, then every other requirement — its `@length` ceiling included; the
+//!    resources of [`LENGTH_BOUNDS_FIRST_RESOURCES`] state the `@length` bound a value broke,
+//!    its CEILING as much as its floor, ahead of the expression. Both orders are the tree's
+//!    shared ones (`service_common::validation_message::in_length_floor_first_order` and
 //!    `in_length_bounds_first_order`), and only the ORDER is this rule: every clause is the
 //!    same sentence wherever it is stated. The one clause that carries a member's WHOLE
 //!    constraint set — rule 4's nested set, whose recorded form runs `@length` ceiling,
@@ -291,47 +293,84 @@ pub(super) fn echo_of(input_schema: &Schema) -> Echo {
     }
 }
 
-/// The first URI segment of every resource family whose backend states the `@length` BOUND a
-/// value broke — its CEILING as much as its floor — BEFORE the `@pattern` the same value
-/// broke.
+/// The resource path of every backend that states the `@length` BOUND a value broke — its
+/// CEILING as much as its floor — BEFORE the `@pattern` the same value broke.
 ///
-/// WHY A FAMILY AND NOT THE ENDPOINT: `bedrock-agentcore-control` fronts several AgentCore
-/// services, one per resource family, and they do not word a refusal alike — which is already
-/// what rule 5's echo policy ([`VALUE_LESS_FAMILIES`]) and rule 6's form
-/// ([`pointer_form::FAMILIES`], [`policy_form::FAMILIES`]) are read off. The SAME situation —
-/// a value whose length breaks a `@length` bound and whose shape the `@pattern` therefore
-/// rejects as well — is recorded BOTH ways across those backends: the payments backend states
-/// a manager `name` past its ceiling of 48 as too long first and as outside the expression
-/// behind it, while a rate limit id of the `/gateways` family and a query-bound branch name of
-/// the `/configuration-bundles` family are stated as outside the EXPRESSION first and as too
-/// long behind it. So no rule over the member, its target shape or the constraint it broke can
-/// produce both: what differs is which backend answered.
+/// WHY A RESOURCE AND NOT THE ENDPOINT: `bedrock-agentcore-control` fronts several AgentCore
+/// services, and they do not word a refusal alike — which is already what rule 5's echo policy
+/// ([`VALUE_LESS_FAMILIES`]) and rule 6's form ([`pointer_form::FAMILIES`],
+/// [`policy_form::FAMILIES`]) are read off. The SAME situation — a value whose length breaks a
+/// `@length` bound and whose shape the `@pattern` therefore rejects as well — is recorded BOTH
+/// ways across those backends: a payments manager `name` past its ceiling of 48, a gateway RULE
+/// id past its single admissible length and an agent runtime's `version` past its ceiling are
+/// each stated as too long first and as outside the expression behind it, while a gateway RATE
+/// LIMIT id and a query-bound branch name of the `/configuration-bundles` family are stated as
+/// outside the EXPRESSION first and as too long behind it. So no rule over the member, its
+/// target shape or the constraint it broke can produce both: what differs is which backend
+/// answered.
 ///
-/// Every family NOT listed states its `@length` FLOOR first and every other requirement behind
-/// the expression: the floor is the one requirement a value can fail by carrying too little
-/// for the expression to be read as a measure of it at all (the recorded refusal of an empty
-/// `/identities` name, and the single-clause refusal rule 9's backend states for a value below
-/// its window). The nested clause that carries a member's WHOLE set states that set in an
-/// order of its own ([`element_requirements`]), which is the recorded form of that one clause
-/// rather than of this list.
-pub(super) const LENGTH_BOUNDS_FIRST_FAMILIES: &[&str] = &["payments"];
+/// WHY THE WHOLE RESOURCE PATH AND NOT THE FAMILY ALONE: the gateway's rules and its rate
+/// limits sit under one family (`/gateways/{gatewayIdentifier}/rules/{ruleId}` and
+/// `/gateways/{gatewayIdentifier}/rate-limits/{rateLimitId}`) and are recorded the two
+/// different ways, so the backend a refusal came from is named by as much of the route as
+/// names the RESOURCE — the literal segments of the operation's `@http` URI
+/// ([`resource_path`]) — rather than by its first segment alone. An operation whose resource
+/// path STARTS with a listed one is served by that backend, so a sub-resource added under a
+/// listed resource later needs no entry of its own.
+///
+/// Every resource NOT listed states its `@length` FLOOR first and every other requirement
+/// behind the expression: the floor is the one requirement a value can fail by carrying too
+/// little for the expression to be read as a measure of it at all (the recorded refusal of an
+/// empty `/identities` name, and the single-clause refusal rule 9's backend states for a value
+/// below its window). The nested clause that carries a member's WHOLE set states that set in
+/// an order of its own ([`element_requirements`]), which is the recorded form of that one
+/// clause rather than of this list.
+pub(super) const LENGTH_BOUNDS_FIRST_RESOURCES: &[&[&str]] =
+    &[&["payments"], &["gateways", "rules"], &["runtimes"]];
 
 /// The violations of one refusal in the order the backend serving it states them (rule 1),
 /// through the tree's shared derivations of those orders.
 ///
-/// The family is read off the operation's own input schema, the way rules 5 and 6 read it
-/// ([`family_of`]). A refusal that reached no operation, and so names no family, keeps the
-/// order every family but [`LENGTH_BOUNDS_FIRST_FAMILIES`] states.
+/// The resource is read off the operation's own input schema. A refusal that reached no
+/// operation, and so addresses no resource, keeps the order every resource but the listed
+/// ones states.
 fn stated_order<'a>(
     violations: &'a [Violation],
     input_schema: Option<&Schema>,
 ) -> Vec<&'a Violation> {
-    match input_schema.and_then(family_of) {
-        Some(family) if LENGTH_BOUNDS_FIRST_FAMILIES.contains(&family) => {
-            service_common::validation_message::in_length_bounds_first_order(violations)
-        }
-        _ => service_common::validation_message::in_length_floor_first_order(violations),
+    if states_length_bounds_first(input_schema) {
+        service_common::validation_message::in_length_bounds_first_order(violations)
+    } else {
+        service_common::validation_message::in_length_floor_first_order(violations)
     }
+}
+
+/// Whether the backend serving the operation whose input is `input_schema` states the
+/// `@length` bound a value broke ahead of the `@pattern` it broke: whether the resource that
+/// operation addresses is one of [`LENGTH_BOUNDS_FIRST_RESOURCES`], or sits under one.
+fn states_length_bounds_first(input_schema: Option<&Schema>) -> bool {
+    let addressed = input_schema.map(resource_path).unwrap_or_default();
+    LENGTH_BOUNDS_FIRST_RESOURCES
+        .iter()
+        .any(|resource| addressed.starts_with(resource))
+}
+
+/// The RESOURCE an operation addresses: the literal segments of the `@http` URI its own model
+/// declares, in order, with every `{label}` segment dropped — the part of the route that names
+/// the resource rather than one instance of it.
+///
+/// Empty for an operation whose input schema carries no HTTP binding, which addresses no
+/// resource this way and so is in no listed one.
+fn resource_path(input_schema: &Schema) -> Vec<&str> {
+    input_schema
+        .http()
+        .map(|http| http.uri())
+        .map(|uri| {
+            uri.split('/')
+                .filter(|segment| !segment.is_empty() && !segment.starts_with('{'))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// This service's wording for the violations the framework found, or `None` when there is
@@ -1106,14 +1145,16 @@ mod tests {
         }
     }
 
-    /// RULE 1's ORDER is the serving BACKEND's: the family of [`LENGTH_BOUNDS_FIRST_FAMILIES`]
-    /// states the `@length` bound a value broke — its CEILING as much as its floor — ahead of
-    /// the `@pattern` the same value broke, while every other family states the ceiling behind
-    /// the expression and only the floor ahead of it.
+    /// RULE 1's ORDER is the serving BACKEND's: the resource of
+    /// [`LENGTH_BOUNDS_FIRST_RESOURCES`] states the `@length` bound a value broke — its CEILING
+    /// as much as its floor — ahead of the `@pattern` the same value broke, while every other
+    /// resource states the ceiling behind the expression and only the floor ahead of it.
     ///
     /// The rows span what that key generalises over: which bound the value broke, and which
-    /// family answered — an operation of the listed family, one of a family that is not
-    /// listed, and a refusal that reached no operation at all.
+    /// backend answered — an operation of a listed resource, one of a resource that is not
+    /// listed, one SHARING ITS FAMILY with a listed resource (the gateway's rate limits beside
+    /// its rules, which is why the key is the resource and not the family), and a refusal that
+    /// reached no operation at all.
     #[test]
     fn one_members_clauses_run_in_the_order_the_serving_backend_states_them() {
         let expression = "^[a-zA-Z][a-zA-Z0-9]{0,47}$".to_owned();
@@ -1122,36 +1163,46 @@ mod tests {
         let ceiling = "Member must have length less than or equal to 48";
         let pattern = format!("Member must satisfy regular expression pattern: {published}");
 
-        // `/payments` is a listed family and `/runtimes` is not
-        // (`smithy_query(query="operation",operation="CreatePaymentManager,CreateAgentRuntime")`
-        // bind `POST /payments/managers` and `POST /runtimes`).
+        // `/payments` and the gateway's `/rules` are listed resources and the gateway's
+        // `/rate-limits` is not (`smithy_query(query="operation",operation="\
+        // CreatePaymentManager,GetGatewayRule,GetGatewayRateLimit")` bind
+        // `POST /payments/managers`, `GET /gateways/{gatewayIdentifier}/rules/{ruleId}` and
+        // `GET /gateways/{gatewayIdentifier}/rate-limits/{rateLimitId}`).
         let payments: Option<&Schema> = Some(crate::ops::types::CREATE_PAYMENT_MANAGER_INPUT_SCHEMA);
-        let runtimes: Option<&Schema> = Some(crate::ops::types::CREATE_AGENT_RUNTIME_INPUT_SCHEMA);
+        let rules: Option<&Schema> = Some(crate::ops::types::GET_GATEWAY_RULE_INPUT_SCHEMA);
+        let rate_limits: Option<&Schema> =
+            Some(crate::ops::types::GET_GATEWAY_RATE_LIMIT_INPUT_SCHEMA);
 
         // Each row: the case, the operation's input schema, the bound the value broke, and the
         // requirements in the order that backend states them.
         let rows: Vec<(&str, Option<&Schema>, ViolationKind, Vec<String>)> = vec![
             (
-                "a value past its ceiling, the listed family",
+                "a value past its ceiling, a listed resource",
                 payments,
                 ViolationKind::MaxLength(48),
                 vec![ceiling.to_owned(), pattern.clone()],
             ),
             (
-                "a value under its floor, the listed family",
+                "a value under its floor, a listed resource",
                 payments,
                 ViolationKind::MinLength(1),
                 vec![floor.to_owned(), pattern.clone()],
             ),
             (
-                "a value past its ceiling, a family that is not listed",
-                runtimes,
+                "a value past its ceiling, a listed resource nested in a family",
+                rules,
+                ViolationKind::MaxLength(48),
+                vec![ceiling.to_owned(), pattern.clone()],
+            ),
+            (
+                "a value past its ceiling, a sibling resource of that family",
+                rate_limits,
                 ViolationKind::MaxLength(48),
                 vec![pattern.clone(), ceiling.to_owned()],
             ),
             (
-                "a value under its floor, a family that is not listed",
-                runtimes,
+                "a value under its floor, a sibling resource of that family",
+                rate_limits,
                 ViolationKind::MinLength(1),
                 vec![floor.to_owned(), pattern.clone()],
             ),

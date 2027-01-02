@@ -11,7 +11,10 @@
 //! A connector is addressed only THROUGH its manager
 //! (`/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`), so the
 //! record lives on the manager's own record and the shape every response of it is
-//! rendered from is `crate::state::payment_connectors`.
+//! rendered from is `crate::state::payment_connectors`. Either id resolving to nothing is
+//! this operation's modelled 404 with nothing written — once the credential provider its
+//! body REFERENCES resolves, which this operation validates first as the create does, so an
+//! unresolvable `credentialProviderArn` is the modelled 400 whatever the path names.
 //!
 //! ## Shape of an operation
 //!
@@ -231,6 +234,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(replayed.update_output(now));
         }
 
+        // A configuration the REQUEST names has to name a credential provider of this
+        // account's token vault, exactly as the create's does: the ARN is a value the
+        // caller supplied, so an ARN that is not one a payment credential provider of
+        // this vault reports is a member this service refuses, in the sentence that names
+        // that member. Nothing is written for it, so no connector reports credentials
+        // that are not there.
+        //
+        // Judged BEFORE the resources the path addresses are resolved, the way the create
+        // judges its own body: this reference is a value of the request, and a request
+        // carrying a value no account could have served is refused for that value whatever
+        // its path names.
+        for configuration in input.credential_provider_configurations.iter().flatten() {
+            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
+                // An `awsBilling` configuration names the account's own Marketplace
+                // service-linked role rather than a credential provider of the token
+                // vault, so there is no provider of this account to resolve.
+                continue;
+            };
+            if !crate::state::holds_payment_credential_provider(
+                &store.payment_credential_providers,
+                arn,
+            ) {
+                return Err(UpdatePaymentConnectorErrorModeled::ValidationException(
+                    crate::state::credential_provider_arn_unresolved(),
+                )
+                .into());
+            }
+        }
+
         // "Updates an existing payment connector", addressed by the two ids its path
         // carries. A connector is only meaningful under the manager that holds it, so this
         // route resolves the PARENT first: a `paymentManagerId` this account holds no
@@ -240,8 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // connector instead would send the caller to create a connector whose parent is
         // not there. Only once the manager resolves is the connector it does not hold the
         // modelled 404 naming the connector the caller asked for, scoped by the manager it
-        // was addressed under. Both are resolved BEFORE anything the BODY says, references
-        // included, exactly as the create resolves its own path first.
+        // was addressed under.
         let manager = store
             .payment_managers
             .get(&input.payment_manager_id)
@@ -263,34 +294,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                 )
             })?;
-
-        // A configuration the REQUEST names has to name a credential provider of this
-        // account's token vault, exactly as the create's does: the ARN is a value the
-        // caller supplied, so an ARN that is not one a payment credential provider of
-        // this vault reports is a member this service refuses, in the sentence that names
-        // that member. Nothing is written for it, so no connector reports credentials
-        // that are not there.
-        //
-        // Judged once the path's two ids are known to address a connector this account
-        // holds, the way the create judges its own body: a request addressed to a resource
-        // this account does not hold is answered for that resource.
-        for configuration in input.credential_provider_configurations.iter().flatten() {
-            let Some(arn) = crate::state::configured_credential_provider_arn(configuration) else {
-                // An `awsBilling` configuration names the account's own Marketplace
-                // service-linked role rather than a credential provider of the token
-                // vault, so there is no provider of this account to resolve.
-                continue;
-            };
-            if !crate::state::holds_payment_credential_provider(
-                &store.payment_credential_providers,
-                arn,
-            ) {
-                return Err(UpdatePaymentConnectorErrorModeled::ValidationException(
-                    crate::state::credential_provider_arn_unresolved(),
-                )
-                .into());
-            }
-        }
 
         // A connector whose own deletion has been accepted is going away, so what this
         // update would change goes with it: the write is refused the modelled 409 and
