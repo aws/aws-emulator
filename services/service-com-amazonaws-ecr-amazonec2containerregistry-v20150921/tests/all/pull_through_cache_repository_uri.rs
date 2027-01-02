@@ -345,7 +345,7 @@ const MIRRORED: &[Mirrored] = &[
 ];
 
 /// RULE: the `Repository$repositoryUri` published for a repository minted under a pull through
-/// cache rule's prefix is an address this emulator ANSWERS
+/// cache rule's prefix names the registry holding it over an address this emulator ANSWERS
 /// that registry's registry API at, followed by one `/` and exactly the repository's own name,
 /// however many segments that name carries. So a consumer that splits the value on the first `/`
 /// has the authority to dial ahead of the multi-segment path, and a client holding
@@ -391,9 +391,9 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
              {path:?}"
         );
 
-        // The HOST half: what is published is the address serving the registry holding the cached
-        // repository, with AWS's registry host layout NOT prefixed to it — a label prepended to a
-        // zone is resolved inside this process alone. The labels are spelled out
+        // The HOST half: what is published names the registry holding the cached repository in
+        // AWS's own registry host layout, over the zone of an address this emulator answers that
+        // registry at. The labels are spelled out
         // here rather than read through this service's own reader, so a value spelling them
         // differently fails this row even where that reader were taught to accept it, and the name
         // is then put to this emulator — which registry does it answer that name for — rather than
@@ -404,23 +404,14 @@ async fn a_repository_minted_under_a_cache_rule_is_published_on_its_registrys_se
             FIXED_REGISTRY_LABELS[0], FIXED_REGISTRY_LABELS[1], row.region
         );
         assert!(
-            !host.starts_with(&registry_layout),
-            "case {case:?}: expected the address serving this registry rather than \
-             {registry_layout:?} prefixed to a zone ahead of {cached:?} in {uri:?}, got {host:?}"
-        );
-        let served_name =
-            service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::
-                published_registry_name(&authority, row.region);
-        assert!(
-            served_name.starts_with(&registry_layout),
-            "case {case:?}: expected the registry host layout {registry_layout:?} of the registry \
-             holding {cached:?} to be served beside the authority of {uri:?}, got {served_name:?}"
+            host.starts_with(&registry_layout),
+            "case {case:?}: expected {registry_layout:?} ahead of the zone this registry is served \
+             in, ahead of {cached:?} in {uri:?}, got {host:?}"
         );
         assert_eq!(
-            registry_region_served_at(&engine, &served_name).as_deref(),
+            registry_region_served_at(&engine, &authority).as_deref(),
             Some(row.region),
-            "case {case:?}: expected {served_name:?} to be served for the registry of {:?} beside \
-             the published {authority:?}",
+            "case {case:?}: expected {authority:?} to be served for the registry of {:?}",
             row.region
         );
         assert_published_registry_authority(&case, &authority);

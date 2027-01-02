@@ -4,8 +4,8 @@
 //! Creates a repository in this emulator's registry: the record is persisted in
 //! [`crate::state`] and every member of the returned `Repository` — its ARN, its creation
 //! instant and its settings — is computed once here and read back by every later operation,
-//! beside the URI it is pushed and pulled at, which is the address this emulator answers the
-//! reading caller's registry requests at ([`crate::state::registry_address`]). A second
+//! beside the URI it is pushed and pulled at, which names this registry over an address this
+//! emulator answers its registry requests at ([`crate::state::registry_address`]). A second
 //! create of the same name is refused.
 //!
 //! ## Shape of an operation
@@ -398,11 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // taken with no store lock held, so another call may have taken the name in the
         // meantime, and nothing may come between the judgement and the write.
         //
-        // The ADDRESS this repository's registry is served at is opened before that guard is
-        // taken, because opening a socket is an await and the store's lock is held across
-        // nothing: it is the authority the repository's `repositoryUri` carries ahead of its own
-        // name (`crate::state::registry_socket`), and the first socket a registry is given is
-        // the one every later reader of its repositories reports.
+        // The AUTHORITY this repository's registry is published at is settled before that guard
+        // is taken, because opening the socket it stands over is an await and the store's lock is
+        // held across nothing: it is the authority the repository's `repositoryUri` carries ahead
+        // of its own name (`crate::state::registry_socket`), and the first authority a registry is
+        // published at is the one every later reader of its repositories reports.
         let published_authority = crate::state::published_registry_authority(
             &*self.engine,
             &state,

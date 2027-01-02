@@ -16,21 +16,20 @@
 //!
 //! That URL is the registry a `docker login` authenticates against and every pull after it
 //! goes to, so it names THE REGISTRY the token was issued for, in the spelling that registry is
-//! PUBLISHED under: the ADDRESS this emulator answers that registry's registry API at — the
-//! `host:port` of the socket the core opened for it, or the endpoint the caller reached this
-//! emulator on where that registry was given no socket of its own — behind a scheme
+//! PUBLISHED under: that registry's own documented labels — the owning account's registry id, the
+//! fixed `dkr` and `ecr` labels and the Region — over the zone of an address this emulator answers
+//! that registry's registry API at, the socket the core opened for it or the endpoint the caller
+//! reached this emulator on where that registry was given no socket of its own, behind a scheme
 //! (`crate::state::registry_login_url` over `crate::state::published_registry_authority`, the
 //! very authority a repository of that registry is published at). It is therefore the SAME
 //! registry authority `Repository$repositoryUri` carries ahead of the repository's own name, so
 //! a client that logs in at this URL and then pushes or pulls what `DescribeRepositories`
-//! reported is talking to one registry — and it is DIALLED as it stands: the holder of the
-//! value resolves its host through its OWN resolver, which answers the names a zone reserves
-//! and not labels somebody prefixed to them, so a name composed by writing the registry's
-//! documented labels over a zone is reachable by the readers of this process alone and never by
-//! a `docker login` off it. That name is SERVED BESIDE the published address for a client
-//! pointed at it by hand (`crate::state::published_registry_name`,
-//! `crate::state::registry_address`); `crate::service`'s registry data plane is what answers
-//! there, for either spelling.
+//! reported is talking to one registry — and it is READ and DIALLED as it stands: a client takes
+//! the registry id and the Region off those labels, and the zone they stand over is one a
+//! resolver answers with the interface the core binds its listeners on, never one AWS serves its
+//! own registries in. The socket's own bare address is SERVED BESIDE that name for a client
+//! holding it instead (`crate::state::registry_address`); `crate::service`'s registry data plane
+//! is what answers there, for either spelling.
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).
 //!

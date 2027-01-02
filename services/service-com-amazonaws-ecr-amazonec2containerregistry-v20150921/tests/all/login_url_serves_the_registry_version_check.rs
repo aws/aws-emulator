@@ -7,9 +7,10 @@
 //! RULE under test: **the registry URL this service publishes for a `docker login`
 //! (`AuthorizationData$proxyEndpoint`, "The registry URL to use for this authorization token
 //! in a `docker login` command. The Amazon ECR registry URL format is
-//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is `https://` followed by an ADDRESS
-//! THIS emulator answers the Docker Registry v2 API at — the authority it publishes the
-//! registry the token was issued for at — and a `GET` of that API's root at it,
+//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is `https://` followed by the
+//! authority it publishes the registry the token was issued for at — that registry's own
+//! documented labels over an ADDRESS THIS emulator answers the Docker Registry v2 API at — and a
+//! `GET` of that API's root at it,
 //! carrying the token the same call issued as Basic credentials, is answered `200` with the
 //! registry API version header, whatever endpoint the caller reached this emulator on.**
 //!
@@ -17,7 +18,7 @@
 //! from the root that the endpoint speaks registry V2, and only then pulls. So a host no
 //! client of this emulator reaches — AWS's own
 //! `<account>.dkr.ecr.<region>.<dnsSuffix>` registry name, which resolves at genuine Amazon
-//! ECR, or those same labels written over a zone only this process's own readers answer —
+//! ECR —
 //! breaks every pull and push built on the published value even though the control
 //! plane answered.
 //!
@@ -70,8 +71,7 @@ const DENIED_CODE: &str = "DENIED";
 /// The label run every Amazon ECR registry NAME carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells
 /// it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`) — spelled out here so a
-/// published URL that composed such a name over a zone, instead of publishing the address this
-/// emulator answers at, fails these rows.
+/// published URL that names the registry with other labels, or with none, fails these rows.
 const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The two spellings of the ROOT of the registry API, which is the address a client makes its
@@ -252,10 +252,11 @@ async fn issued_at(
     )
 }
 
-/// The authority of the published registry URL `url`, asserted to be an ADDRESS this emulator
-/// answers the registry API at — a `host:port` of the interface the core binds its listeners
-/// on, with nothing prefixed to its host — and never a name in a zone AWS serves its own
-/// registries in, which resolves at genuine Amazon ECR instead.
+/// The authority of the published registry URL `url`, asserted to NAME the registry the token was
+/// issued for and to be an ADDRESS this emulator answers the registry API at — that registry's
+/// documented labels over a zone that resolves to the interface the core binds its listeners on —
+/// and never a name in a zone AWS serves its own registries in, which resolves at genuine Amazon
+/// ECR instead.
 fn dialable_authority(arrival: &Arrival, case: &str, url: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
 
@@ -268,10 +269,9 @@ fn dialable_authority(arrival: &Arrival, case: &str, url: &str) -> String {
     );
     let host = addressing::host_only(authority).to_ascii_lowercase();
     assert!(
-        !host.contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected the serving address itself, which a client off this process \
-         resolves, rather than a name carrying {REGISTRY_LABEL_RUN:?} over a zone only this \
-         process answers, got {url:?}"
+        host.contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected the registry the token was issued for to be named by \
+         {REGISTRY_LABEL_RUN:?} in the published URL, got {url:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
@@ -281,9 +281,10 @@ fn dialable_authority(arrival: &Arrival, case: &str, url: &str) -> String {
         );
     }
     assert!(
-        addressing::authority_names_a_bound_socket(authority),
-        "case {case:?}: expected a `host:port` of the interface this emulator binds its \
-         listeners on, whatever it was served at ({}) and reached at ({}), got {url:?}",
+        addressing::names_the_loopback_interface(&host),
+        "case {case:?}: expected those labels over a zone that resolves to the interface this \
+         emulator binds its listeners on, whatever it was served at ({}) and reached at ({}), got \
+         {url:?}",
         arrival.served_base,
         arrival.reached
     );

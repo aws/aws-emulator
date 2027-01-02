@@ -1970,10 +1970,11 @@ impl Repo {
     /// PUBLISHED this repository's own REGISTRY at, read off that registry's own record of it
     /// ([`registry_socket::published_registry_authority`]) rather than derived again per call —
     /// and this record's
-    /// name: a container client splits the value on the first `/`, DIALS what precedes it and
+    /// name: a container client splits the value on the first `/`, READS which registry holds the
+    /// repository off the labels ahead of the zone, DIALS that host and
     /// asks it for the repository the path names, so the
-    /// authority is an ADDRESS this emulator
-    /// answers that registry at rather than a name it minted, and the path after it is EXACTLY the
+    /// authority names that registry over an ADDRESS this emulator
+    /// answers it at, and the path after it is EXACTLY the
     /// repository's own name, which is the layout AWS publishes the member in
     /// (see [`registry_address`](crate::state::registry_address)). So a client appending a tag
     /// or a digest to the value reaches the repository it names, and this registry's `/v2` plane
@@ -2782,9 +2783,8 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// `state/replication_backfill.rs`.
     pub replication_backfills: BTreeMap<String, replication_backfill::ReplicationBackfill>,
     /// The socket this emulator serves each of this account's registries at, by the Region
-    /// whose registry it answers for — holding that socket's own address, which is the AUTHORITY
-    /// that registry's repositories are published at, and the AWS-shaped NAME that socket also
-    /// answers to
+    /// whose registry it answers for — holding that socket's own address, which is SERVED beside
+    /// the AWS-shaped NAME over it that every repository of that registry is PUBLISHED at
     /// (`state/registry_socket.rs`).
     ///
     /// A registry of this emulator belongs to one account ([`registry_id`]) and serves one
@@ -2800,9 +2800,9 @@ pub struct ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     /// repository's own name (`state/registry_socket.rs`).
     ///
     /// Written the FIRST time that registry publishes one and never replaced
-    /// ([`registry_socket::published_registry_authority`]): the `host:port` of the socket the
-    /// core opened for it, or — for a registry that was given no socket of
-    /// its own — the endpoint the call that published it reached this emulator
+    /// ([`registry_socket::published_registry_authority`]): that registry's own documented name
+    /// over the socket the core opened for it, or — for a registry that was given no socket of
+    /// its own — over the endpoint the call that published it reached this emulator
     /// on. Every operation that REPORTS a repository reads it from here, so a repository created
     /// through one endpoint and read back through another reads back at the very value its
     /// create published, and no reader re-derives one from the endpoint its own call arrived at.
@@ -2818,16 +2818,16 @@ impl ComAmazonawsEcrAmazonec2containerregistryV20150921State {
     ///
     /// Read off the record written when that registry was first published
     /// ([`Self::published_registry_authorities`]), so every operation that reports a repository
-    /// reports the authority it was published at: an
+    /// reports the authority it was published at: that registry's own name over an
     /// address this emulator answers its registry API on, which a client handed the value opens a
     /// connection to. The
     /// ONE reading of the record, so what a
     /// repository is published at is read off the same entry by every operation that reports
     /// one, and by every consumer of a published value in another crate.
     ///
-    /// That registry's own documented name over the same socket is served beside it
+    /// The bare address that name stands over is served beside it
     /// ([`registry_socket::RegistrySocket`]) and answers for the same registry
-    /// ([`Self::region_served_at`]), so a client pointed at that spelling by hand reaches it
+    /// ([`Self::region_served_at`]), so a client holding it reaches the registry
     /// too.
     pub fn registry_authority(&self, region: &str) -> Option<&str> {
         self.published_registry_authorities

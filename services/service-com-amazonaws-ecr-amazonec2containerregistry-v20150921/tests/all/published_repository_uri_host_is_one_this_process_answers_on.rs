@@ -3,26 +3,28 @@
 //! WHOSE HOST a published `Repository$repositoryUri` carries: one of the hosts THIS PROCESS is
 //! reached at, by the workspace's own reading of that question.
 //!
-//! The rule under test: **the authority a repository is published at is an address this emulator
-//! ANSWERS ON — the interface the core binds its listeners on, with the port of the socket serving
-//! the registry HOLDING the repository and nothing prefixed to that host — and the path after
+//! The rule under test: **the authority a repository is published at stands over an address this
+//! emulator ANSWERS ON — the registry HOLDING the repository, named as AWS names a registry, over
+//! the zone of the interface the core binds its listeners on and carrying the port of the socket
+//! serving that registry — and the path after
 //! the first `/` is exactly the repository's own name. The zone AWS serves its own registries in
-//! is never published, and neither is a name this emulator minted.**
+//! is never published.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
 //! ```
 //!
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
-//! image `push` and `pull` operations": the value is DIALLED, and the host it carries is resolved
-//! by the holder's OWN resolver, which answers the names a zone reserves and not labels somebody
-//! prefixed to them — so what is published is the serving address itself, and the registry host
-//! layout AWS publishes is served beside it for a client pointed at that spelling by hand. A host
+//! image `push` and `pull` operations": the value is READ and DIALLED — the labels ahead of the
+//! zone say which registry holds the repository, and the host is resolved by the holder's own
+//! resolver, which answers `localhost` and every name RFC 6761 reserves under it with the loopback
+//! interface the core binds on. So the registry host layout AWS publishes is written over the zone
+//! of that interface, and the socket's own bare address is served beside it. A host
 //! in the zone AWS
 //! serves its own registries in is published least of all: it resolves at genuine Amazon ECR, which
 //! would send the next push out of the emulated environment carrying the credential its
 //! `docker login` was issued with. WHICH registry
-//! holds the repository is reported beside the value, by `Repository$registryId` and the
+//! holds the repository is reported beside the value too, by `Repository$registryId` and the
 //! Region of `Repository$repositoryArn`.
 //!
 //! What this suite adds to its siblings — which assert the value is reported from the registry's
@@ -79,9 +81,9 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// RULE: every reported `repositoryUri` carries a `host:port` of the interface this emulator
-/// binds its listeners on, never a registry DNS name of AWS's layout in any zone, with the
-/// repository's own name as the path — wherever the control plane is served, whatever Region
+/// RULE: every reported `repositoryUri` carries the registry's own documented labels over a
+/// `host:port` of the interface this emulator binds its listeners on, never AWS's own zone, with
+/// the repository's own name as the path — wherever the control plane is served, whatever Region
 /// holds the repository and whatever the repository is named.
 #[tokio::test]
 async fn every_published_repository_uri_carries_a_host_this_process_answers_on() {
@@ -126,36 +128,25 @@ async fn every_published_repository_uri_carries_a_host_this_process_answers_on()
                      {uri:?}, got {authority:?}"
                 );
 
-                // ...and nothing is prefixed to that host: the registry host layout AWS publishes
-                // is SERVED beside the address rather than published in its place, because a
-                // client off this process resolves what it is handed through its own resolver,
-                // which answers the names a zone reserves and not labels prepended to them.
-                // Spelled out
+                // ...and the registry host layout AWS publishes stands ahead of that zone, which
+                // is what a consumer recovers the owning account and the Region from. Spelled out
                 // here rather than read through this service's own reader, so a value spelling
                 // those labels differently fails this row even where that reader were taught to
-                // accept it — and the name is then put to this emulator, which answers WHICH
+                // accept it — and the value is then put to this emulator, which answers WHICH
                 // registry it serves it for.
                 let aws_layout = format!("{REGISTRY_ID}.dkr.ecr.{region}.");
-                let served_name =
-                    service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::
-                        published_registry_name(&authority, region);
                 assert!(
-                    !host.starts_with(&aws_layout),
-                    "case {case:?}: expected the serving address rather than {aws_layout:?} \
-                     prefixed to a zone, got {uri:?}"
-                );
-                assert!(
-                    served_name.starts_with(&aws_layout),
-                    "case {case:?}: expected the registry host layout {aws_layout:?} of the \
-                     registry holding the repository beside {uri:?}, got {served_name:?}"
+                    host.starts_with(&aws_layout),
+                    "case {case:?}: expected {aws_layout:?} ahead of the zone this registry is \
+                     served in, got {uri:?}"
                 );
                 let by_name = service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::
-                    state::registry_region_served_at(&*engine, &served_name);
+                    state::registry_region_served_at(&*engine, &authority);
                 assert_eq!(
                     by_name.as_deref(),
                     Some(region),
-                    "case {case:?}: expected {served_name:?} to be served for the registry holding \
-                     the repository beside {authority:?}, got {by_name:?}"
+                    "case {case:?}: expected {authority:?} to be served for the registry holding \
+                     the repository, got {by_name:?}"
                 );
 
                 // WHICH registry holds the repository is reported beside the address.

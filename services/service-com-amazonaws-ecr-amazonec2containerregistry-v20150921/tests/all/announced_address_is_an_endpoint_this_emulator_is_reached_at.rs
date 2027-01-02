@@ -215,8 +215,8 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 ///
 /// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
 ///   authority and asks it for the repository the path names;
-/// * the authority is the one serving the registry the RECORD is held in — the `host:port` of
-///   the socket the core opened for that registry — never anything taken from the account, the
+/// * the authority is the one serving the registry the RECORD is held in — that registry's own
+///   name over the socket the core opened for it — never anything taken from the account, the
 ///   Region or the zone of the host the caller happened to address;
 /// * a client on this machine can reach it: its zone leads back to the interface this
 ///   emulator's listeners are bound on, port included
@@ -256,7 +256,7 @@ fn assert_repository_address(
 /// The authority of the registry URL `url` a `docker login` of that caller is pointed at,
 /// asserted to be the AUTHORITY this emulator publishes the registry the token was issued for
 /// at — the registry of `region` — with nothing of the arrival host in it and no name of AWS's
-/// own, nor one composed over a zone only this process answers, to resolve.
+/// own zone to resolve.
 fn dialled_endpoint(
     pairing: &Pairing,
     engine: &Arc<engine::InMemoryEngine>,
@@ -282,15 +282,14 @@ fn dialled_endpoint(
     let host = ::service_common::data_plane_addressing::host_only(authority)
         .to_ascii_lowercase();
     assert!(
-        !host.contains(REGISTRY_LABEL_RUN),
-        "case {case:?}: expected the serving address itself rather than a name carrying \
-         {REGISTRY_LABEL_RUN:?} over a zone only this process's own readers answer, got \
-         {authority:?}"
+        host.contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected the registry the token was issued for to be named by \
+         {REGISTRY_LABEL_RUN:?} in {authority:?}"
     );
     assert!(
-        ::service_common::data_plane_addressing::authority_names_a_bound_socket(authority),
-        "case {case:?}: expected a `host:port` of the interface this emulator's listeners are \
-         bound on, got {authority:?}"
+        ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
+        "case {case:?}: expected those labels over a zone that resolves to the interface this \
+         emulator's listeners are bound on, got {authority:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(

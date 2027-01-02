@@ -3,13 +3,12 @@
 //! Whether the host of a published `Repository$repositoryUri` is one a client OFF THIS PROCESS
 //! can resolve — the half a reader inside this process cannot answer for itself.
 //!
-//! The rule under test: **a `host:port` this service publishes for a client to dial is an address
-//! this emulator ANSWERS ON, spelled as the core reports it — an address literal of the interface
-//! its listeners are bound on, the single name RFC 6761 reserves for that interface, or the host
-//! this emulator is served under — and never a name composed by PREFIXING labels to such a host,
-//! because the holder resolves that host through its own resolver, which answers the names a zone
-//! reserves and not labels somebody prepended to them. The path after the first `/` is exactly
-//! `Repository$repositoryName`.**
+//! The rule under test: **a `host:port` this service publishes for a client to dial resolves to
+//! the interface this emulator's listeners are bound on with nothing of this emulator's own to
+//! consult — an address literal of that interface, the name RFC 6761 reserves for it, a name UNDER
+//! that reserved zone, which the same RFC reserves for the same interface, or the host this
+//! emulator is served under — and never a name in a zone nothing answers with that interface. The
+//! path after the first `/` is exactly `Repository$repositoryName`.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -21,19 +20,21 @@
 //! the registry's own DNS name (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL
 //! format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"), a name every client's
 //! resolver answers with hosts serving the registry API. What carries over to an emulator is that
-//! the value RESOLVES for whoever holds it and that the registry answers there — so it is the
-//! serving address itself. A label prefixed to a reserved zone resolves for the readers of this
-//! process (which compare hosts) and for nothing else: a client that resolves names through its
-//! own operating system is answered nothing for it, so the push and the pull the member documents
-//! cannot be made at all.
+//! the value RESOLVES for whoever holds it and that the registry answers there — so those same
+//! labels are published over the zone RFC 6761 reserves for the loopback interface, which reserves
+//! `localhost` "and any names falling within `.localhost.`" for that interface, so a resolver off
+//! this process answers such a name with the interface the core bound. A name in ANY OTHER zone
+//! resolves for the readers of this process (which compare hosts) and for nothing else: a client
+//! that resolves names through its own operating system is answered nothing for it, so the push and
+//! the pull the member documents cannot be made at all.
 //!
 //! What this suite adds to its siblings — `crate::published_repository_uri_is_a_bound_socket` and
 //! `crate::published_authority_is_a_bound_socket_by_one_reading`, which read the address through
 //! this workspace's own predicates, and
 //! `crate::published_repository_uri_host_is_one_this_process_answers_on`, which holds the port —
 //! is the SPELLING test made WITHOUT those predicates: the host is compared against the forms a
-//! resolver off this process answers, written out here, so a host this emulator only answers to
-//! its own readers fails these rows however plausible its labels.
+//! resolver off this process answers, written out here, so a host nothing but this process's own
+//! readers resolve fails these rows however plausible its labels.
 //!
 //! The rows differ along what the rule generalises over: the address this emulator's own API is
 //! served at, the Region — and so the partition — whose registry holds the repository, the
@@ -49,16 +50,16 @@ use serde_json::{json, Value};
 
 use crate::wire::{
     at, emulator_served_at_with_engine, ok_in_region, registry_connect_and_get,
-    registry_socket_name, REGISTRY_ID,
+    registry_socket_address,
 };
 
 /// The one DNS name RFC 6761 reserves for the loopback interface, written out here rather than
 /// imported so a published host that only this process's own readers resolve fails these rows.
 ///
 /// Source: RFC 6761 section 6.3, which reserves `localhost` — the name every resolver answers
-/// with that interface. Names BELOW it are reserved in the same sentence, but a stock resolver
-/// answers the reserved name itself and not labels prepended to it, which is why a composed name
-/// is not a published address here.
+/// with that interface — "and any names falling within `.localhost.`" in the same sentence, so a
+/// name UNDER that zone is answered with the same interface and a name in any other zone is
+/// answered by nobody.
 const LOOPBACK_NAME: &str = "localhost";
 
 /// The addresses the rows serve this emulator's own API at: two ports of the loopback interface,
@@ -104,35 +105,31 @@ fn bare_host(authority: &str) -> String {
 }
 
 /// Assert that `authority` is spelled so a resolver OFF this process answers it: an address
-/// literal, the one reserved loopback name, or the host this emulator is served under — and that
-/// no label is prefixed to any of those.
+/// literal, the reserved loopback name, a name under that reserved zone, or the host this emulator
+/// is served under — and that nothing is prefixed to the operator's own serving host, which
+/// reserves nothing under it.
 fn assert_resolvable_off_this_process(case: &str, authority: &str, served_host: &str) {
     let host = bare_host(authority);
+    let lowered = host.to_ascii_lowercase();
     let spelled_as_an_address = host.parse::<std::net::IpAddr>().is_ok();
-    let spelled_as_the_reserved_name = host.eq_ignore_ascii_case(LOOPBACK_NAME);
+    let spelled_in_the_reserved_zone = lowered == LOOPBACK_NAME
+        || lowered.ends_with(&format!(".{LOOPBACK_NAME}"));
     let spelled_as_the_serving_host = host.eq_ignore_ascii_case(served_host);
     assert!(
-        spelled_as_an_address || spelled_as_the_reserved_name || spelled_as_the_serving_host,
+        spelled_as_an_address || spelled_in_the_reserved_zone || spelled_as_the_serving_host,
         "case {case:?}: expected a host a resolver off this process answers — an address \
-         literal, {LOOPBACK_NAME:?}, or the serving host {served_host:?} — got {host:?} in \
-         {authority:?}"
+         literal, {LOOPBACK_NAME:?} or a name under it, or the serving host {served_host:?} — got \
+         {host:?} in {authority:?}"
     );
-    // The same statement from the other side, so a host that happens to END with one of those
-    // forms cannot pass as one: nothing is prefixed to what a resolver is asked for.
-    for reserved in [LOOPBACK_NAME, served_host] {
+    // The same statement from the other side for a host of an operator's own: that name reserves
+    // nothing beneath it, so nothing may be prefixed to it.
+    if !served_host.eq_ignore_ascii_case(LOOPBACK_NAME) {
         assert!(
-            !host
-                .to_ascii_lowercase()
-                .ends_with(&format!(".{}", reserved.to_ascii_lowercase())),
-            "case {case:?}: expected nothing prefixed to {reserved:?}, got {host:?} in \
+            !lowered.ends_with(&format!(".{}", served_host.to_ascii_lowercase())),
+            "case {case:?}: expected nothing prefixed to {served_host:?}, got {host:?} in \
              {authority:?}"
         );
     }
-    assert!(
-        !host.starts_with(&format!("{REGISTRY_ID}.")),
-        "case {case:?}: expected the serving host rather than a registry name composed over a \
-         zone, got {host:?} in {authority:?}"
-    );
 }
 
 /// Read the `Repository` at `pointer`, assert its `repositoryUri` is `<authority>/<name>` whose
@@ -240,16 +237,16 @@ async fn every_published_repository_uri_resolves_for_a_client_off_this_process()
                      {published:?}, got HTTP {status} with {body:?}"
                 );
 
-                // And the registry's own documented name over that same socket is SERVED beside
-                // the published address, for a client pointed at that spelling by hand.
-                let served_name = registry_socket_name(&engine, region);
+                // And the socket's own bare address, which the published name stands over, is
+                // SERVED beside it, for a client holding that address instead.
+                let served_address = registry_socket_address(&engine, region);
                 let (named_status, named_body) =
-                    registry_connect_and_get(&engine, &case, &served_name, "/v2/", &token, None)
+                    registry_connect_and_get(&engine, &case, &served_address, "/v2/", &token, None)
                         .await;
                 assert_eq!(
                     named_status, 200,
                     "case {case:?}: expected the registry API to answer a connection opened to \
-                     the served {served_name:?}, got HTTP {named_status} with {named_body:?}"
+                     the served {served_address:?}, got HTTP {named_status} with {named_body:?}"
                 );
 
                 let deleted = ok_in_region(

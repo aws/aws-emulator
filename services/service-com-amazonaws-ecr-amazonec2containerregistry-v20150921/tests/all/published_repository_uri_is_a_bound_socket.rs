@@ -2,13 +2,13 @@
 
 //! Whether what `Repository$repositoryUri` announces is an address this emulator answers on.
 //!
-//! The rule under test: **the authority a repository is announced at is an ADDRESS this emulator's
-//! own listeners are BOUND at — the `host:port` of the
+//! The rule under test: **the authority a repository is announced at stands over an address this
+//! emulator's own listeners are BOUND at — the registry's own documented host over the zone of the
 //! SOCKET this emulator serves
-//! that registry's registry API on, carrying nothing for a resolver to answer — and never a name
-//! this emulator minted nor the zone AWS serves its own registries in, which
-//! resolves at genuine Amazon ECR. The registry's own documented name over that same address is
-//! SERVED beside it.**
+//! that registry's registry API on, carrying that socket's own port — and never the zone AWS serves
+//! its own registries in, which
+//! resolves at genuine Amazon ECR. The socket's own bare address is
+//! SERVED beside that name.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -20,11 +20,11 @@
 //! repository the path names.
 //! On AWS that authority is the registry's own DNS name (`AuthorizationData$proxyEndpoint`: "The
 //! Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"),
-//! which AWS's own resolvers answer. Here it is the address of the socket serving that registry,
-//! which the client reaches with nothing to look up: a stock resolver on the machine this emulator
-//! runs on answers `localhost` out of that machine's own hosts file and answers NO name below it,
-//! so a minted name would hand every push an authority it cannot reach. The registry's own
-//! documented name over that address is served beside it,
+//! which AWS's own resolvers answer. Here those same labels stand over the zone of the socket
+//! serving that registry, which the client reaches with nothing of this emulator's to look up: RFC
+//! 6761 reserves `localhost` AND every name under it for the loopback interface the core binds its
+//! listeners on, so a stock resolver answers such a name with that interface. The socket's own bare
+//! address is served beside it,
 //! and which registry holds the repository is reported beside
 //! the value by `Repository$registryId` and `Repository$repositoryArn` as well.
 //!
@@ -63,8 +63,9 @@ const HOLDING_REGIONS: [&str; 3] = ["us-west-2", "ap-southeast-2", "cn-north-1"]
 const REPOSITORY_NAMES: [&str; 3] = ["ab", "team/app", "a.b_c--d"];
 
 /// The name RFC 6761 reserves for the loopback interface, which a stock resolver answers out of the
-/// machine's own hosts file. Spelled out here rather than imported, so an announced host drifting
-/// BELOW that zone — which no stock resolver answers — fails these rows.
+/// machine's own hosts file — together with every name under it, which that RFC reserves for the
+/// same interface. Spelled out here rather than imported, so an announced host drifting into any
+/// OTHER zone — which no resolver answers with this interface — fails these rows.
 const LOOPBACK_NAME: &str = "localhost";
 
 /// The string at `pointer`, or a panic naming the case and the body that carried none.
@@ -91,23 +92,28 @@ fn assert_announces_a_served_registry_address(
         "case {case:?}: expected the repository's own name as the path of {uri:?}, got {path:?}"
     );
     assert_published_registry_authority(case, &authority);
-    // Nothing for a resolver to answer: an address literal, or the ONE name a stock resolver
-    // answers from the machine's own hosts file — never a name this service minted for a registry,
-    // which carries the labels its own reading of a registry host recovers and which no client's
-    // resolver answers.
+    // Nothing of this emulator's own for a resolver to answer: an address literal, the name a
+    // stock resolver answers from the machine's own hosts file, or a name under that zone, which
+    // RFC 6761 reserves for the same interface — never a name in a zone somebody else's resolver
+    // decides.
     let host = ::service_common::data_plane_addressing::host_only(&authority)
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_string();
+    let lowered = host.to_ascii_lowercase();
     assert!(
-        host.parse::<std::net::IpAddr>().is_ok() || host.eq_ignore_ascii_case(LOOPBACK_NAME),
-        "case {case:?}: expected an address a client dials with nothing to look up in {uri:?}, got \
-         the host {host:?}"
+        host.parse::<std::net::IpAddr>().is_ok()
+            || lowered == LOOPBACK_NAME
+            || lowered.ends_with(&format!(".{LOOPBACK_NAME}")),
+        "case {case:?}: expected an address a client dials with nothing of this emulator's own to \
+         look up in {uri:?}, got the host {host:?}"
     );
+    // And it NAMES the registry holding the repository, which is what a consumer recovers the
+    // owning account and the Region from.
     assert!(
-        ecr::state::registry_host_parts(&authority).is_none(),
-        "case {case:?}: expected the address of the socket serving the registry rather than a name \
-         minted for it in {uri:?}, got {authority:?}"
+        ecr::state::registry_host_parts(&authority).is_some(),
+        "case {case:?}: expected the registry holding the repository to be named by the labels of \
+         the authority in {uri:?}, got {authority:?}"
     );
     authority
 }
@@ -181,25 +187,25 @@ async fn a_published_repository_uri_announces_the_port_serving_its_registry() {
                      announced {announced:?}, got HTTP {status} with {answered:?}"
                 );
 
-                // The registry's own documented name over that same address is SERVED beside it:
-                // a client pointed at that spelling by hand reaches the same registry, which is
+                // The socket's own bare address is SERVED beside that name:
+                // a client holding the address reaches the same registry, which is
                 // read here through the service's own resolution of an address rather than from
                 // the composer alone.
-                let served_name = ecr::state::published_registry_name(&announced, region);
-                let named = registry_region_served_at(&engine, &served_name);
+                let served_address = registry_socket_address(&engine, region);
+                let named = registry_region_served_at(&engine, &served_address);
                 assert_eq!(
                     named.as_deref(),
                     Some(region),
-                    "case {case:?}: expected the registry's own name {served_name:?} to be served \
-                     beside {announced:?} for the registry in {region:?}, got {named:?}"
+                    "case {case:?}: expected the socket's own address {served_address:?} to be \
+                     served beside {announced:?} for the registry in {region:?}, got {named:?}"
                 );
                 let (named_status, named_answer) =
-                    registry_connect_and_get(&engine, &case, &served_name, "/v2/", &token, None)
+                    registry_connect_and_get(&engine, &case, &served_address, "/v2/", &token, None)
                         .await;
                 assert_eq!(
                     named_status, 200,
                     "case {case:?}: expected the registry API to answer a connection opened to \
-                     {served_name:?}, got HTTP {named_status} with {named_answer:?}"
+                     {served_address:?}, got HTTP {named_status} with {named_answer:?}"
                 );
 
                 // The read-back and the delete announce the very same address.

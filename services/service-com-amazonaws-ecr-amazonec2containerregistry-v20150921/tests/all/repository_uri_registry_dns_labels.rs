@@ -3,12 +3,13 @@
 //! The HOST a published `Repository$repositoryUri` carries — read the way a consumer holding
 //! nothing but the response reads it: by splitting the string.
 //!
-//! The rule under test: **the authority of `Repository$repositoryUri` is an ADDRESS this emulator
-//! answers that repository's registry API at, with nothing prefixed to the serving host and never
-//! a host AWS serves its own endpoints at, and the path after the first `/` is exactly
+//! The rule under test: **the authority of `Repository$repositoryUri` NAMES the registry holding
+//! the repository — the owning account's registry id, the fixed `dkr` and `ecr` labels and that
+//! registry's Region — over a zone this emulator answers that registry's registry API in, never a
+//! zone AWS serves its own endpoints in, and the path after the first `/` is exactly
 //! `Repository$repositoryName`. WHICH registry holds the repository is reported beside the value
 //! by `Repository$registryId` and the Region of `Repository$repositoryArn`, and is recovered from
-//! the address that serves it.**
+//! the labels and from the address that serves them.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -17,14 +18,17 @@
 //! `Repository$repositoryUri` is "The URI for the repository. You can use this URI for container
 //! image `push` and `pull` operations", and the registry URL format the model documents is
 //! `https://aws_account_id.dkr.ecr.region.amazonaws.com` (`AuthorizationData$proxyEndpoint`).
-//! That value is DIALLED by whoever holds it: a container client splits it on the first `/`,
-//! resolves what precedes that `/` through its OWN resolver and opens a connection to it. A
-//! resolver answers the names a zone reserves and not labels somebody prefixed to them, so what
-//! is published is the serving address itself; AWS's own zone is never published either, since a
-//! name there is answered at genuine Amazon ECR, which would send the next push out of the
-//! emulated environment carrying the credential its `docker login` was issued with. The
-//! registry's own documented host layout is SERVED BESIDE that address, for a client pointed at
-//! that spelling by hand, which the rows assert by opening a connection to it.
+//! That value is both READ and DIALLED by whoever holds it: a container client splits it on the
+//! first `/`, takes the registry id and the Region off the labels of what precedes that `/` — so
+//! it knows which registry to authenticate against — and then resolves that host and opens a
+//! connection to it. So the labels AWS documents are published over the zone of an address this
+//! emulator answers that registry at: RFC 6761 reserves `localhost` and every name under it for
+//! the loopback interface the core binds its listeners on, so such a name resolves to the socket
+//! serving the registry. AWS's own zone is never published, since a name there is answered at
+//! genuine Amazon ECR, which would send the next push out of the emulated environment carrying the
+//! credential its `docker login` was issued with. The socket's own bare `host:port` is SERVED
+//! BESIDE the published name, for a client holding that instead, which the rows assert by opening
+//! a connection to it.
 //!
 //! The rows differ along what the rule generalises over: the Region — and so the partition —
 //! whose registry holds the repository, the repository-name forms `RepositoryName`'s pattern
@@ -37,7 +41,6 @@
 //! ```
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
 use crate::wire::{
     at, emulator_served_at_with_engine, emulator_with_engine, ok_in_region, registry_connect_and_get,
@@ -66,7 +69,7 @@ const REPOSITORY_NAMES: [&str; 4] = ["ab", "labelled", "team/labelled", "a.b_c--
 /// Source: `AuthorizationData$proxyEndpoint`, "The Amazon ECR registry URL format is
 /// `https://aws_account_id.dkr.ecr.region.amazonaws.com`" — spelled out here rather than imported,
 /// so a label the implementation spells differently fails these rows. The rows read them on the
-/// name this emulator SERVES a registry under, beside the address it publishes.
+/// authority every repository of that registry is PUBLISHED at.
 const FIXED_LABELS: [&str; 2] = ["dkr", "ecr"];
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than imported
@@ -118,9 +121,9 @@ fn assert_published_address(
     let registry_layout =
         format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
     assert!(
-        !host.starts_with(&registry_layout),
-        "case {case:?}: expected the serving address rather than the registry layout \
-         {registry_layout:?} prefixed to a zone, got {uri:?}"
+        host.starts_with(&registry_layout),
+        "case {case:?}: expected the registry layout {registry_layout:?} of the registry holding \
+         the repository ahead of the zone it is served in, got {uri:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
@@ -129,13 +132,13 @@ fn assert_published_address(
              got {host:?}"
         );
     }
-    // The host is the interface this emulator binds its listeners on, and the authority carries
-    // the port of the socket serving that registry — which is what makes the value one a consumer
-    // opens a connection to as it stands.
+    // Those labels stand over a zone a resolver answers with the interface this emulator binds its
+    // listeners on, and the authority carries the port of the socket serving that registry — which
+    // is what makes the value one a consumer opens a connection to as it stands.
     assert!(
-        service_common::data_plane_addressing::authority_names_a_bound_socket(&authority),
-        "case {case:?}: expected a `host:port` of the interface this emulator binds its listeners \
-         on in {uri:?}, got {authority:?}"
+        service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "case {case:?}: expected the registry's labels over a zone that resolves to the interface \
+         this emulator binds its listeners on in {uri:?}, got {authority:?}"
     );
     assert!(
         service_common::data_plane_addressing::addressed_port(Some(&authority))
@@ -143,9 +146,9 @@ fn assert_published_address(
         "case {case:?}: expected the port of the socket serving its registry in {uri:?}, got \
          {authority:?}"
     );
-    // The registry host layout AWS publishes, over the zone of that very address, is SERVED beside
-    // it — asserted in the rows below, which ask this emulator WHICH registry it answers that name
-    // for rather than composing it and reading the composition back.
+    // The socket's own bare address, over which those labels are written, is SERVED beside the
+    // published value — asserted in the rows below, which ask this emulator WHICH registry it
+    // answers that address for rather than composing it and reading the composition back.
 
     // The identity a consumer recovers BESIDE the value, off the members the same body reports:
     // the owning account, and the Region the ARN names.
@@ -164,9 +167,9 @@ fn assert_published_address(
     authority
 }
 
-/// RULE: every operation that reports a `Repository` publishes it at an address this emulator
-/// answers the holding registry's registry API at, with the repository's own name as the path — in
-/// every Region, for every repository-name form.
+/// RULE: every operation that reports a `Repository` publishes it on the holding registry's own
+/// documented name over an address this emulator answers that registry's registry API at, with the
+/// repository's own name as the path — in every Region, for every repository-name form.
 #[tokio::test]
 async fn every_reported_repository_carries_an_address_this_emulator_answers() {
     for region in HOLDING_REGIONS {
@@ -234,23 +237,22 @@ async fn every_reported_repository_carries_an_address_this_emulator_answers() {
                  got {served:?}"
             );
 
-            // And the registry host layout AWS publishes, over the zone of that very address, is
-            // SERVED beside it: this emulator answers that name for the registry holding the
-            // repository, which is what lets a consumer pointed at that spelling by hand reach it.
-            let registry_layout =
-                format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
-            let served_name = ecr::state::published_registry_name(&published, region);
+            // And the bare `host:port` of the socket those labels are written over is SERVED
+            // beside the published name: this emulator answers that address for the registry
+            // holding the repository too, which is what lets a consumer holding it reach the same
+            // registry API.
+            let socket = crate::wire::registry_socket_address(&engine, region);
             assert!(
-                served_name.starts_with(&registry_layout),
-                "case {case:?}: expected the registry host layout {registry_layout:?} of the \
-                 registry holding the repository beside {published:?}, got {served_name:?}"
+                service_common::data_plane_addressing::authority_names_a_bound_socket(&socket),
+                "case {case:?}: expected the address beside {published:?} to be a `host:port` of \
+                 the interface this emulator binds its listeners on, got {socket:?}"
             );
-            let by_name = registry_region_served_at(&engine, &served_name);
+            let by_address = registry_region_served_at(&engine, &socket);
             assert_eq!(
-                by_name.as_deref(),
+                by_address.as_deref(),
                 Some(region),
-                "case {case:?}: expected {served_name:?} to be served for the registry holding \
-                 {name:?}, got {by_name:?}"
+                "case {case:?}: expected {socket:?} to be served for the registry holding \
+                 {name:?}, got {by_address:?}"
             );
 
             let deleted = ok_in_region(
@@ -270,10 +272,10 @@ async fn every_reported_repository_carries_an_address_this_emulator_answers() {
     }
 }
 
-/// RULE: the authority published is the HOLDING registry's own serving socket, so it does not move
-/// with the address this emulator's own API is served at — and it is one this emulator ANSWERS the
-/// registry API at, asserted by opening a connection to the published value itself, as is the
-/// registry's own documented host layout served beside it.
+/// RULE: the authority published is the HOLDING registry's own name over its own serving socket, so
+/// it does not move with the address this emulator's own API is served at — and it is one this
+/// emulator ANSWERS the registry API at, asserted by opening a connection to the published value
+/// itself, as is the socket's own bare address served beside it.
 #[tokio::test]
 async fn the_published_address_answers_wherever_the_emulator_is_served() {
     // The bases span what the rule generalises over: a loopback socket, another port of it, an
@@ -314,22 +316,23 @@ async fn the_published_address_answers_wherever_the_emulator_is_served() {
                  {published:?}, got HTTP {status} with {body:?}"
             );
 
-            // And the registry's own documented host layout is SERVED beside that address: a
-            // client pointed at that spelling by hand reaches the same registry API.
-            let served_name = crate::wire::registry_socket_name(&engine, region);
+            // And the socket's own bare address, which those labels are written over, is SERVED
+            // beside the published name: a client holding that address reaches the same registry
+            // API.
+            let socket = crate::wire::registry_socket_address(&engine, region);
             let layout =
                 format!("{REGISTRY_ID}.{}.{}.{region}.", FIXED_LABELS[0], FIXED_LABELS[1]);
             assert!(
-                served_name.starts_with(&layout),
-                "case {case:?}: expected the registry's own name to carry {layout:?}, got \
-                 {served_name:?}"
+                published.starts_with(&layout),
+                "case {case:?}: expected the published authority to carry {layout:?}, got \
+                 {published:?}"
             );
             let (named_status, named_body) =
-                registry_connect_and_get(&engine, &case, &served_name, "/v2/", &token, None).await;
+                registry_connect_and_get(&engine, &case, &socket, "/v2/", &token, None).await;
             assert_eq!(
                 named_status, 200,
                 "case {case:?}: expected the registry API to answer a connection opened to \
-                 {served_name:?}, got HTTP {named_status} with {named_body:?}"
+                 {socket:?}, got HTTP {named_status} with {named_body:?}"
             );
         }
     }

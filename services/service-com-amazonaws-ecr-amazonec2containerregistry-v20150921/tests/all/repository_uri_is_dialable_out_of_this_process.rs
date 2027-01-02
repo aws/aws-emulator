@@ -64,8 +64,9 @@ const AWS_ENDPOINT_DNS_SUFFIXES: [&str; 4] =
 
 /// The zone RFC 6761 reserves for the loopback interface — `localhost` — spelled out here rather
 /// than imported so a published name drifting into a zone a resolver answers with something else,
-/// or with nothing at all, fails this suite. Only the name ITSELF is resolved by a stock
-/// resolver; a name below it is not, which is why nothing below it may be published.
+/// or with nothing at all, fails this suite. That RFC reserves the name itself AND "any names
+/// falling within `.localhost.`" for that interface, so a name under it is answered with the
+/// address the core bound and a name in any OTHER zone is answered by nobody.
 ///
 /// Source: `service_common::data_plane_addressing::LOOPBACK_ZONE`, the tree's one spelling of it.
 const LOOPBACK_ZONE: &str = "localhost";
@@ -130,13 +131,12 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// Whether `host` is one a client out of this process may ADDRESS: an address of the interface
-/// the core binds its listeners on, spelled so that the client needs NOTHING to resolve — an
-/// address literal in `127.0.0.0/8` or the IPv6 loopback, bracketed or not, or the ONE name
-/// RFC 6761 reserves for that interface and every stock resolver answers from the machine's own
-/// hosts file (`localhost` exactly). A name BELOW that zone is not one of them, and neither is a
-/// name in any other zone: the resolver on the machine such a client runs on answers no name of
-/// this emulator's own — a stock `getaddrinfo` resolves `localhost` and nothing under it — least
-/// of all one in AWS's.
+/// the core binds its listeners on, spelled so that the client resolves it with nothing of this
+/// emulator's — an address literal in `127.0.0.0/8` or the IPv6 loopback, bracketed or not, the
+/// name RFC 6761 reserves for that interface (`localhost`), or a name under that zone, which the
+/// same RFC reserves for the same interface ("any names falling within `.localhost.`"). A name in
+/// ANY OTHER zone is not one of them: the resolver on the machine such a client runs on answers no
+/// name of this emulator's own invention, least of all one in AWS's.
 fn addressable_out_of_this_process(host: &str) -> bool {
     let host = host
         .trim()
@@ -149,7 +149,8 @@ fn addressable_out_of_this_process(host: &str) -> bool {
     {
         return true;
     }
-    host.eq_ignore_ascii_case(LOOPBACK_ZONE)
+    let lowered = host.to_ascii_lowercase();
+    lowered == LOOPBACK_ZONE || lowered.ends_with(&format!(".{LOOPBACK_ZONE}"))
 }
 
 /// Assert that `uri` — a `Repository$repositoryUri` — is an address a client can dial followed by
