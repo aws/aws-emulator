@@ -261,6 +261,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(IngressPointConfiguration::SmtpPassword(_)) => {
                 Some(crate::state::IngressPointAuthRecord::SmtpPassword {
                     recorded_at_millis: now,
+                    // A created endpoint has only ever held this one password generation, so
+                    // there is no earlier one to report a version or an expiry for.
+                    previous_recorded_at_millis: None,
                 })
             }
             Some(IngressPointConfiguration::SecretArn(secret_arn)) => Some(
@@ -355,6 +358,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Provisioning starts with this call, so the endpoint reports `PROVISIONING` to a
             // caller that reads it straight away and `ACTIVE` once that span has passed.
             active_at_millis: now.saturating_add(crate::state::INGRESS_POINT_PROVISIONING_MILLIS),
+            // A create asks for no status of its own: the endpoint provisions towards `ACTIVE`,
+            // and only an update can close it.
+            closed: false,
             tags: input.tags.unwrap_or_default(),
         };
 

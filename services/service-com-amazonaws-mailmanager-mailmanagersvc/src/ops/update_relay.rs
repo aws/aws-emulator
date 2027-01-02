@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRelay
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRelay`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRelay::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: a PARTIAL update of the stored relay — every member the request carries
+//! replaces the stored one and every member it omits is left exactly as it was — so the
+//! `GetRelay` that follows reports what this call stored. "The unique name of the relay
+//! resource", so a rename onto a name another live relay holds is refused with the modelled
+//! `ConflictException`, exactly as a create under that name would be, and the name index is
+//! rewritten with the record. A `RelayId` this service holds no relay under is refused with the
+//! modelled `ResourceNotFoundException`, in the sentence this service states that class in for a
+//! relay (`crate::state::relay_not_found_message`).
 //!
 //! ## Shape of an operation
 //!
@@ -144,18 +143,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRelay` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRelayErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRelay"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(UpdateRelayErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
+            })
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // The relay has to exist for there to be anything to update: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is what
+        // says the named one does not.
+        let Some(current) = store.relays.get(&input.relay_id).cloned() else {
+            return Err(UpdateRelayErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::relay_not_found_message(&input.relay_id)),
+                },
+            )
+            .into());
+        };
+
+        // A relay name is unique across the account, so a rename onto a name another relay
+        // holds conflicts exactly as a create under that name would. Decided BEFORE anything is
+        // written, so a refused update leaves the relay as it was.
+        let rename = input
+            .relay_name
+            .as_deref()
+            .filter(|name| *name != current.relay_name.as_str())
+            .map(ToString::to_string);
+        if let Some(new_name) = rename.as_deref() {
+            if let Some(existing) = store.relay_names.get(new_name) {
+                return Err(UpdateRelayErrorModeled::ConflictException(ConflictException {
+                    message: Some(format!(
+                        "Relay name {new_name} is already used by relay {existing}."
+                    )),
+                })
+                .into());
+            }
+        }
+
+        // The record itself is mutated FIRST, so the name index is only rewritten once the
+        // record it describes has actually changed: the two can never disagree.
+        let Some(record) = store.relays.get_mut(&input.relay_id) else {
+            // Unreachable: the record was read a few lines above under this same lock, so
+            // nothing can have removed it. Answered with the modelled error anyway rather than
+            // skipped, so a future edit that breaks the invariant cannot report a silent
+            // success.
+            return Err(UpdateRelayErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::relay_not_found_message(&input.relay_id)),
+                },
+            )
+            .into());
+        };
+        // "Updates the attributes of an existing relay resource": each member the request
+        // CARRIES replaces the stored one, and each member it omits is left where it was.
+        if let Some(relay_name) = input.relay_name {
+            record.relay_name = relay_name;
+        }
+        if let Some(server_name) = input.server_name {
+            record.server_name = server_name;
+        }
+        if let Some(server_port) = input.server_port {
+            record.server_port = server_port;
+        }
+        if let Some(authentication) = input.authentication {
+            record.authentication = authentication;
+        }
+        record.last_modified_at_millis =
+            crate::state::bump_millis(record.last_modified_at_millis, now);
+
+        if let Some(new_name) = rename {
+            // Only drop the index entry if it still points at THIS relay, and only take the new
+            // one once the record carries it.
+            if store.relay_names.get(&current.relay_name) == Some(&current.relay_id) {
+                store.relay_names.remove(&current.relay_name);
+            }
+            store.relay_names.insert(new_name, current.relay_id.clone());
+        }
+
+        Ok(UpdateRelayOutput {})
     }
 }

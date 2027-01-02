@@ -199,10 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `ClientToken` recorded for this create names a list that no longer exists, so
         // it is dropped with it: a later retry carrying that token must not be answered
-        // with the id of a list nothing can resolve.
-        store
-            .address_list_idempotency
-            .retain(|_, create| create.resource_id != record.address_list_id);
+        // with the id of a list nothing can resolve. Pruned by liveness, so the store's bound
+        // holds whatever else has been deleted since
+        // ([`crate::state::ComAmazonawsMailmanagerMailmanagersvcState::prune_idempotency_tokens`]).
+        store.prune_idempotency_tokens();
 
         // The membership lived inside the record, so it went with it. The import jobs
         // created against the list are stored under their own `JobId` and are NOT erased

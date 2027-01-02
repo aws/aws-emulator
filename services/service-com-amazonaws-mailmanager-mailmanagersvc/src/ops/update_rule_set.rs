@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateRuleSet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateRuleSet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateRuleSet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: a PARTIAL update of the stored rule set — every member the request carries
+//! replaces the stored one and every member it omits is left exactly as it was — so the
+//! `GetRuleSet` that follows reports what this call stored. A `Rules` list replaces the stored
+//! list wholesale ("these rules will override all the rules of the rule set"), the empty list
+//! included. Every refusal is decided BEFORE anything is written — the role each submitted
+//! action assumes is read and resolved first (`crate::state::rule_action_role`), exactly as
+//! `CreateRuleSet` reads it — so a rejected update leaves the rule set exactly as the last
+//! accepted call stored it. A `RuleSetId` this service holds no rule set under is refused with
+//! the modelled `ResourceNotFoundException`, in the sentence this service states that class in
+//! for a rule set (`crate::state::rule_set_not_found_message`).
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +142,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateRuleSet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateRuleSetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateRuleSet"))
+        // The role each submitted action assumes is read FIRST, on the request alone and before
+        // the store is touched at all: an action can only run under an IAM role, so an update
+        // naming a value that is not a role ARN is refused rather than installed as a rule whose
+        // action could never execute (`crate::state::rule_action_role`, the same reading
+        // `CreateRuleSet` takes). A refused request writes nothing, so the rule set keeps
+        // exactly what the last accepted call stored.
+        let submitted_rules = input.rules.as_deref().unwrap_or_default();
+        if let Some(refusal) = crate::state::rule_action_role::invalid_action_role_arn(submitted_rules)
+        {
+            return Err(UpdateRuleSetErrorModeled::ValidationException(ValidationException {
+                message: Some(refusal),
+                reason: None,
+            })
+            .into());
+        }
+        let region = crate::state::request_region(ctx);
+        // The SNS publish action's role is RESOLVED beside being read, for the same reason the
+        // create resolves it: a well-formed ARN naming a role this account's IAM holds nothing
+        // under is refused in that action's own sentence, so a rule whose publish could never
+        // assume its role is not installed.
+        for role_arn in crate::state::rule_action_role::sns_action_role_arns(submitted_rules) {
+            if ::service_common::iam_role::role_is_absent(ctx, &region, role_arn).await {
+                return Err(UpdateRuleSetErrorModeled::ValidationException(ValidationException {
+                    message: Some(crate::state::rule_action_role::SNS_ROLE_NOT_A_ROLE.to_string()),
+                    reason: None,
+                })
+                .into());
+            }
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(UpdateRuleSetErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
+            })
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // The rule set has to exist for there to be anything to update: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is what
+        // says the named one does not.
+        let Some(record) = store.rule_sets.get_mut(&input.rule_set_id) else {
+            return Err(UpdateRuleSetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::rule_set_not_found_message(&input.rule_set_id)),
+                },
+            )
+            .into());
+        };
+
+        // "Update attributes of an already provisioned rule set": each member the request
+        // CARRIES replaces the stored one, and each member it omits is left where it was.
+        if let Some(rule_set_name) = input.rule_set_name {
+            record.rule_set_name = rule_set_name;
+        }
+        // "A new set of rules to replace the current rules of the rule set—these rules will
+        // override all the rules of the rule set": a list the request carries REPLACES the
+        // stored one, the empty list included, and the submitted order is kept, because a rule
+        // set's rules are "evaluated in order".
+        if let Some(rules) = input.rules {
+            record.rules = rules;
+        }
+        record.last_modified_at_millis =
+            crate::state::bump_millis(record.last_modified_at_millis, now);
+
+        Ok(UpdateRuleSetOutput {})
     }
 }

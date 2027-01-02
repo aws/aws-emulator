@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateIngressPoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateIngressPoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateIngressPoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: a PARTIAL update of the stored ingress endpoint — every member the request
+//! carries replaces the stored one and every member it omits is left exactly as it was — so the
+//! `GetIngressPoint` that follows reports what this call stored. `StatusToUpdate` puts the
+//! endpoint into the status it names, and a CLOSED endpoint takes no mail
+//! (`crate::state::IngressPointRecord::status`); an `IngressPointConfiguration` rotates what the
+//! endpoint authenticates senders with, so the version a read reports moves with it and the
+//! generation it replaced is reported as the previous one. Like the create, the request is
+//! judged by IAM before anything is read or written (`crate::service::authorization`), and every
+//! refusal is decided before the record is touched: an `IngressPointId` this service holds no
+//! endpoint under is refused with the modelled `ResourceNotFoundException`
+//! (`crate::state::ingress_point_not_found_message`), and a rule set or traffic policy this
+//! service does not hold, or a TLS policy the endpoint cannot be updated to, with the modelled
+//! `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -71,6 +75,8 @@
 //!
 //! ## Errors
 //!
+//! * `AccessDeniedException` (HTTP 403) — widened in through `extra_errors` (see below): what
+//!   AWS answers a request IAM does not allow.
 //! * `ConflictException` (HTTP 409) — The request configuration has conflicts. For details,
 //!   see the accompanying error message.
 //! * `ResourceNotFoundException` (HTTP 404) — Occurs when a requested resource is not found.
@@ -91,9 +97,17 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mailmanager-mailmanager
 // here — hence the `UpdateIngressPointError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mailmanager#UpdateIngressPoint")]
+// `extra_errors` widens the accepted set with a shape the SERVICE models but this operation
+// does not list: `AccessDeniedException` (HTTP 403) is what AWS answers a request IAM does not
+// allow, and this update is judged by IAM before it validates anything or writes
+// (`crate::service::authorization`).
+#[smithy_macros::operation_error(
+    "com.amazonaws.mailmanager#UpdateIngressPoint",
+    extra_errors = ["AccessDeniedException"]
+)]
 #[derive(Debug)]
 pub enum UpdateIngressPointErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
@@ -150,18 +164,268 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateIngressPoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateIngressPointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateIngressPoint"))
+        // Authorization comes FIRST, exactly as it does on the create: AWS decides it at the IAM
+        // layer, ahead of the service acting, so a caller whose identity-based policies do not
+        // allow the action is refused, NOTHING is written and it is told nothing about the
+        // endpoint or about the rule set and traffic policy it named. The resource this request
+        // addresses is the endpoint itself, built from the id the request carried rather than
+        // from a stored record, so the decision does not depend on whether that endpoint exists.
+        // What the request states about itself travels into the condition context: the ARNs of
+        // the rule set and the traffic policy it ATTACHES, each published only where the request
+        // names one ([`crate::service::authorization`]).
+        let region = crate::state::request_region(ctx);
+        let resource = crate::state::ingress_point_arn(&region, &input.ingress_point_id);
+        let mut stated_keys: Vec<(&str, String)> = Vec::new();
+        if let Some(rule_set_id) = input.rule_set_id.as_deref() {
+            stated_keys.push((
+                crate::service::authorization::RULE_SET_ARN_KEY,
+                crate::state::rule_set_arn(&region, rule_set_id),
+            ));
+        }
+        if let Some(traffic_policy_id) = input.traffic_policy_id.as_deref() {
+            stated_keys.push((
+                crate::service::authorization::TRAFFIC_POLICY_ARN_KEY,
+                crate::state::traffic_policy_arn(&region, traffic_policy_id),
+            ));
+        }
+        crate::service::authorization::authorize_request(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &resource,
+            crate::service::authorization::RequestContext {
+                service_keys: &stated_keys,
+                ..crate::service::authorization::RequestContext::default()
+            },
+        )
+        .map_err(UpdateIngressPointErrorModeled::AccessDeniedException)?;
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(UpdateIngressPointErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // The endpoint has to exist for there to be anything to update: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is what
+        // says the named one does not. Read as a copy, because what the request may be refused
+        // for is decided against the endpoint as it STANDS, before anything is written.
+        let Some(current) = store.ingress_points.get(&input.ingress_point_id).cloned() else {
+            return Err(UpdateIngressPointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::ingress_point_not_found_message(
+                        &input.ingress_point_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // `RuleSetId` is "the identifier of an existing rule set that you attach to an ingress
+        // endpoint resource" and `TrafficPolicyId` is the same for a traffic policy, so an
+        // update naming one this store does not hold attaches nothing and is refused instead of
+        // leaving an endpoint whose rule set or policy resolves to nothing. This operation
+        // models `ResourceNotFoundException` for the endpoint it ADDRESSES, so a missing
+        // attachment travels as the modelled `ValidationException`, carrying the sentence each
+        // resource kind states a miss in on an attaching call — the same refusal the create
+        // answers.
+        if let Some(rule_set_id) = input.rule_set_id.as_deref() {
+            if !store.rule_sets.contains_key(rule_set_id) {
+                return Err(UpdateIngressPointErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::ATTACHED_RULE_SET_NOT_FOUND_MESSAGE.to_string(),
+                        ),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+        }
+        if let Some(traffic_policy_id) = input.traffic_policy_id.as_deref() {
+            if !store.traffic_policies.contains_key(traffic_policy_id) {
+                return Err(UpdateIngressPointErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::traffic_policy_not_found_message(
+                            traffic_policy_id,
+                        )),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        // What the model states about updating an endpoint's TLS policy: "Valid values are
+        // REQUIRED, OPTIONAL. Only ingress endpoints using REQUIRED or OPTIONAL as TlsPolicy can
+        // be updated" (`UpdateIngressPointRequest$TlsPolicy`) — two rules, each refused in the
+        // sentence this service states that rule in
+        // (`crate::state::UPDATABLE_TLS_POLICY_VALUES`, `crate::state::TLS_POLICY_NOT_UPDATABLE`,
+        // which carry where the wording comes from). `FIPS` is a policy an endpoint is CREATED
+        // under, in the regions that serve it, and is neither a value an update may ask for nor
+        // one an endpoint may be updated away from.
+        if let Some(tls_policy) = input.tls_policy.as_deref() {
+            if tls_policy == crate::state::TLS_POLICY_FIPS {
+                return Err(UpdateIngressPointErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::UPDATABLE_TLS_POLICY_VALUES.to_string()),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+            if current.tls_policy == crate::state::TLS_POLICY_FIPS {
+                return Err(UpdateIngressPointErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::TLS_POLICY_NOT_UPDATABLE.to_string()),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+            // An endpoint that authenticates its senders and is reachable from the internet
+            // answers them under TLS only, which is why the create refuses that combination
+            // with an optional policy: an update may not walk the endpoint into it either, or a
+            // sender would present the endpoint's credential in the clear
+            // (`crate::state::refuses_public_auth_tls_policy`). Judged on the endpoint's own
+            // type and network, which no update changes.
+            if crate::state::refuses_public_auth_tls_policy(
+                &current.ingress_point_type,
+                &current.network_configuration,
+                tls_policy,
+            ) {
+                return Err(UpdateIngressPointErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY.to_string(),
+                        ),
+                        reason: None,
+                    },
+                )
+                .into());
+            }
+        }
+
+        // How the endpoint authenticates a sender after this call: the configuration the request
+        // carries replaces the stored one, and a password configuration ROTATES the password —
+        // the new generation is recorded at this instant and the generation it replaced becomes
+        // the previous one, which is what a read reports as
+        // `PreviousSmtpPasswordVersion`. The password itself is never retained: the record keeps
+        // the instant the generation was recorded and, separately, the DIGEST the endpoint's
+        // SMTP socket checks a sender's `AUTH` against.
+        let rotated_auth = input.ingress_point_configuration.as_ref().map(|configuration| {
+            match configuration {
+                IngressPointConfiguration::SmtpPassword(_) => {
+                    let previous_recorded_at_millis = match current.auth.as_ref() {
+                        Some(crate::state::IngressPointAuthRecord::SmtpPassword {
+                            recorded_at_millis,
+                            ..
+                        }) => Some(*recorded_at_millis),
+                        // An endpoint that held no password generation has none to report as
+                        // the previous one.
+                        _ => None,
+                    };
+                    crate::state::IngressPointAuthRecord::SmtpPassword {
+                        // Observably later than the generation it replaces, even when both land
+                        // inside one clock tick: the version a read reports is derived from this
+                        // instant, and a caller detects a rotation by seeing that version change
+                        // (`crate::state::bump_millis`).
+                        recorded_at_millis: previous_recorded_at_millis
+                            .map_or(now, |previous| crate::state::bump_millis(previous, now)),
+                        previous_recorded_at_millis,
+                    }
+                }
+                IngressPointConfiguration::SecretArn(secret_arn) => {
+                    crate::state::IngressPointAuthRecord::SecretArn(secret_arn.clone())
+                }
+                IngressPointConfiguration::TlsAuthConfiguration(tls) => {
+                    crate::state::IngressPointAuthRecord::TlsAuthConfiguration(tls.clone())
+                }
+            }
+        });
+        let rotated_digest = input.ingress_point_configuration.as_ref().map(|configuration| {
+            match configuration {
+                IngressPointConfiguration::SmtpPassword(password) => {
+                    Some(::service_common::page_tokens::scope_digest(password))
+                }
+                // A configuration this service checks no password for leaves the endpoint with
+                // none: the previous generation's digest goes with the configuration it belonged
+                // to, rather than outliving it and admitting a sender the endpoint no longer
+                // authenticates that way.
+                _ => None,
+            }
+        });
+
+        // Whether this call rotated what the endpoint authenticates senders with, read before
+        // the record is borrowed mutably: the audit line below reports THAT a rotation happened,
+        // never what was submitted.
+        let rotated_auth_recorded = rotated_auth.is_some();
+
+        let Some(record) = store.ingress_points.get_mut(&input.ingress_point_id) else {
+            // Unreachable: the record was read a few lines above under this same lock, so
+            // nothing can have removed it. Answered with the modelled error anyway rather than
+            // skipped, so a future edit that breaks the invariant cannot report a silent
+            // success.
+            return Err(UpdateIngressPointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::ingress_point_not_found_message(
+                        &input.ingress_point_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Update attributes of a provisioned ingress endpoint resource": each member the
+        // request CARRIES replaces the stored one, and each member it omits is left where it
+        // was.
+        if let Some(ingress_point_name) = input.ingress_point_name {
+            record.ingress_point_name = ingress_point_name;
+        }
+        if let Some(rule_set_id) = input.rule_set_id {
+            record.rule_set_id = rule_set_id;
+        }
+        if let Some(traffic_policy_id) = input.traffic_policy_id {
+            record.traffic_policy_id = traffic_policy_id;
+        }
+        if let Some(tls_policy) = input.tls_policy {
+            record.tls_policy = tls_policy;
+        }
+        if let Some(auth) = rotated_auth {
+            record.auth = Some(auth);
+        }
+        if let Some(digest) = rotated_digest {
+            record.smtp_password_digest = digest;
+        }
+        // `StatusToUpdate` is "the update status of an ingress endpoint", one of `ACTIVE |
+        // CLOSED` — the two statuses a caller may put an endpoint into, spelled exactly as
+        // `IngressPointStatus` spells them. Closing it is immediate and so is reopening it:
+        // nothing is provisioned either way, because the socket the endpoint receives mail on
+        // was opened by the create and is held for as long as the endpoint is, so there is no
+        // later instant for the clock to owe a status at.
+        if let Some(status_to_update) = input.status_to_update.as_deref() {
+            record.closed = status_to_update == crate::state::INGRESS_POINT_STATUS_CLOSED;
+        }
+        record.last_updated_at_millis =
+            crate::state::bump_millis(record.last_updated_at_millis, now);
+
+        ::tracing::info!(
+            ingress_point_id = %record.ingress_point_id,
+            status = %record.status(now),
+            rotated_configuration = rotated_auth_recorded,
+            "updated an ingress endpoint"
+        );
+
+        Ok(UpdateIngressPointOutput {})
     }
 }

@@ -165,10 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `ClientToken` recorded for this create names a relay that no longer exists, so
         // it is dropped with it: a later retry carrying that token must not be answered with
-        // the id of a relay nothing can resolve.
-        store
-            .relay_idempotency
-            .retain(|_, create| create.resource_id != record.relay_id);
+        // the id of a relay nothing can resolve. Pruned by liveness, so the store's bound holds
+        // whatever else has been deleted since
+        // ([`crate::state::ComAmazonawsMailmanagerMailmanagersvcState::prune_idempotency_tokens`]).
+        store.prune_idempotency_tokens();
 
         Ok(DeleteRelayOutput {})
     }

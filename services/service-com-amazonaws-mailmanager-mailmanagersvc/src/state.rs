@@ -1103,6 +1103,14 @@ pub const INGRESS_POINT_STATUS_PROVISIONING: &str = "PROVISIONING";
 /// due; see [`INGRESS_POINT_STATUS_PROVISIONING`].
 pub const INGRESS_POINT_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// The `IngressPointStatus` an ingress endpoint reports once it has been CLOSED, which is one
+/// of the two statuses `UpdateIngressPoint` can put an endpoint into
+/// (`IngressPointStatusToUpdate`: `ACTIVE | CLOSED`).
+///
+/// One of `crate::ops::types::INGRESS_POINT_STATUS_VALUES`. A closed endpoint still exists and
+/// is still read back, and it takes no mail: see [`IngressPointRecord::receives_mail`].
+pub const INGRESS_POINT_STATUS_CLOSED: &str = "CLOSED";
+
 /// The `IngressPointStatus` an ingress endpoint reports when its provisioning did NOT
 /// succeed: no address was assigned to it, so nothing can deliver mail to it.
 ///
@@ -1203,6 +1211,28 @@ pub fn default_network_configuration() -> NetworkConfiguration {
 pub const PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY: &str =
     "Public Auth IngressPoint is not compatible with TlsPolicy Optional";
 
+/// How this service words the refusal of an `UpdateIngressPoint` that asks an endpoint for a
+/// `TlsPolicy` outside the two an update may ask for.
+///
+/// MODELLED: `UpdateIngressPointRequest$TlsPolicy` states the rule on the member itself —
+/// "Valid values are REQUIRED, OPTIONAL" — so the sentence a request that broke it is refused
+/// with is that rule, which leaves `TLS_POLICY_FIPS` (a policy an endpoint is CREATED under, in
+/// the regions that serve it) outside what an update may name. Entirely fixed text: it quotes
+/// neither the value the request carried nor the one the endpoint holds. Carried by the
+/// modelled `ValidationException`, the client-input error such an update models.
+pub const UPDATABLE_TLS_POLICY_VALUES: &str = "Valid values are REQUIRED, OPTIONAL.";
+
+/// How this service words the refusal of an `UpdateIngressPoint` that asks to change the
+/// `TlsPolicy` of an endpoint which is not ON one of the two policies an update may change.
+///
+/// MODELLED beside [`UPDATABLE_TLS_POLICY_VALUES`], from the second sentence of the same member
+/// documentation: "Only ingress endpoints using REQUIRED or OPTIONAL as TlsPolicy can be
+/// updated". The two are distinct refusals — one is about the value the request NAMES, this one
+/// about the policy the endpoint already CARRIES — so each states its own rule, and this text is
+/// fixed for the same reason the other one is.
+pub const TLS_POLICY_NOT_UPDATABLE: &str =
+    "Only ingress endpoints using REQUIRED or OPTIONAL as TlsPolicy can be updated.";
+
 /// Whether an ingress endpoint of `ingress_point_type`, on `network_configuration`, answering
 /// senders under `tls_policy`, is the combination this service refuses
 /// ([`PUBLIC_AUTH_INGRESS_POINT_TLS_POLICY`]).
@@ -1244,7 +1274,16 @@ pub fn refuses_public_auth_tls_policy(
 pub enum IngressPointAuthRecord {
     /// An endpoint authenticated by an SMTP password, held as the instant that password was
     /// recorded — the generation marker a read reports for it; see [`smtp_password_version`].
-    SmtpPassword { recorded_at_millis: i64 },
+    SmtpPassword {
+        recorded_at_millis: i64,
+        /// The instant the generation BEFORE the current one was recorded, for an endpoint whose
+        /// password an update has replaced, and `None` for one nothing has rotated — which is
+        /// what `IngressPointPasswordConfiguration$PreviousSmtpPasswordVersion` reports. The
+        /// generation it marks stopped being accepted the instant the current one was recorded,
+        /// so that instant is the previous generation's expiry
+        /// ([`IngressPointRecord::auth_configuration`]).
+        previous_recorded_at_millis: Option<i64>,
+    },
     /// An endpoint whose SMTP credentials live in the Secrets Manager secret this ARN names,
     /// reported back as `IngressPointAuthConfiguration$SecretArn`.
     SecretArn(String),
@@ -1331,13 +1370,20 @@ pub struct IngressPointRecord {
     /// The instant the `ACTIVE` status the create owes this endpoint falls due,
     /// [`INGRESS_POINT_PROVISIONING_MILLIS`] after the create; see [`Self::status`].
     pub active_at_millis: i64,
+    /// Whether this endpoint has been CLOSED by an update asking for that status
+    /// (`UpdateIngressPointRequest$StatusToUpdate`, one of `ACTIVE | CLOSED`).
+    ///
+    /// A closed endpoint is still held and still read back; what it no longer does is take
+    /// mail, which is why the flag is read by [`Self::status`] rather than by the endpoint's
+    /// socket: one reading decides both halves of the answer.
+    pub closed: bool,
     pub tags: Vec<Tag>,
 }
 
 impl IngressPointRecord {
     /// The `IngressPointStatus` this endpoint reports at `now_millis`: `PROVISIONING` until
-    /// the instant its provisioning falls due, `ACTIVE` from then on, and `FAILED` for an
-    /// endpoint that was never given an address.
+    /// the instant its provisioning falls due, `ACTIVE` from then on, `CLOSED` for one an
+    /// update has closed, and `FAILED` for an endpoint that was never given an address.
     ///
     /// Derived from the stored instant on every read, so no read has to write the transition
     /// and two readers at the same instant always agree about it. An endpoint whose
@@ -1347,6 +1393,9 @@ impl IngressPointRecord {
     pub fn status(&self, now_millis: i64) -> &'static str {
         if self.a_record.is_none() {
             return INGRESS_POINT_STATUS_FAILED;
+        }
+        if self.closed {
+            return INGRESS_POINT_STATUS_CLOSED;
         }
         if now_millis < self.active_at_millis {
             INGRESS_POINT_STATUS_PROVISIONING
@@ -1360,8 +1409,9 @@ impl IngressPointRecord {
     ///
     /// An address is published from the instant the endpoint is `ACTIVE` — the state in which
     /// "AWS expects a caller to take ARecord and point an MX record at it" — and an endpoint
-    /// still `PROVISIONING` publishes none, because the socket behind the name refuses mail
-    /// until the provisioning it is owed has fallen due ([`Self::receives_mail`]).
+    /// still `PROVISIONING`, or one an update has CLOSED, publishes none, because the socket
+    /// behind the name refuses mail until the provisioning it is owed has fallen due and while
+    /// the endpoint is closed ([`Self::receives_mail`]).
     pub fn published_a_record(&self, now_millis: i64) -> Option<String> {
         (self.status(now_millis) == INGRESS_POINT_STATUS_ACTIVE)
             .then(|| self.a_record.clone())
@@ -1415,18 +1465,24 @@ impl IngressPointRecord {
         include_trust_store_contents: bool,
     ) -> Option<IngressPointAuthConfiguration> {
         Some(match self.auth.as_ref()? {
-            IngressPointAuthRecord::SmtpPassword { recorded_at_millis } => {
-                IngressPointAuthConfiguration {
-                    ingress_point_password_configuration: Some(IngressPointPasswordConfiguration {
-                        smtp_password_version: Some(smtp_password_version(*recorded_at_millis)),
-                        // There is no earlier password until one is rotated, so neither the
-                        // previous version nor its expiry is reported.
-                        previous_smtp_password_version: None,
-                        previous_smtp_password_expiry_timestamp: None,
-                    }),
-                    ..IngressPointAuthConfiguration::default()
-                }
-            }
+            IngressPointAuthRecord::SmtpPassword {
+                recorded_at_millis,
+                previous_recorded_at_millis,
+            } => IngressPointAuthConfiguration {
+                ingress_point_password_configuration: Some(IngressPointPasswordConfiguration {
+                    smtp_password_version: Some(smtp_password_version(*recorded_at_millis)),
+                    // The generation before the current one, for an endpoint whose password an
+                    // update replaced; absent until something rotates it. The earlier
+                    // generation stopped being accepted the instant the current one was
+                    // recorded ([`Self::smtp_password_admits`] only admits the current one), so
+                    // that instant is its expiry.
+                    previous_smtp_password_version: previous_recorded_at_millis
+                        .map(smtp_password_version),
+                    previous_smtp_password_expiry_timestamp: previous_recorded_at_millis
+                        .map(|_| timestamp(*recorded_at_millis)),
+                }),
+                ..IngressPointAuthConfiguration::default()
+            },
             IngressPointAuthRecord::SecretArn(secret_arn) => IngressPointAuthConfiguration {
                 secret_arn: Some(secret_arn.clone()),
                 ..IngressPointAuthConfiguration::default()
@@ -1545,12 +1601,19 @@ pub fn taggable_resource_not_found_message(resource_arn: &str) -> String {
 /// Every map is a `BTreeMap`, so `ListArchives` walks the archives in one stable,
 /// deterministic order and a pagination token can name the next key to resume from.
 ///
-/// BOUNDED: `CreateArchive` refuses a create that would take `archives` past
-/// [`MAX_ARCHIVES`], `CreateAddressList` one that would take `address_lists` past
-/// [`MAX_ADDRESS_LISTS`] and `CreateAddressListImportJob` one that would take
-/// `import_jobs` past [`MAX_IMPORT_JOBS`]; every other map carries at most one entry per
-/// live archive, address list or import job, so no caller can grow this store without
-/// limit.
+/// BOUNDED: every create refuses a request that would take its own resource map past that
+/// resource's quota — `archives` past [`MAX_ARCHIVES`], `address_lists` past
+/// [`MAX_ADDRESS_LISTS`], `import_jobs` past [`MAX_IMPORT_JOBS`], `rule_sets` past
+/// [`MAX_RULE_SETS`], `traffic_policies` past [`MAX_TRAFFIC_POLICIES`], `relays` past
+/// [`MAX_RELAYS`] and `ingress_points` past [`MAX_INGRESS_POINTS`] — and every other map
+/// carries at most one entry per LIVE resource, so no caller can grow this store without
+/// limit. The `ClientToken` maps are what make that claim need keeping rather than merely
+/// stating: a token is recorded against the resource its create minted, so a delete that frees
+/// the resource drops it again ([`ComAmazonawsMailmanagerMailmanagersvcState::prune_idempotency_tokens`],
+/// which every delete calls, beside the archive-side pruning
+/// [`ComAmazonawsMailmanagerMailmanagersvcState::purge_permanently_deleted`] does when an
+/// archive's window elapses). A create/delete cycle therefore leaves nothing resident behind
+/// it, whatever token a caller chose.
 #[derive(Debug, Default)]
 pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// Archives by `ArchiveId`.
@@ -1704,6 +1767,52 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
 }
 
 impl ComAmazonawsMailmanagerMailmanagersvcState {
+    /// Drop every recorded `ClientToken` whose resource this store no longer holds.
+    ///
+    /// A token is recorded only against a create that SUCCEEDED, so it names exactly one
+    /// resource; once that resource is gone the token names nothing, and answering a later
+    /// retry with the id of a resource nothing can resolve is not an outcome the first call
+    /// had. Pruning by LIVENESS rather than by the id a caller just deleted is what makes the
+    /// store's bound hold as a property of the data rather than of each delete handler
+    /// remembering to say it: after this call every token map carries at most one entry per
+    /// live resource, and the live maps are themselves capped by the per-resource quotas
+    /// ([`MAX_RULE_SETS`] and the rest), so repeated create/delete cycles cannot grow the
+    /// process.
+    ///
+    /// Called by every delete of this service. The archive side is pruned the same way when an
+    /// archive's pending-deletion window elapses ([`Self::purge_permanently_deleted`]), and an
+    /// import job outlives the address list it was created for by design (the job keeps naming
+    /// a list that no longer resolves), so its token is kept for exactly as long as the job is.
+    pub fn prune_idempotency_tokens(&mut self) {
+        let Self {
+            archives,
+            idempotency,
+            address_lists,
+            address_list_idempotency,
+            import_jobs,
+            import_job_idempotency,
+            rule_sets,
+            rule_set_idempotency,
+            traffic_policies,
+            traffic_policy_idempotency,
+            relays,
+            relay_idempotency,
+            ingress_points,
+            ingress_point_idempotency,
+            ..
+        } = self;
+        idempotency.retain(|_, create| archives.contains_key(&create.resource_id));
+        address_list_idempotency
+            .retain(|_, create| address_lists.contains_key(&create.resource_id));
+        import_job_idempotency.retain(|_, create| import_jobs.contains_key(&create.resource_id));
+        rule_set_idempotency.retain(|_, create| rule_sets.contains_key(&create.resource_id));
+        traffic_policy_idempotency
+            .retain(|_, create| traffic_policies.contains_key(&create.resource_id));
+        relay_idempotency.retain(|_, create| relays.contains_key(&create.resource_id));
+        ingress_point_idempotency
+            .retain(|_, create| ingress_points.contains_key(&create.resource_id));
+    }
+
     /// Materialise the removals the clock already owes: drop every archive whose
     /// pending-deletion window has elapsed, along with its name and idempotency index
     /// entries.

@@ -147,13 +147,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A rule set this store no longer holds is already in the state the delete asks
         // for: this operation is `@idempotent` and models no not-found error, so there is
         // nothing to report about an id that names none.
-        if let Some(record) = store.rule_sets.remove(&input.rule_set_id) {
+        if store.rule_sets.remove(&input.rule_set_id).is_some() {
             // A `ClientToken` recorded for this create names a rule set that no longer
             // exists, so it is dropped with it: a later retry carrying that token must not
-            // be answered with the id of a rule set nothing can resolve.
-            store
-                .rule_set_idempotency
-                .retain(|_, create| create.resource_id != record.rule_set_id);
+            // be answered with the id of a rule set nothing can resolve. Pruned by liveness,
+            // so the store's bound holds whatever else has been deleted since
+            // ([`crate::state::ComAmazonawsMailmanagerMailmanagersvcState::prune_idempotency_tokens`]).
+            store.prune_idempotency_tokens();
         }
 
         Ok(DeleteRuleSetOutput {})

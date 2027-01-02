@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTrafficPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTrafficPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTrafficPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: a PARTIAL update of the stored traffic policy — every member the request
+//! carries replaces the stored one and every member it omits is left exactly as it was — so the
+//! `GetTrafficPolicy` that follows reports what this call stored. A `PolicyStatements` list
+//! replaces the stored list wholesale, the empty list included, because the member IS the
+//! policy's list of statements rather than an addition to it. A `TrafficPolicyId` this service
+//! holds no policy under is refused with the modelled `ResourceNotFoundException`, in the
+//! sentence this service states that class in for a traffic policy
+//! (`crate::state::traffic_policy_not_found_message`), and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +146,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTrafficPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTrafficPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTrafficPolicy"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the service is always mounted on the shared
+            // `InMemoryEngine`. Answered with the modelled `ValidationException` rather than a
+            // 501, which would claim the operation is unwritten.
+            return Err(UpdateTrafficPolicyErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
+                },
+            )
+            .into());
+        };
+
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // The policy has to exist for there to be anything to update: the modelled
+        // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is what
+        // says the named one does not. Resolved BEFORE anything is written, so a refused
+        // request changes nothing.
+        let Some(record) = store.traffic_policies.get_mut(&input.traffic_policy_id) else {
+            return Err(UpdateTrafficPolicyErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::traffic_policy_not_found_message(
+                        &input.traffic_policy_id,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // "Update attributes of an already provisioned traffic policy resource": each member
+        // the request CARRIES replaces the stored one, and each member it omits is left where
+        // it was — so a caller may change one attribute without restating the rest.
+        if let Some(traffic_policy_name) = input.traffic_policy_name {
+            record.traffic_policy_name = traffic_policy_name;
+        }
+        // "The list of conditions to be updated for filtering email traffic": the member is the
+        // policy's whole statement list, so a list the request carries REPLACES the stored one
+        // — the empty list included, which leaves a policy with no statement at all — and the
+        // submitted order is kept, because a statement's position is part of the policy.
+        if let Some(policy_statements) = input.policy_statements {
+            record.policy_statements = policy_statements;
+        }
+        if let Some(default_action) = input.default_action {
+            record.default_action = default_action;
+        }
+        if let Some(max_message_size_bytes) = input.max_message_size_bytes {
+            record.max_message_size_bytes = Some(max_message_size_bytes);
+        }
+        record.last_updated_at_millis = crate::state::bump_millis(record.last_updated_at_millis, now);
+
+        Ok(UpdateTrafficPolicyOutput {})
     }
 }

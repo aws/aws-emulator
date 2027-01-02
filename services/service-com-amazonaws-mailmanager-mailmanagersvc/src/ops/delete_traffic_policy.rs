@@ -150,7 +150,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The policy has to exist for there to be anything to delete: the modelled
         // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is
         // what says the named one does not.
-        let Some(record) = store.traffic_policies.remove(&input.traffic_policy_id) else {
+        let Some(_record) = store.traffic_policies.remove(&input.traffic_policy_id) else {
             return Err(DeleteTrafficPolicyErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: Some(crate::state::traffic_policy_not_found_message(
@@ -163,10 +163,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A `ClientToken` recorded for this create names a policy that no longer exists, so
         // it is dropped with it: a later retry carrying that token must not be answered with
-        // the id of a policy nothing can resolve.
-        store
-            .traffic_policy_idempotency
-            .retain(|_, create| create.resource_id != record.traffic_policy_id);
+        // the id of a policy nothing can resolve. Pruned by liveness, so the store's bound holds
+        // whatever else has been deleted since
+        // ([`crate::state::ComAmazonawsMailmanagerMailmanagersvcState::prune_idempotency_tokens`]).
+        store.prune_idempotency_tokens();
 
         Ok(DeleteTrafficPolicyOutput {})
     }
