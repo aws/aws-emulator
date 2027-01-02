@@ -17,6 +17,11 @@
 //! `Deny` from either refuses — including a bucket policy that denies the role while the role's
 //! own policy allows it — and a write neither allows falls to the implicit deny.
 //!
+//! The check belongs to EVERY writer of a recording config, not to the create alone: an update
+//! that moves the config onto another prefix is established the same way, and the object it
+//! leaves is an empty one — a listing reports size 0 — because the write establishes access and
+//! stores no content.
+//!
 //! This suite lives here because the rule spans three services over one engine: the role and
 //! its permissions are created through IAM's own `CreateRole` and `PutRolePolicy`, the bucket
 //! and its policy through S3's own `CreateBucket` and `PutBucketPolicy`, and what Ground
@@ -92,6 +97,16 @@ fn deny_role_write(role_arn: &str, resource: &str) -> String {
 
 /// `GET /<bucket>?list-type=2` — `ListObjectsV2`, answering every key the bucket holds.
 async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
+    listed_objects(router, bucket)
+        .await
+        .into_iter()
+        .map(|(key, _size)| key)
+        .collect()
+}
+
+/// Every object the bucket holds, each with the SIZE the object store reports for it, which is
+/// how an account sees that the check write stored no content.
+async fn listed_objects(router: &MultiServiceRouter, bucket: &str) -> Vec<(String, u64)> {
     let request = http::Request::builder()
         .method("GET")
         .uri(format!(
@@ -114,10 +129,17 @@ async fn object_keys(router: &MultiServiceRouter, bucket: &str) -> Vec<String> {
         status, 200,
         "ListObjectsV2 {bucket:?}: expected the listing to be answered, got {status}: {body}"
     );
-    body.split("<Key>")
-        .skip(1)
-        .filter_map(|entry| entry.split("</Key>").next())
-        .map(str::to_string)
+    crate::query_wire::blocks_of(&body, "Contents")
+        .into_iter()
+        .map(|entry| {
+            let key = crate::query_wire::element(entry, "Key");
+            let size = crate::query_wire::element(entry, "Size")
+                .parse::<u64>()
+                .unwrap_or_else(|error| {
+                    panic!("the listing reports a numeric size for {key:?}: {error}")
+                });
+            (key, size)
+        })
         .collect()
 }
 
@@ -161,15 +183,6 @@ async fn harness(grant: Option<&str>) -> (MultiServiceRouter, String) {
     (router, role_arn)
 }
 
-/// An `s3RecordingConfig` recording to this suite's bucket under `prefix`.
-fn recording_under(role_arn: &str, prefix: &str) -> Value {
-    json!({"s3RecordingConfig": {
-        "bucketArn": format!("arn:aws:s3:::{BUCKET}"),
-        "roleArn": role_arn,
-        "prefix": prefix,
-    }})
-}
-
 /// `CreateConfig` for a recording config under `prefix`.
 async fn create_recording_config(
     router: &MultiServiceRouter,
@@ -181,7 +194,7 @@ async fn create_recording_config(
         router,
         "POST",
         "/config",
-        Some(json!({"name": name, "configData": recording_under(role_arn, prefix)})),
+        Some(json!({"name": name, "configData": recording_to(role_arn, Some(prefix))})),
     )
     .await
 }
@@ -366,6 +379,189 @@ async fn the_permissions_in_force_decide_whether_a_recording_config_is_stored() 
                     "case {case:?}: a refused create stores no config, got {listed}"
                 );
             }
+        }
+    }
+}
+
+/// An `s3RecordingConfig` recording to this suite's bucket under `prefix` — the one place this
+/// suite builds that shape — and one recording at the bucket ROOT when the config names no
+/// prefix at all (the member is optional).
+fn recording_to(role_arn: &str, prefix: Option<&str>) -> Value {
+    let mut recording = json!({
+        "bucketArn": format!("arn:aws:s3:::{BUCKET}"),
+        "roleArn": role_arn,
+    });
+    if let Some(prefix) = prefix {
+        recording["prefix"] = json!(prefix);
+    }
+    json!({ "s3RecordingConfig": recording })
+}
+
+/// The `prefix` the config at `path` records under, as a read of the config answers it.
+async fn prefix_in_force(router: &MultiServiceRouter, path: &str) -> Option<String> {
+    let (status, read_back) = groundstation(router, "GET", path, None).await;
+    assert_eq!(
+        status, 200,
+        "reading {path:?}: expected the stored config to be readable, got {status} with \
+         {read_back}"
+    );
+    read_back["configData"]["s3RecordingConfig"]["prefix"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// RULE: the access check belongs to every writer of a recording config, so an UPDATE that moves
+/// the config onto another destination is established the same way a create is — the write is
+/// made under the permissions in force and the config is stored only once it went through, and a
+/// withheld write refuses the update with the fixed `s3:PutObject` sentence, leaving the bucket
+/// and the stored config exactly as they were. Each check leaves one EMPTY object: a listing
+/// reports size 0 for every one of them.
+///
+/// The rows differ along what the rule generalises over — where the new prefix stands relative to
+/// the one grant the role carries (inside it, outside it, a sibling the wildcard does not cover,
+/// none at all), how it is written (plain, with a trailing separator, templated) — driven in
+/// sequence over ONE config, so what each row leaves behind is what the next row is judged
+/// against.
+#[tokio::test]
+async fn an_update_is_held_to_the_access_check_and_changes_nothing_when_refused() {
+    // The role may write under this one prefix of the bucket and nowhere else.
+    let (router, role_arn) = harness(Some(&format!("arn:aws:s3:::{BUCKET}/granted/*"))).await;
+
+    let created_prefix = "granted/first";
+    let (status, created) =
+        create_recording_config(&router, "recording", &role_arn, created_prefix).await;
+    assert_eq!(
+        status, 200,
+        "case setup: a permitted destination must be stored, got {status} with {created}"
+    );
+    let path = format!(
+        "/config/s3-recording/{}",
+        created["configId"].as_str().expect("a minted config id")
+    );
+    let mut written = object_keys(&router, BUCKET).await;
+    assert_eq!(
+        written.len(),
+        1,
+        "case setup: expected the create's one check object, got {written:?}"
+    );
+
+    // (case, the prefix the update records under, what that earns)
+    let rows: &[(&str, Option<&str>, Expected)] = &[
+        (
+            "to a prefix the role's grant does not cover",
+            Some("outside"),
+            Expected::Refused,
+        ),
+        (
+            "to another prefix the grant covers",
+            Some("granted/second"),
+            Expected::Stored,
+        ),
+        (
+            "to a templated prefix under the grant",
+            Some("granted/{year}/{month}/{day}"),
+            Expected::Stored,
+        ),
+        (
+            "to a sibling prefix the grant's wildcard does not cover",
+            Some("granted-elsewhere/raw"),
+            Expected::Refused,
+        ),
+        (
+            "to no prefix at all, recording at the bucket root",
+            None,
+            Expected::Refused,
+        ),
+        (
+            "back under the grant, written with a trailing separator",
+            Some("granted/third/"),
+            Expected::Stored,
+        ),
+    ];
+
+    let mut in_force = Some(created_prefix.to_string());
+    for (case, prefix, expected) in rows {
+        let (status, payload) = groundstation(
+            &router,
+            "PUT",
+            &path,
+            Some(json!({
+                "name": "recording",
+                "configData": recording_to(&role_arn, *prefix),
+            })),
+        )
+        .await;
+        let listed = listed_objects(&router, BUCKET).await;
+        let keys: Vec<String> = listed.iter().map(|(key, _)| key.clone()).collect();
+
+        match expected {
+            Expected::Stored => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a permitted write must store the update, got {status} with \
+                     {payload}"
+                );
+                assert_eq!(
+                    keys.len(),
+                    written.len() + 1,
+                    "case {case:?}: expected this update's own check object beside {written:?}, \
+                     got {keys:?}"
+                );
+                let fresh: Vec<&String> =
+                    keys.iter().filter(|key| !written.contains(key)).collect();
+                assert_eq!(
+                    fresh.len(),
+                    1,
+                    "case {case:?}: expected exactly one new object, got {fresh:?}"
+                );
+                let fresh = fresh[0];
+                assert!(
+                    fresh.starts_with("granted/")
+                        && fresh.contains(ACCESS_CHECK_MARKER)
+                        && !fresh.contains('{'),
+                    "case {case:?}: expected the check object under the expanded prefix, got \
+                     {fresh:?}"
+                );
+                written = keys.clone();
+                in_force = prefix.map(str::to_string);
+            }
+            Expected::Refused => {
+                assert_eq!(
+                    status, 431,
+                    "case {case:?}: expected HTTP 431, got {status} with {payload}"
+                );
+                assert_eq!(
+                    error_code_of(&payload),
+                    INVALID_PARAMETER,
+                    "case {case:?}: expected {INVALID_PARAMETER}, got {payload}"
+                );
+                assert_eq!(
+                    message_of(&payload),
+                    WRITE_DENIED,
+                    "case {case:?}: expected {WRITE_DENIED:?}, got {payload}"
+                );
+                assert_eq!(
+                    keys, written,
+                    "case {case:?}: a refused update writes nothing, expected {written:?}, got \
+                     {keys:?}"
+                );
+            }
+        }
+
+        // Whatever the row earned, the config records where the last WRITE that went through
+        // left it.
+        let reported = prefix_in_force(&router, &path).await;
+        assert_eq!(
+            reported, in_force,
+            "case {case:?}: expected the config to record under {in_force:?}, got {reported:?}"
+        );
+        // Every check object is an empty one: the write establishes access and stores no
+        // content.
+        for (key, size) in &listed {
+            assert_eq!(
+                *size, 0,
+                "case {case:?}: expected the check object {key:?} to be empty, got {size} bytes"
+            );
         }
     }
 }
