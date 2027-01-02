@@ -22,11 +22,10 @@
 //! `GroupName` is "the name of the group to which the target environments
 //! belong. Specify a group name only if the environment name defined in each
 //! target environment's manifest ends with a + (plus) character": such a name is
-//! a TEMPLATE for a per-group environment name rather than a name
-//! ([`is_group_name_template`]), and the group name the request carries
-//! completes it ([`composed_environment_name`]) — the completion every operation
-//! that names an environment through a manifest instead of through its own
-//! `EnvironmentName` parameter performs.
+//! a TEMPLATE for a per-group environment name rather than a name, and the group
+//! name the request carries completes it ([`composed_environment_name`]) — the
+//! completion every operation that names an environment through a manifest
+//! instead of through its own `EnvironmentName` parameter performs.
 //!
 //! Split out of [`super`], which holds the store the environments live in; the
 //! record a launch from a manifest produces is
@@ -148,39 +147,6 @@ pub fn environment_manifest(bundle: &ApplicationBundle) -> Option<EnvironmentMan
         option_settings: manifest_option_settings(manifest),
         links: manifest_links(manifest),
     })
-}
-
-/// Whether `manifest_name` is a TEMPLATE for a per-group environment name
-/// rather than the name of an environment: "specify a group name only if the
-/// environment name defined in each target environment's manifest ends with a +
-/// (plus) character", so a name ending in that placeholder is one a group would
-/// have to complete and names no environment on its own.
-pub fn is_group_name_template(manifest_name: &str) -> bool {
-    manifest_name.ends_with(GROUP_NAME_PLACEHOLDER)
-}
-
-/// Whether a composition that names the group `group_name` creates or updates
-/// the environment the manifest name `manifest_name` declares.
-///
-/// `ComposeEnvironmentsMessage$GroupName` is "the name of the group to which the
-/// TARGET ENVIRONMENTS belong. Specify a group name only if the environment name
-/// defined in each target environment's manifest ends with a + (plus)
-/// character", so the environments of a GROUP are exactly the ones a request
-/// names a group for and the ones a manifest declares through the placeholder
-/// that group completes ([`is_group_name_template`]). Elastic Beanstalk no
-/// longer creates or updates those: a composition whose target environments are
-/// a group's answers with no environment at all rather than composing one, which
-/// is what the recorded answer to a grouped manifest set carries — an empty
-/// `Environments` list and no environment in the account.
-///
-/// A composition that names no group, out of manifests that each declare a
-/// COMPLETE environment name, composes the environment each of them names; that
-/// is the manifest path the service still serves. Naming an environment through a
-/// manifest is otherwise unaffected: `CreateEnvironment` and `UpdateEnvironment`
-/// still complete a declared placeholder with the group they are given
-/// ([`composed_environment_name`]), because neither composes a group.
-pub fn composition_targets_manifest(manifest_name: &str, group_name: Option<&str>) -> bool {
-    group_name.is_none_or(str::is_empty) && !is_group_name_template(manifest_name)
 }
 
 /// The name an environment launched from `manifest_name` carries where the

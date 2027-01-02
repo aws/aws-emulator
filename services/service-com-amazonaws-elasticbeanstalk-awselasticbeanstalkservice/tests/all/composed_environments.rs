@@ -25,8 +25,8 @@
 //! one call names, whether a label is repeated, which tier the manifests of one
 //! call declare (one tier, or a web-server component beside a worker one), and
 //! whether a manifest declares links to the other environments it runs beside.
-//! What a composition does NOT compose — the environments of a GROUP — is the
-//! `composed_group_withdrawal` suite's rule.
+//! How a request's `GroupName` completes the name a manifest declares through
+//! the group placeholder is the `composed_group_names` suite's rule.
 //!
 //! This file owns the manifest writer, the version upload and the composition call
 //! the other `composed_*` suites share. The harness (the router, the form encoder,
@@ -365,11 +365,10 @@ fn rows() -> Vec<Row> {
             composed: &["ce-twice"],
         },
         Row {
-            // The environments of a GROUP are not composed: the request names a
-            // group, so neither manifest's environment is one this service
-            // creates or updates and the call composes nothing — the rule the
-            // `composed_group_withdrawal` suite holds over the whole set of
-            // grouped requests.
+            // A group named beside manifests whose environment names are
+            // COMPLETE: there is no placeholder for the group to complete, so
+            // each environment is composed under the name its manifest wrote —
+            // the completion itself is the `composed_group_names` suite's rule.
             case: "a group name beside manifests naming complete environments",
             manifests: &[
                 ("ce-v-ungrouped", "ce-ungrouped", WEB_SERVER_TIER, &[]),
@@ -378,7 +377,7 @@ fn rows() -> Vec<Row> {
             group_name: Some("dev"),
             labels: &["ce-v-ungrouped", "ce-v-unjoined"],
             requested: &["ce-ungrouped", "ce-unjoined"],
-            composed: &[],
+            composed: &["ce-ungrouped", "ce-unjoined"],
         },
     ]
 }

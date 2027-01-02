@@ -10,15 +10,13 @@
 //! names is resolved to the environment manifest in that version's source
 //! bundle (`crate::state::environment_manifest`), and the environment that
 //! manifest describes is LAUNCHED under the name it declares
-//! (`crate::state::composed_environment_name`). What it does NOT compose is the
-//! environments of a GROUP: `GroupName` is "the name of the group to which the
-//! target environments belong. Specify a group name only if the environment name
-//! defined in each target environment's manifest ends with a + (plus)
-//! character", so a request that names a group, and a manifest that declares its
-//! environment name through the placeholder such a group completes, both name an
-//! environment of a group — which this service no longer creates or updates, so
-//! nothing is composed from that manifest and nothing is reported for it
-//! (`crate::state::composition_targets_manifest`). A label
+//! (`crate::state::composed_environment_name`). `GroupName` is "the name of the
+//! group to which the target environments belong. Specify a group name only if
+//! the environment name defined in each target environment's manifest ends with
+//! a + (plus) character", so a manifest name ending in that placeholder is a
+//! per-group TEMPLATE the request's group completes: the same manifest set
+//! composed under two groups is two sets of environments, one per group, each
+//! named by its manifest with the placeholder replaced by that group. A label
 //! whose manifest names an
 //! environment this Region already holds UPDATES that environment instead,
 //! deploying the version the label names to it — which is why composing the
@@ -369,20 +367,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
                     NO_VALID_APPLICATION_VERSION,
                 ));
             };
-            // "The name of the group to which the TARGET ENVIRONMENTS belong.
-            // Specify a group name only if the environment name defined in each
-            // target environment's manifest ends with a + (plus) character": the
-            // environments of a group are the ones a request names a group for
-            // and the ones a manifest declares through the placeholder that
-            // group completes, and this service no longer creates or updates
-            // those — so such a manifest composes no environment and is reported
-            // as none (`crate::state::composition_targets_manifest`).
-            if !crate::state::composition_targets_manifest(
-                manifest.environment_name.as_deref().unwrap_or_default(),
-                input.group_name.as_deref(),
-            ) {
-                continue;
-            }
             // "A group of environments that each run a SEPARATE COMPONENT of a
             // single application": a component is one ENVIRONMENT, so two
             // labels whose manifests declare one environment name name one

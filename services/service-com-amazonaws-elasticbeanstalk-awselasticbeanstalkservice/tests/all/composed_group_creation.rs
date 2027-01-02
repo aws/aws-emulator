@@ -13,8 +13,9 @@
 //! InvalidParameterValue error" (`CreateEnvironmentMessage$EnvironmentName`).
 //!
 //! The rows span the components of one application, each naming the environment
-//! it describes in full. The environments of a GROUP are composed by nothing —
-//! the `composed_group_withdrawal` suite's rule — so no row here names one.
+//! it describes in full. A name a manifest declares through the group
+//! placeholder is completed by the request's `GroupName` — the
+//! `composed_group_names` suite's rule — so no row here names one.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form

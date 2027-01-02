@@ -1,30 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ComposeEnvironments` composes NO environment of a GROUP, driven end to end
+//! `ComposeEnvironments` composes the environments of a GROUP, driven end to end
 //! over the service's awsQuery HTTP surface.
 //!
 //! The rule under test: `ComposeEnvironmentsMessage$GroupName` is "the name of
 //! the group to which the TARGET ENVIRONMENTS belong. Specify a group name only
 //! if the environment name defined in each target environment's manifest ends
-//! with a + (plus) character", so the environments of a group are exactly the
-//! ones a request names a group for and the ones a manifest declares through the
-//! placeholder that group completes. Elastic Beanstalk no longer creates or
-//! updates those: such a call is SERVED — `200`, since the operation models no
-//! error for it (`InsufficientPrivilegesException`/403 and
-//! `TooManyEnvironmentsException`/400 are its only modelled failures, neither of
-//! which a well-formed call naming processed versions meets) — and it answers an
-//! EMPTY `Environments` list, leaving the account holding no environment the
-//! manifests named. A composition out of manifests that each name a COMPLETE
-//! environment, with no group, still composes one environment per manifest:
-//! that is this suite's control, and the `composed_environments` suite's rule.
+//! with a + (plus) character", so a manifest name ending in that placeholder is
+//! a per-group TEMPLATE the request's group COMPLETES, and the call still does
+//! what the operation is documented to do — "create or update a group of
+//! environments that each run a separate component of a single application" —
+//! for every component it resolves: it answers `200` with one
+//! `EnvironmentDescription` per manifest, named by that manifest with the
+//! placeholder replaced by the group, and leaves each of those environments
+//! standing for `DescribeEnvironments`.
 //!
-//! The rows span what makes a call a grouped one: a request naming a group
-//! beside manifests that name complete environments, manifests declaring the
-//! group placeholder with a group naming them, the same manifests under another
-//! group, a placeholder-declaring manifest with no group at all, a one-manifest
-//! call, and a two-tier linked manifest set — plus the ungrouped control, so a
-//! call that composes nothing cannot pass as working by composing nothing for
-//! everybody.
+//! The rows span what the group decides: a request naming a group beside
+//! manifests that name complete environments, a manifest declaring the
+//! placeholder under its group, the SAME manifest under another group (another
+//! environment, so one manifest set serves two groups), a placeholder-declaring
+//! manifest with no group to complete it, and a two-tier linked manifest set
+//! under its group — plus the ungrouped control, so the group completion is
+//! read on names that differ from the manifest's own.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns; the harness (the router, the form
@@ -60,15 +57,14 @@ type ManifestRow = (
 );
 
 /// One row of the table: the manifests it uploads, the group the request names,
-/// the labels it carries, the environment names those manifests would ask for,
-/// and which of them the call composes — empty for every grouped row, since the
-/// environments of a group are composed by nothing.
+/// the labels it carries, and the environment names the call must compose —
+/// written out as literal data rather than recomputed from the service, since
+/// what the row asserts is the completed name itself.
 struct Row {
     case: &'static str,
     manifests: &'static [ManifestRow],
     group_name: Option<&'static str>,
     labels: &'static [&'static str],
-    named: &'static [&'static str],
     composed: &'static [&'static str],
 }
 
@@ -76,7 +72,7 @@ fn rows() -> Vec<Row> {
     vec![
         Row {
             // The control: no group, and every manifest names a complete
-            // environment — the manifest path the service still composes.
+            // environment, so each name is composed as the manifest wrote it.
             case: "the control: no group, complete environment names",
             manifests: &[
                 ("cgw-v-kept", "cgw-kept", WEB_SERVER_TIER, &[]),
@@ -84,50 +80,48 @@ fn rows() -> Vec<Row> {
             ],
             group_name: None,
             labels: &["cgw-v-kept", "cgw-v-held"],
-            named: &["cgw-kept", "cgw-held"],
             composed: &["cgw-kept", "cgw-held"],
         },
         Row {
-            case: "a group named beside complete environment names",
+            // A group named beside a COMPLETE environment name: there is no
+            // placeholder for the group to complete, so the name stands as the
+            // manifest wrote it.
+            case: "a group named beside a complete environment name",
             manifests: &[("cgw-v-plain", "cgw-plain", None, &[])],
             group_name: Some("dev"),
             labels: &["cgw-v-plain"],
-            named: &["cgw-plain"],
-            composed: &[],
+            composed: &["cgw-plain"],
         },
         Row {
             case: "one manifest declaring the group placeholder, under its group",
             manifests: &[("cgw-v-solo", "cgw-solo+", None, &[])],
             group_name: Some("dev"),
             labels: &["cgw-v-solo"],
-            named: &["cgw-solo-dev"],
-            composed: &[],
+            composed: &["cgw-solo-dev"],
         },
         Row {
-            // The same manifest under ANOTHER group asks for another name, and
-            // that environment is composed by nothing either.
+            // The same manifest under ANOTHER group asks for another name, so
+            // one manifest set composes one environment per group rather than
+            // colliding on a single name.
             case: "the same manifest under another group",
             manifests: &[],
             group_name: Some("prod"),
             labels: &["cgw-v-solo"],
-            named: &["cgw-solo-prod"],
-            composed: &[],
+            composed: &["cgw-solo-prod"],
         },
         Row {
-            // A manifest declaring the placeholder names an environment of a
-            // group whatever the request says, so a call naming no group
-            // composes it no more than a grouped one does.
+            // A request that names no group has no group to complete the
+            // placeholder with, so the name is the manifest's stem.
             case: "a manifest declaring the group placeholder, with no group named",
             manifests: &[],
             group_name: None,
             labels: &["cgw-v-solo"],
-            named: &["cgw-solo"],
-            composed: &[],
+            composed: &["cgw-solo"],
         },
         Row {
             // The two-tier, linked manifest set a client composes a group from:
             // a web-server component linked to a worker one, both named through
-            // the placeholder.
+            // the placeholder and both completed by the group.
             case: "a two-tier linked manifest set under its group",
             manifests: &[
                 (
@@ -140,22 +134,7 @@ fn rows() -> Vec<Row> {
             ],
             group_name: Some("dev"),
             labels: &["cgw-v-front", "cgw-v-worker"],
-            named: &["cgw-front-dev", "cgw-worker-dev"],
-            composed: &[],
-        },
-        Row {
-            // A grouped call beside a manifest naming a complete environment:
-            // the group makes every one of its target environments one nothing
-            // composes, so the complete name is not composed either.
-            case: "a grouped call mixing a placeholder name and a complete one",
-            manifests: &[
-                ("cgw-v-mixed-a", "cgw-mixed-a+", None, &[]),
-                ("cgw-v-mixed-b", "cgw-mixed-b", None, &[]),
-            ],
-            group_name: Some("dev"),
-            labels: &["cgw-v-mixed-a", "cgw-v-mixed-b"],
-            named: &["cgw-mixed-a-dev", "cgw-mixed-b"],
-            composed: &[],
+            composed: &["cgw-front-dev", "cgw-worker-dev"],
         },
     ]
 }
@@ -188,13 +167,13 @@ async fn described_by_names(emulator: &Emulator, case: &str, names: &[&str]) -> 
     described
 }
 
-/// RULE: every grouped composition is served `200` with an empty `Environments`
-/// list and leaves the names its manifests asked for standing for nobody, while
-/// the ungrouped control composes one environment per manifest.
+/// RULE: every composition is served `200` and composes one environment per
+/// manifest it resolved, under the name that manifest declares with the group
+/// placeholder completed by the request's `GroupName`.
 #[tokio::test]
-async fn a_grouped_composition_composes_no_environment() {
+async fn a_grouped_composition_composes_one_environment_per_manifest() {
     // ONE emulator for the whole table: the last assertion is that the account
-    // holds exactly what the control composed and nothing the grouped rows named.
+    // holds exactly the environments the rows composed and no other.
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, "the table's application").await;
     let stack = SOLUTION_STACK.as_str().to_string();
@@ -231,9 +210,9 @@ async fn a_grouped_composition_composes_no_environment() {
             composed.body
         );
 
-        // And the account holds an environment under exactly the names the call
-        // composed: a name a grouped call named answers to nothing at all.
-        let after = described_by_names(&emulator, case, row.named).await;
+        // And the account holds an environment under exactly those names: the
+        // composition wrote the record every later read of it reads.
+        let after = described_by_names(&emulator, case, row.composed).await;
         let mut held = composed_environment_names(&after);
         held.sort();
         let mut expected: Vec<String> =
@@ -241,15 +220,14 @@ async fn a_grouped_composition_composes_no_environment() {
         expected.sort();
         assert_eq!(
             held, expected,
-            "case {case:?}: expected the account to hold {expected:?} of the names {:?}, got \
-             {held:?} and body {}",
-            row.named, after.body
+            "case {case:?}: expected the account to hold {expected:?}, got {held:?} and body {}",
+            after.body
         );
         composed_so_far.extend(expected);
     }
 
-    // Over the whole table: the application holds what the control composed and
-    // nothing else, so no grouped row left an environment behind.
+    // Over the whole table: the application holds one environment per manifest
+    // the rows composed, so no row composed a second environment under a name.
     let (_environments, described) =
         described_environments(&emulator, "the application's environments").await;
     let mut held = composed_environment_names(&described);
@@ -257,8 +235,93 @@ async fn a_grouped_composition_composes_no_environment() {
     composed_so_far.sort();
     assert_eq!(
         held, composed_so_far,
-        "case \"the application's environments\": expected the application to hold only the \
-         environments the ungrouped control composed, got body {}",
+        "case \"the application's environments\": expected the application to hold exactly the \
+         environments the table composed, got body {}",
+        described.body
+    );
+}
+
+/// RULE, per group: the environment a grouped composition names is keyed on the
+/// COMPLETED name, so composing one manifest set twice under one group updates
+/// the environment the first call launched — one `EnvironmentId` for that name —
+/// while the same set under another group is an environment of its own.
+#[tokio::test]
+async fn composing_one_group_twice_keeps_one_environment_id() {
+    let case = "one grouped manifest composed twice";
+    let emulator = Emulator::with_object_storage();
+    given_application(&emulator, case).await;
+    let stack = SOLUTION_STACK.as_str().to_string();
+    given_version(
+        &emulator,
+        case,
+        "cgi-v-front",
+        &[(
+            "env.yaml",
+            &manifest("cgi-front+", Some(&stack), None, &[], &[]),
+        )],
+    )
+    .await;
+
+    let first = compose(&emulator, Some("dev"), &["cgi-v-front"]).await;
+    let again = compose(&emulator, Some("dev"), &["cgi-v-front"]).await;
+    let other = compose(&emulator, Some("prod"), &["cgi-v-front"]).await;
+    for (answer, group) in [(&first, "dev"), (&again, "dev"), (&other, "prod")] {
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200 from the composition under {group:?}, got {} and \
+             body {}",
+            answer.status, answer.body
+        );
+    }
+    assert_eq!(
+        (
+            composed_environment_names(&first),
+            composed_environment_names(&again),
+            composed_environment_names(&other),
+        ),
+        (
+            vec!["cgi-front-dev".to_string()],
+            vec!["cgi-front-dev".to_string()],
+            vec!["cgi-front-prod".to_string()],
+        ),
+        "case {case:?}: expected the group to complete the manifest name on every call, got \
+         bodies {} | {} | {}",
+        first.body,
+        again.body,
+        other.body
+    );
+
+    let first_id = first.value("Environments/member/EnvironmentId");
+    assert!(
+        first_id.is_some_and(|id| !id.is_empty()),
+        "case {case:?}: expected the composition to report an EnvironmentId, got body {}",
+        first.body
+    );
+    assert_eq!(
+        again.value("Environments/member/EnvironmentId"),
+        first_id,
+        "case {case:?}: expected the second composition of the group to report the environment \
+         the first one launched, got body {}",
+        again.body
+    );
+    assert_ne!(
+        other.value("Environments/member/EnvironmentId"),
+        first_id,
+        "case {case:?}: expected another group to carry an environment of its own, got body {}",
+        other.body
+    );
+
+    // The account holds one environment per group, not one per call.
+    let (_environments, described) = described_environments(&emulator, case).await;
+    let mut held = composed_environment_names(&described);
+    held.sort();
+    assert_eq!(
+        held,
+        vec![
+            "cgi-front-dev".to_string(),
+            "cgi-front-prod".to_string()
+        ],
+        "case {case:?}: expected one environment per group, got body {}",
         described.body
     );
 }
