@@ -41,9 +41,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::ops::types::{Requirement, Task};
+use crate::ops::types::{AssessmentJournalRecord, Requirement, Task};
 use crate::state::control_decisions::{self, ControlDecisions, ControlStatus};
 use crate::state::evidence;
+use crate::state::journal;
 use crate::state::{Project, StoredEnvironment};
 
 /// The event that started an assessment a `StartAssessment` call began.
@@ -221,6 +222,13 @@ pub struct StoredAssessment {
     pub outcome_percentage: Option<f32>,
     /// The outcome of each requirement the run scored — empty until the run produced them.
     pub requirement_outcomes: Vec<RequirementOutcome>,
+    /// "The identifier of the agent invocation that produced the record"
+    /// (`AssessmentJournalRecord$invocationId`) — this record's own run of this control, which every
+    /// record of its journal carries.
+    pub invocation_id: String,
+    /// The journal this run has written so far, in the order it wrote it
+    /// ([`crate::state::journal`]).
+    pub journal: Vec<AssessmentJournalRecord>,
     /// "The detailed result of the assessment" (`GetAssessmentOutput$result`), as the run that
     /// produced the outcomes above counted them — `None` until the run has produced an outcome at
     /// all.
@@ -236,12 +244,19 @@ impl StoredAssessment {
         self.finishes_at.is_some_and(|due| now >= due)
     }
 
-    /// Record what the run found, which is what every later read of it reports.
-    pub fn finish(&mut self, scored: ScoredControl, at: ::aws_smithy_types::DateTime) {
+    /// Record what the run found, which is what every later read of it reports, and append the
+    /// trace of the phases that produced it to this run's journal.
+    pub fn finish(
+        &mut self,
+        scored: ScoredControl,
+        at: ::aws_smithy_types::DateTime,
+        journal: Vec<AssessmentJournalRecord>,
+    ) {
         self.result = Some(assessment_result(&scored));
         self.status = scored.status;
         self.outcome_percentage = scored.outcome_percentage;
         self.requirement_outcomes = scored.requirement_outcomes;
+        self.journal.extend(journal);
         self.updated_at = at;
         self.finishes_at = None;
     }
@@ -295,6 +310,10 @@ impl Project {
                 &started.control_id,
                 &started.assessment_id,
             );
+            // Each control of a run is evaluated on its own, so each is its own agent invocation —
+            // and the run having begun, the first phase of that invocation has begun with it.
+            let invocation_id = journal::invocation_id(started.sequence);
+            let journal = journal::opening_records(&invocation_id, run.started_at);
             self.assessments.insert(
                 key,
                 StoredAssessment {
@@ -308,6 +327,8 @@ impl Project {
                     status: STATUS_IN_PROGRESS.to_string(),
                     outcome_percentage: None,
                     requirement_outcomes: Vec::new(),
+                    invocation_id,
+                    journal,
                     result: None,
                     finishes_at: Some(run.finishes_at),
                 },
@@ -342,31 +363,48 @@ impl Project {
     /// The evidence item of this project that an assessment of the control `control_id` of that
     /// framework version evaluates — `None` when the project holds none for it.
     ///
-    /// `EvidencePurpose$CONTROL_EVIDENCE`: "assessments evaluate it against the controls it is
-    /// linked to", and only an ASSESSABLE version is evaluated at all
-    /// ([`evidence::EvidenceVersion::is_assessable`]), so a document whose newest version is
-    /// blocked supports nothing. The newest version is the one asked, because that is the document
-    /// as it now stands.
+    /// The first of the documents the run reads ([`Project::supporting_documents`]), which is the
+    /// one an outcome of that control is explained by.
     pub fn supporting_evidence(
         &self,
         framework: &str,
         version: &str,
         control_id: &str,
     ) -> Option<&str> {
+        self.supporting_documents(framework, version, control_id)
+            .first()
+            .map(|(evidence_id, _)| *evidence_id)
+    }
+
+    /// The evidence documents of this project that an assessment of the control `control_id` of that
+    /// framework version reads, each as the identifier it is held under and the title of the version
+    /// read, in the order the project holds them.
+    ///
+    /// `EvidencePurpose$CONTROL_EVIDENCE`: "assessments evaluate it against the controls it is
+    /// linked to", and only an ASSESSABLE version is evaluated at all
+    /// ([`evidence::EvidenceVersion::is_assessable`]), so a document whose newest version is
+    /// blocked supports nothing. The newest version is the one read, because that is the document
+    /// as it now stands.
+    pub fn supporting_documents(
+        &self,
+        framework: &str,
+        version: &str,
+        control_id: &str,
+    ) -> Vec<(&str, &str)> {
         self.evidence
             .values()
             .filter(|item| item.purpose == evidence::PURPOSE_CONTROL_EVIDENCE)
-            .find(|item| {
-                item.latest().is_some_and(|newest| {
-                    newest.is_assessable()
-                        && newest.linked_controls.iter().any(|link| {
-                            link.framework == framework
-                                && link.framework_version == version
-                                && link.control_id == control_id
-                        })
-                })
+            .filter_map(|item| {
+                let newest = item.latest()?;
+                let linked = newest.is_assessable()
+                    && newest.linked_controls.iter().any(|link| {
+                        link.framework == framework
+                            && link.framework_version == version
+                            && link.control_id == control_id
+                    });
+                linked.then_some((item.evidence_id.as_str(), newest.title.as_str()))
             })
-            .map(|item| item.evidence_id.as_str())
+            .collect()
     }
 }
 
@@ -427,15 +465,7 @@ pub fn score_control(
         .iter()
         .filter(|outcome| outcome.met)
         .count();
-    // A control with no requirements at all leaves the run nothing to score, so it finishes
-    // without a score rather than with a full or an empty one. The share is counted into `u16` and
-    // widened from there, which is exact: a control holds at most as many requirements as
-    // `RequirementStatusList` carries (`@length ..100`).
-    let outcome_percentage = (!requirement_outcomes.is_empty()).then(|| {
-        let scored = u16::try_from(requirement_outcomes.len()).unwrap_or(u16::MAX);
-        let met = u16::try_from(met).unwrap_or(u16::MAX);
-        FULL_SCORE * f32::from(met) / f32::from(scored)
-    });
+    let outcome_percentage = met_share(met, requirement_outcomes.len());
     let status = if outcome_percentage.is_some_and(|score| score < FULL_SCORE) {
         STATUS_NEEDS_ATTENTION
     } else {
@@ -447,6 +477,23 @@ pub fn score_control(
         outcome_percentage,
         requirement_outcomes,
     }
+}
+
+/// The share of `scored` requirement outcomes that are met, as a percentage — the one reading of
+/// "the compliance percentage that the most recent assessment of the control calculated"
+/// (`GetControlStatusOutput$outcomePercentage`), used both where a run calculates it and where its
+/// journal reports what the audit recounted.
+///
+/// `None` where the run scored nothing at all: it finishes without a score rather than with a full
+/// or an empty one, which `AssessmentStatus$NOT_APPLICABLE` words as "not a score of 0". The share
+/// is counted into `u16` and widened from there, which is exact: a control holds at most as many
+/// requirements as `RequirementStatusList` carries (`@length ..100`).
+pub fn met_share(met: usize, scored: usize) -> Option<f32> {
+    (scored > 0).then(|| {
+        let scored = u16::try_from(scored).unwrap_or(u16::MAX);
+        let met = u16::try_from(met).unwrap_or(u16::MAX);
+        FULL_SCORE * f32::from(met) / f32::from(scored)
+    })
 }
 
 /// How a run explains a requirement it found MET: the document the project holds for the control,
@@ -608,11 +655,13 @@ impl StoredEnvironment {
                 // What the run scores comes from the framework version the control belongs to;
                 // the control tree of a version an assessment can run against is published, so it
                 // is the same tree the start resolved.
-                let requirements = frameworks
+                let control = frameworks
                     .get(&(framework.clone(), version.clone()))
-                    .and_then(|held| held.controls.get(&control_id))
+                    .and_then(|held| held.controls.get(&control_id));
+                let requirements = control
                     .and_then(|control| control.requirements.clone())
                     .unwrap_or_default();
+                let workflow_type = control.map(|control| control.workflow_type.clone());
                 let decisions = project
                     .control_decisions
                     .get(&control_decisions::control_key(
@@ -624,12 +673,40 @@ impl StoredEnvironment {
                 let support = project
                     .supporting_evidence(&framework, &version, &control_id)
                     .map(str::to_string);
+                // The documents that evidence is held as, by title: the sources the run's analysis
+                // of this control read.
+                let sources: Vec<String> = project
+                    .supporting_documents(&framework, &version, &control_id)
+                    .into_iter()
+                    .map(|(_, title)| title.to_string())
+                    .collect();
                 let scored = score_control(
                     &control_id,
                     &requirements,
                     decisions.as_ref(),
                     support.as_deref(),
                 );
+
+                // The rest of this invocation's trace: the steps the run took after the phase its
+                // start opened, continuing that journal where the start left it.
+                let (invocation_id, written) = project
+                    .assessments
+                    .get(&key)
+                    .map(|held| (held.invocation_id.clone(), held.journal.len()))
+                    .unwrap_or_default();
+                let trace = journal::RunTrace {
+                    framework: &framework,
+                    framework_version: &version,
+                    control_id: &control_id,
+                    project: &project.name,
+                    workflow_type: workflow_type.as_deref(),
+                    requirements: &requirements,
+                    decisions: decisions.as_ref(),
+                    evidence_id: support.as_deref(),
+                    sources: &sources,
+                    scored: &scored,
+                }
+                .settlement_records(&invocation_id, written, at);
 
                 // A gap is a task of the PROJECT, so it outlives the run that opened it: a run
                 // that finds the same gap again addresses the task already there rather than
@@ -675,7 +752,7 @@ impl StoredEnvironment {
                 }
 
                 if let Some(assessment) = project.assessments.get_mut(&key) {
-                    assessment.finish(scored, at);
+                    assessment.finish(scored, at, trace);
                 }
             }
         }
@@ -912,6 +989,8 @@ mod tests {
             status: STATUS_IN_PROGRESS.to_string(),
             outcome_percentage: None,
             requirement_outcomes: Vec::new(),
+            invocation_id: journal::invocation_id(1),
+            journal: Vec::new(),
             result: None,
             finishes_at: Some(started + ASSESSMENT_RUN_SPAN),
         };
@@ -947,6 +1026,7 @@ mod tests {
                 requirement_outcomes: Vec::new(),
             },
             ::aws_smithy_types::DateTime::from_secs(1_700_000_003),
+            Vec::new(),
         );
         assert!(
             !assessment.is_due(started + ASSESSMENT_RUN_SPAN + Duration::from_secs(3_600)),

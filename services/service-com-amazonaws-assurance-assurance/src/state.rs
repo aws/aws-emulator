@@ -27,6 +27,10 @@ pub mod evidence;
 /// project's own state, and the remediation tasks its gaps open. See that module's own docs.
 pub mod assessments;
 
+/// The journal a run writes as it goes — the trace of the phases it took and the steps it took in
+/// them — and the page of it a read reports. See that module's own docs.
+pub mod journal;
+
 /// How a listing selects and pages the remediation tasks a project holds. See that module's own
 /// docs.
 pub mod tasks;
@@ -162,10 +166,12 @@ pub fn service_role_for_scope(scope: &str) -> Option<String> {
     (scope != ORGANIZATION_ENVIRONMENT_SCOPE).then(service_linked_role_arn)
 }
 
-/// How many projects one `ListProjects` page may carry at most: the modelled maximum of
-/// both `maxResults` (range 1..1000) and `ProjectSummaryList` (length ..1000), which is
+/// How many records one page of a listing of this service may carry at most.
+///
+/// The modelled maximum of `maxResults` (range 1..1000) and of every list shape this service pages
+/// (`ProjectSummaryList` and `AssessmentJournalRecordList` are both `length ..1000`), which is
 /// therefore the page size a caller that set no bound is served.
-pub const MAX_PROJECTS_PER_PAGE: usize = 1000;
+pub const MAX_RECORDS_PER_PAGE: usize = 1000;
 
 /// How many environments this store holds at once, past which `CreateEnvironment` refuses
 /// rather than growing this process's memory for as long as a caller keeps asking.
@@ -832,8 +838,7 @@ pub fn now_millis() -> i64 {
         })
 }
 
-/// How many projects to serve for a `ListProjects` whose `maxResults` member is
-/// `max_results`.
+/// How many records to serve for a listing whose `maxResults` member is `max_results`.
 ///
 /// `maxResults` carries no default, so an absent member is "the caller set no bound",
 /// which is served with the modelled maximum rather than with an empty page. A supplied
@@ -841,10 +846,10 @@ pub fn now_millis() -> i64 {
 /// validator refuses anything else — and clamping again keeps this total.
 pub fn page_size(max_results: Option<i32>) -> usize {
     match max_results {
-        None => MAX_PROJECTS_PER_PAGE,
+        None => MAX_RECORDS_PER_PAGE,
         Some(bound) => usize::try_from(bound)
-            .unwrap_or(MAX_PROJECTS_PER_PAGE)
-            .clamp(1, MAX_PROJECTS_PER_PAGE),
+            .unwrap_or(MAX_RECORDS_PER_PAGE)
+            .clamp(1, MAX_RECORDS_PER_PAGE),
     }
 }
 
