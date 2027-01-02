@@ -90,6 +90,11 @@ pub struct LicenseEndpoint {
     pub security_group_ids: Vec<String>,
     pub status: String,
     pub tags: HashMap<String, String>,
+    /// The interface VPC endpoint this service stood up for the endpoint, and the endpoint
+    /// service behind it: the identity the `dnsName` a read announces is composed out of
+    /// ([`super::license_endpoint_dns_name`]). Minted with the endpoint, so the name it is
+    /// announced at is its own and stays put for its whole lifecycle.
+    pub interface: super::LicenseEndpointInterface,
     /// The published products this endpoint meters licences for, each named by the
     /// `productId` of a row of this service's own catalog. Stored as a SET because
     /// `PutMeteredProduct` is `@idempotent` — metering a product the endpoint already meters
@@ -111,12 +116,17 @@ impl LicenseEndpoint {
     /// The endpoint `CreateLicenseEndpoint` stores for the request's own members: it is
     /// still being stood up, so it carries [`LICENSE_ENDPOINT_STATUS_CREATE_IN_PROGRESS`]
     /// and the instant its `READY` move comes due.
+    ///
+    /// `interface` is the interface VPC endpoint and endpoint service the create provisioned
+    /// for it ([`ComAmazonawsDeadlineDeadlineState::mint_license_endpoint_interface`]), which
+    /// is what the announced `dnsName` names.
     pub fn new(
         license_endpoint_id: String,
         vpc_id: String,
         subnet_ids: Vec<String>,
         security_group_ids: Vec<String>,
         tags: HashMap<String, String>,
+        interface: super::LicenseEndpointInterface,
     ) -> Self {
         Self {
             license_endpoint_id,
@@ -125,6 +135,7 @@ impl LicenseEndpoint {
             security_group_ids,
             status: LICENSE_ENDPOINT_STATUS_CREATE_IN_PROGRESS.to_string(),
             tags,
+            interface,
             metered_products: BTreeSet::new(),
             created_at: SystemTime::now(),
             ready_due_at: Some(Instant::now() + LICENSE_ENDPOINT_READY_AFTER),
@@ -167,6 +178,15 @@ impl LicenseEndpoint {
         self.status = LICENSE_ENDPOINT_STATUS_DELETE_IN_PROGRESS.to_string();
         self.ready_due_at = None;
         self.removed_due_at = Some(Instant::now() + LICENSE_ENDPOINT_REMOVED_AFTER);
+    }
+
+    /// The DNS name a read of this endpoint announces, for a call signed for `region` answered
+    /// by an emulator served at `served_base`: the regional name of the interface VPC endpoint
+    /// it stands behind ([`super::license_endpoint_dns_name`]).
+    ///
+    /// The ONE source of the member, so every reader of this endpoint announces one name for it.
+    pub fn dns_name(&self, region: &str, served_base: &str) -> String {
+        super::license_endpoint_dns_name(&self.interface, region, served_base)
     }
 
     /// The message a read reports beside the status.
@@ -329,6 +349,7 @@ mod tests {
             vec!["subnet-0123456789abcdef0".to_string()],
             vec!["sg-0123456789abcdef0".to_string()],
             HashMap::new(),
+            ComAmazonawsDeadlineDeadlineState::default().mint_license_endpoint_interface(),
         )
     }
 

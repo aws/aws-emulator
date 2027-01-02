@@ -224,12 +224,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The minted id satisfies the modeled `^le-[0-9a-f]{32}$` label pattern.
         let license_endpoint_id = store.mint_id("le");
+        // The interface VPC endpoint this endpoint is stood up behind, and the endpoint service
+        // behind that: provisioned with the endpoint, and what the `dnsName` a read of it
+        // announces names (`crate::state::license_endpoint_dns_name`).
+        let interface = store.mint_license_endpoint_interface();
         let endpoint = crate::state::LicenseEndpoint::new(
             license_endpoint_id.clone(),
             input.vpc_id,
             input.subnet_ids,
             input.security_group_ids,
             input.tags.unwrap_or_default(),
+            interface,
         );
         store
             .license_endpoints

@@ -180,13 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: endpoint.status.clone(),
             status_message: endpoint.status_message(),
             vpc_id: Some(endpoint.vpc_id.clone()),
-            // The DNS name this endpoint is announced at: the address this emulator is
-            // reached at, carrying the port its listener answers on, because the licence
-            // plane of every endpoint of this deployment is served at that one socket
-            // (`crate::state::license_endpoint_dns_name`).
-            dns_name: Some(crate::state::license_endpoint_dns_name(
-                ctx.endpoint().as_str(),
-            )),
+            // The DNS name this endpoint is announced at: the regional name of the interface
+            // VPC endpoint it stands behind, built from the identity its create minted for it
+            // and the Region this call was signed for, in the zone this emulator may announce
+            // a name of its own in (`crate::state::license_endpoint_dns_name`).
+            dns_name: Some(endpoint.dns_name(&region, ctx.endpoint().as_str())),
             subnet_ids: Some(endpoint.subnet_ids.clone()),
             security_group_ids: Some(endpoint.security_group_ids.clone()),
             // The endpoint's own ARN, which the recorded 200 names beside its id

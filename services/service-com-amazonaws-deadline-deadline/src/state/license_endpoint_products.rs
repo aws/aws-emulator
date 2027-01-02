@@ -109,6 +109,7 @@ mod tests {
             vec!["subnet-0123456789abcdef0".to_string()],
             vec!["sg-0123456789abcdef0".to_string()],
             HashMap::new(),
+            ComAmazonawsDeadlineDeadlineState::default().mint_license_endpoint_interface(),
         )
     }
 
