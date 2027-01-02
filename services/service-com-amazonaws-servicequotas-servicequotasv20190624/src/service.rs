@@ -84,6 +84,7 @@
 //! is not adjustable, a desired value that is not an increase — is a semantic refusal
 //! and stays the modelled `IllegalArgumentException` wherever it is raised.
 
+pub mod enum_value_sets;
 pub mod refusals;
 
 use std::collections::HashMap;
@@ -132,17 +133,22 @@ const REFUSAL_STATUS: u16 = 400;
 ///   `N validation error(s) detected` envelope (recorded for `GetServiceQuota`, and
 ///   pinned by the resolved issue
 ///   `20261022T115709Z-servicequotas-service-quotas-error-paths-answer-404-instead-of`,
-///   cause 5).
+///   cause 5);
+/// * a `MaxResults` outside its `@range` is refused with [`VALIDATION_EXCEPTION_CODE`]
+///   and the request validator's envelope and clause, naming the member as the WIRE
+///   spells it — `1 validation error detected: Value at 'maxResults' failed to satisfy
+///   constraint: Member must have value greater than or equal to 1` (recorded for
+///   `ListAWSDefaultServiceQuotas` at both bounds of the range).
 ///
 /// Listed by the member name the MODEL spells, so the split follows that member
 /// wherever this service declares it — `GetRequestedServiceQuotaChange` and
-/// `CreateSupportCase` both take a `RequestId` — instead of being keyed to one
-/// operation or to one recorded request.
+/// `CreateSupportCase` both take a `RequestId`, and every paginated listing takes a
+/// `MaxResults` — instead of being keyed to one operation or to one recorded request.
 ///
 /// A violation of an ENUMERATED type's value set belongs to the front end whichever
 /// member carries it, which is a property of the CONSTRAINT rather than of a member —
 /// see [`front_end_validated`].
-const FRONT_END_VALIDATED_MEMBERS: &[&str] = &["RequestId"];
+const FRONT_END_VALIDATED_MEMBERS: &[&str] = &["RequestId", "MaxResults"];
 
 /// The clause joining the member a caller got wrong to the rule it broke, as AWS
 /// words it: `QuotaCode failed to satisfy constraint: Member must satisfy regular
@@ -304,9 +310,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // * `IllegalArgumentException` (HTTP 400, "Invalid input was provided") is
         //   listed on every operation in the model and is the code a Service Quotas
-        //   client branches on for a malformed or absent input member — a
-        //   `ServiceCode` outside `^[a-zA-Z][a-zA-Z0-9-]{1,63}$`, a `MaxResults`
-        //   outside 1..100, an absent required member;
+        //   client branches on for a malformed or absent input member the service
+        //   checks itself — a `ServiceCode` outside `^[a-zA-Z][a-zA-Z0-9-]{1,63}$`, an
+        //   absent required member;
         // * `AccessDeniedException` (HTTP 403, "You do not have sufficient
         //   permission to perform this action") is the model's refusal of a caller.
         //
@@ -657,7 +663,12 @@ fn front_end_message(violations: &[Violation]) -> Option<String> {
 
 /// One clause of [`front_end_message`]: the member path as the WIRE spells it and the
 /// rule the value broke.
+///
+/// An enumerated type's value set is reported in the order THIS SERVICE lists it
+/// ([`enum_value_sets::in_published_order`]) rather than the order the schema presents
+/// it in, since the bracketed set is fixed text of the sentence.
 fn front_end_clause(violation: &Violation) -> String {
+    let violation = &enum_value_sets::in_published_order(violation);
     let Some(requirement) = requirement(violation) else {
         return violation.message();
     };

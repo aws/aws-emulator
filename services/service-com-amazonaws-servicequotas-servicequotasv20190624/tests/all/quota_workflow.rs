@@ -1532,8 +1532,10 @@ async fn an_approved_increase_on_a_global_quota_is_in_force_in_every_region() {
     }
 }
 
-/// An invalid request is refused with the status and error code the model declares
-/// for it — never a 501, and never a 200.
+/// An invalid request is refused with the status and error code the service answers it
+/// with — never a 501, and never a 200. Most of these are the codes this service's model
+/// declares; a page size outside the modelled range is the request validator's
+/// `ValidationException`, which the model does not declare (see `src/service.rs`).
 #[tokio::test]
 async fn an_invalid_request_is_refused_with_the_modelled_error() {
     let engine = emulator();
@@ -1675,14 +1677,14 @@ async fn an_invalid_request_is_refused_with_the_modelled_error() {
             "ListServices",
             json!({"MaxResults": 101}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
         (
             "a page size below the modelled range",
             "ListServices",
             json!({"MaxResults": 0}),
             400,
-            "IllegalArgumentException",
+            "ValidationException",
         ),
     ];
 

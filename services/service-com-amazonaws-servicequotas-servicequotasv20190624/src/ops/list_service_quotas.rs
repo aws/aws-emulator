@@ -19,7 +19,7 @@
 //!   issue is `InvalidPaginationTokenException`. `MaxResults` bounds what a CALLER may
 //!   ask for, not what this listing serves when none is named: a caller that names no
 //!   `MaxResults` is served this listing's own unasked page
-//!   ([`crate::state::APPLIED_QUOTA_PAGE_SIZE`]), which is BOUNDED, so a `NextToken`
+//!   ([`crate::state::QUOTA_LISTING_PAGE_SIZE`]), which is BOUNDED, so a `NextToken`
 //!   follows it whenever the applied-quota set it selected has records past it. The
 //!   quotas come back in the order the catalog publishes them.
 //!
@@ -241,7 +241,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             quotas,
             input.max_results,
             input.next_token.as_deref(),
-            crate::state::APPLIED_QUOTA_PAGE_SIZE,
+            crate::state::QUOTA_LISTING_PAGE_SIZE,
         )
         .map_err(|_| {
             ListServiceQuotasErrorModeled::InvalidPaginationTokenException(

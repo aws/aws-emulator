@@ -14,14 +14,15 @@
 //! no `NextToken`, and a `NextToken` follows only a page a caller cut short with
 //! `MaxResults` — which still resumes exactly where it stopped.
 //!
-//! The APPLIED-quota listing is not among them: `ListServiceQuotas` has an unasked page
-//! of its own (`crate::state::APPLIED_QUOTA_PAGE_SIZE`), and `applied_quota_listing_pages.rs`
-//! pins that half of the contract.
+//! The QUOTA listings are not among them: `ListServiceQuotas` and
+//! `ListAWSDefaultServiceQuotas` each have a bounded unasked page of their own
+//! (`crate::state::QUOTA_LISTING_PAGE_SIZE`), and `applied_quota_listing_pages.rs` and
+//! `default_quota_listing_pages.rs` pin that half of the contract.
 //!
 //! The rows differ along what the rule generalises over: the operation (the service
-//! inventory, the default quota listing, both request histories), the length of the set
-//! (none, one, a handful, dozens, hundreds) and the narrowing the request asks for. The
-//! harness (`Client`, `walk_pages`) is the one `quota_workflow.rs` owns.
+//! inventory, both request histories), the length of the set (none, one, a handful,
+//! dozens, hundreds) and the narrowing the request asks for. The harness (`Client`,
+//! `walk_pages`) is the one `quota_workflow.rs` owns.
 
 use std::time::Duration;
 
@@ -43,12 +44,6 @@ const HISTORY: &str = "ListRequestedServiceQuotaChangeHistory";
 
 /// The per-quota request history.
 const HISTORY_BY_QUOTA: &str = "ListRequestedServiceQuotaChangeHistoryByQuota";
-
-/// Service codes whose default-quota listings span the lengths this rule generalises
-/// over: `iam` publishes a handful of quotas, `acm` and `lambda` dozens, `ec2` hundreds —
-/// more than the largest page a caller may ask for. None of them is the code the
-/// reproduction used.
-const QUOTA_SERVICES: &[&str] = &["iam", "acm", "lambda", "ec2"];
 
 /// How many increase requests the history rows are seeded with: comfortably more than
 /// a handful, so a history row is longer than any small page size.
@@ -149,25 +144,6 @@ async fn rows(client: &Client) -> Vec<Row> {
         body: json!({}),
         items: "Services",
     }];
-
-    for service_code in QUOTA_SERVICES {
-        rows.push(Row {
-            case: format!("ListAWSDefaultServiceQuotas {service_code}"),
-            operation: "ListAWSDefaultServiceQuotas",
-            body: json!({"ServiceCode": service_code}),
-            items: "Quotas",
-        });
-    }
-
-    // A service the catalog lists but publishes no quotas for: the empty set is a
-    // whole set too, and it is the last page.
-    rows.push(Row {
-        case: "ListAWSDefaultServiceQuotas app-integrations, a service with no seeded quotas"
-            .to_string(),
-        operation: "ListAWSDefaultServiceQuotas",
-        body: json!({"ServiceCode": "app-integrations"}),
-        items: "Quotas",
-    });
 
     // The request histories: the account-wide listing, the same listing narrowed to the
     // service the requests were made against, one narrowed to a service with none, and
@@ -279,7 +255,7 @@ async fn an_unasked_listing_carries_its_whole_set_in_one_page() {
     // set, sets past a handful of items, and a set past the largest page a caller may
     // ask for (which no caller-nameable `MaxResults` could have served).
     assert!(
-        empty >= 1 && past_a_handful >= 3 && past_the_largest_asked_page >= 1,
+        empty >= 1 && past_a_handful >= 2 && past_the_largest_asked_page >= 1,
         "case table: expected rows spanning empty, past-a-handful and past-{MAX_PAGE_SIZE} \
          listings, got {empty}, {past_a_handful} and {past_the_largest_asked_page}"
     );

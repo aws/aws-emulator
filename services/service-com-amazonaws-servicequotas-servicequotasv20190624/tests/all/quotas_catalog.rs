@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
-    APPLIED_QUOTA_PAGE_SIZE, LEVEL_PER_RESOURCE,
+    LEVEL_PER_RESOURCE, QUOTA_LISTING_PAGE_SIZE,
 };
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client};
@@ -408,14 +408,14 @@ async fn a_listing_reports_the_published_order_and_pages_with_a_next_token() {
         }
 
         // A caller that names no MaxResults is served this listing's OWN unasked page
-        // (`state::APPLIED_QUOTA_PAGE_SIZE`) — the first rows of the published order,
+        // (`state::QUOTA_LISTING_PAGE_SIZE`) — the first rows of the published order,
         // with a token after it exactly while rows remain: `MaxResults` bounds what a
         // caller may ask for, not what the listing serves when none is named.
         let defaulted = client
             .ok("ListServiceQuotas", json!({"ServiceCode": service_code}))
             .await;
         let unasked = defaulted["Quotas"].as_array().cloned().unwrap_or_default();
-        let served = APPLIED_QUOTA_PAGE_SIZE.min(quotas.len());
+        let served = QUOTA_LISTING_PAGE_SIZE.min(quotas.len());
         assert_eq!(
             unasked.len(),
             served,

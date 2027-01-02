@@ -14,16 +14,18 @@
 //!   `Quotas` list, because the code exists;
 //! * the ARN of an AWS DEFAULT quota carries no account segment, while the APPLIED
 //!   quota of the same pair carries the account;
-//! * a QUOTA listing called with no `MaxResults` returns the service's WHOLE quota
-//!   list in one page with no `NextToken`, and the same items come back however the
-//!   listing is paged (the integrated-service inventory is served whole unasked too,
-//!   which `catalog_pagination.rs` pins).
+//! * a QUOTA listing called with no `MaxResults` serves that listing's own bounded
+//!   unasked page with a `NextToken` while rows remain, and the same items come back
+//!   however the listing is paged (the integrated-service inventory is served whole
+//!   unasked instead, which `catalog_pagination.rs` pins).
 //!
 //! The harness (`client`, `walk_pages`, `ACCOUNT`) is the one `quota_workflow.rs`
 //! already uses, so both suites speak to the emulator the same way.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_servicequotas_servicequotasv20190624::state::LEVEL_PER_RESOURCE;
+use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
+    LEVEL_PER_RESOURCE, QUOTA_LISTING_PAGE_SIZE,
+};
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client, ACCOUNT};
 
@@ -334,13 +336,14 @@ async fn an_aws_default_quota_arn_names_no_account_and_the_applied_one_does() {
     }
 }
 
-/// A QUOTA listing called with no `MaxResults` returns the WHOLE listing in one page
-/// with no `NextToken` — `MaxResults` bounds what a caller may ask for, not what the
-/// listing serves when none is named — and a caller that names a page size gets that
-/// page size, with the walk yielding the same items. (`ListServices` serves its whole
-/// inventory unasked the same way; `catalog_pagination.rs` pins that.)
+/// A QUOTA listing called with no `MaxResults` serves that listing's OWN unasked page —
+/// `MaxResults` bounds what a caller may ask for, not what the listing serves when none
+/// is named — followed by a `NextToken` exactly while rows remain, and a caller that
+/// names a page size gets that page size, with the walk yielding the same items.
+/// (`ListServices` serves its whole inventory unasked instead; `catalog_pagination.rs`
+/// pins that, and `default_quota_listing_pages.rs` the default-quota page in full.)
 #[tokio::test]
-async fn a_quota_listing_with_no_page_size_returns_the_whole_listing() {
+async fn a_quota_listing_with_no_page_size_serves_its_unasked_page() {
     let engine = emulator();
     let client = client(&engine, "us-east-1");
 
@@ -372,16 +375,21 @@ async fn a_quota_listing_with_no_page_size_returns_the_whole_listing() {
             .as_array()
             .unwrap_or_else(|| panic!("case {operation}: expected a {items} list, got {unasked}"))
             .clone();
+        let served = QUOTA_LISTING_PAGE_SIZE.min(whole.len());
         assert_eq!(
-            page, whole,
-            "case {operation}: an unasked listing carries the whole listing of {} items, got {}",
+            page,
+            whole[..served],
+            "case {operation}: an unasked listing carries the first {served} of its {} items, \
+             got {}",
             whole.len(),
             page.len()
         );
-        assert!(
-            unasked["NextToken"].is_null(),
-            "case {operation}: the whole listing is the last page, so no NextToken follows it, \
-             got {unasked}"
+        assert_eq!(
+            unasked["NextToken"].as_str().is_some(),
+            served < whole.len(),
+            "case {operation}: a NextToken follows the unasked page exactly while items remain \
+             ({served} of {} served), got {unasked}",
+            whole.len()
         );
 
         // Paging it yields exactly the same items, in the same order.

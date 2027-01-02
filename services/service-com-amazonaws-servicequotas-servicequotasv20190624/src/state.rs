@@ -328,52 +328,50 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// parameter, it defaults to a value appropriate to the operation. If additional items
 /// exist beyond those included in the current response, the `NextToken` response
 /// element is present" (`smithy_query(query="doc", shape="ListServiceQuotasRequest",
-/// member="MaxResults")`). What fixes it is OBSERVED behaviour, per listing: the
-/// recorded unasked answers of the listings this limit governs carry their whole set in
-/// a single body with no `NextToken` — a service's default-quota set whole (dozens of
-/// `ServiceQuota` records for one service, eleven for another), and the
-/// integrated-service inventory `ListServices` enumerates whole, past [`MAX_PAGE_SIZE`]
-/// entries, which is more than the largest page a caller may ask for. So the value
-/// appropriate to those listings is the listing itself, no "additional items exist
-/// beyond those included", and a `NextToken` follows only a page a CALLER cut short
-/// with `MaxResults`.
+/// member="MaxResults")`). What fixes it is OBSERVED behaviour, PER LISTING, and the
+/// listings this limit governs are the ones whose recorded unasked answer carries their
+/// whole set in a single body with no `NextToken`: the integrated-service inventory
+/// `ListServices` enumerates whole, past [`MAX_PAGE_SIZE`] entries — more than the
+/// largest page a caller may ask for — and the quota request histories, whose unasked
+/// answers no recording shows stopping short. So the value appropriate to those
+/// listings is the listing itself, no "additional items exist beyond those included",
+/// and a `NextToken` follows only a page a CALLER cut short with `MaxResults`.
 ///
 /// It is `usize::MAX` rather than any listing's length because it is a page LIMIT and
 /// the listings grow as more services, quotas and requests are seeded or made: no
 /// limit means "the whole listing, however long it is".
 ///
-/// It is ONE limit for every listing of this service whose recorded unasked answer
-/// carries its whole set. Two listings are NOT governed by it, each because its own
-/// unasked page is observed or published to be smaller: the APPLIED-quota listing
-/// ([`APPLIED_QUOTA_PAGE_SIZE`]), whose recorded unasked answer stops short of the
-/// service's set and carries a `NextToken`, and `GetQuotaUtilizationReport`, which
+/// Two kinds of listing are NOT governed by it, each because its own unasked page is
+/// observed or published to be smaller: the QUOTA listings
+/// ([`QUOTA_LISTING_PAGE_SIZE`]), whose recorded unasked answers stop short of the
+/// service's set and carry a `NextToken`, and `GetQuotaUtilizationReport`, which
 /// keeps the default of 1,000 its model states outright
 /// ([`UTILIZATION_REPORT_PAGE_SIZE`]).
 pub const UNASKED_PAGE_SIZE: usize = usize::MAX;
 
-/// The page size the APPLIED-quota listing (`ListServiceQuotas`) applies when the
-/// caller names no `MaxResults`.
+/// The page size a QUOTA listing — `ListServiceQuotas` (the applied values) and
+/// `ListAWSDefaultServiceQuotas` (the published defaults) — applies when the caller
+/// names no `MaxResults`.
 ///
 /// `MaxResults`' documentation fixes no value — "If you do not include this parameter,
 /// it defaults to a value appropriate to the operation. If additional items exist
 /// beyond those included in the current response, the `NextToken` response element is
 /// present" (`smithy_query(query="doc", shape="ListServiceQuotasRequest",
 /// member="MaxResults")`) — so each listing's unasked page is the one ITS observed
-/// answers show, which is what "appropriate to the operation" means. For this one a
-/// recorded unasked answer for a service with more applied quotas than a page holds
-/// stops after a handful of `ServiceQuota` records — around ten, well short of that
-/// service's applied set — and carries a `NextToken`, where the sibling default-quota
-/// listing's recorded unasked answer carries its whole set (dozens of records, no token,
-/// hence [`UNASKED_PAGE_SIZE`] there).
+/// answers show, which is what "appropriate to the operation" means. For a service's
+/// quota listings that page is BOUNDED: a recorded unasked answer for a service with
+/// more quotas than a page holds stops after a handful of `ServiceQuota` records — well
+/// short of that service's set — and carries a `NextToken`, on the applied listing and
+/// on the default-quota listing alike.
 ///
-/// The NUMBER is therefore CHOSEN, not read off a recording — what the recording fixes is
-/// that this listing's unasked page is BOUNDED and smaller than a service's applied-quota
-/// set, not any one figure — and it is small enough to bound the listing of every service
+/// The NUMBER is therefore CHOSEN, not read off a recording — what the recordings fix is
+/// that a quota listing's unasked page is BOUNDED and smaller than a service's quota set,
+/// not any one figure — and it is small enough to bound the listing of every service
 /// the catalog publishes quotas for. What a caller can rely on either way is the rule
-/// [`paginate_after_bounded`] applies, which is what the tests assert: a page that does
-/// not exhaust the matching set is followed by a `NextToken`, and resuming from it reports
-/// every remaining record exactly once.
-pub const APPLIED_QUOTA_PAGE_SIZE: usize = 10;
+/// [`paginate_bounded`] and [`paginate_after_bounded`] apply, which is what the tests
+/// assert: a page that does not exhaust the matching set is followed by a `NextToken`,
+/// and resuming from it reports every remaining record exactly once.
+pub const QUOTA_LISTING_PAGE_SIZE: usize = 10;
 
 /// `ReportStatus` member `PENDING`: the status a report carries from the call that
 /// initiates it until its generation starts.
@@ -2649,8 +2647,9 @@ pub fn listing_label(operation: &str, selectors: &[Option<&str>]) -> String {
 /// A caller that names NO `MaxResults` is served [`UNASKED_PAGE_SIZE`] items — the
 /// WHOLE listing, in one page with no `NextToken`: `MaxResults` bounds what a caller
 /// may ask for, not what a listing serves when none is asked for. A listing whose own
-/// unasked page size IS published goes through [`paginate_bounded`] with it instead
-/// (`GetQuotaUtilizationReport`, with the 1,000 its model declares).
+/// unasked page size is published or observed to be SMALLER goes through
+/// [`paginate_bounded`] with it instead (`GetQuotaUtilizationReport`, with the 1,000 its
+/// model declares; `ListAWSDefaultServiceQuotas`, with [`QUOTA_LISTING_PAGE_SIZE`]).
 ///
 /// Counting records ahead of a page is a position only in a result set NOTHING can
 /// insert into or remove from between two calls, so this form serves exactly those:
@@ -2679,10 +2678,13 @@ pub fn paginate<T>(
 ///
 /// `caller_page_limit` is the ceiling a caller's `MaxResults` is clamped to, and
 /// `unasked_page_limit` the page size a caller that names no `MaxResults` gets, so
-/// each listing pages at the bounds ITS contract fixes: the listings carrying
-/// `MaxResults` (1..100), whose default is documented only as "a value appropriate to
-/// the operation" and observed to be the whole listing, take [`UNASKED_PAGE_SIZE`]
-/// through [`paginate`] while clamping an asked `MaxResults` to [`MAX_PAGE_SIZE`];
+/// each listing pages at the bounds ITS contract fixes. `MaxResults`' own documentation
+/// fixes no default — only "a value appropriate to the operation" — so the unasked limit
+/// is the one that listing's recorded answers show: a listing whose recorded unasked
+/// answer carries its whole set takes [`UNASKED_PAGE_SIZE`] through [`paginate`], while
+/// `ListAWSDefaultServiceQuotas`, whose recorded unasked answer stops short of the
+/// service's set and carries a `NextToken`, takes [`QUOTA_LISTING_PAGE_SIZE`] through
+/// this form; both clamp an asked `MaxResults` to [`MAX_PAGE_SIZE`].
 /// `GetQuotaUtilizationReport` carries `MaxResultsUtilization` (1..1000) and documents
 /// 1,000 as both the default and the maximum, which is also the most records
 /// `QuotaUtilizationInfoList` may hold, so its pages are bounded either way.
@@ -2742,8 +2744,8 @@ pub fn paginate_after<T>(
 ///
 /// `unasked_page_limit` is the page size a caller that names no `MaxResults` is served
 /// — [`UNASKED_PAGE_SIZE`] (the whole listing) for the listings whose recorded unasked
-/// answer carries their whole set, and [`APPLIED_QUOTA_PAGE_SIZE`] for the applied-quota
-/// listing, whose recorded unasked answer stops short of the service's set and carries a
+/// answer carries their whole set, and [`QUOTA_LISTING_PAGE_SIZE`] for a quota listing,
+/// whose recorded unasked answer stops short of the service's set and carries a
 /// `NextToken`. Everything else is exactly [`paginate_after`]: a caller's `MaxResults` is
 /// still clamped to [`MAX_PAGE_SIZE`], and the token still names the position in the
 /// listing's own order.

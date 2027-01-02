@@ -215,10 +215,10 @@ async fn a_constraint_refusal_names_its_validator_the_member_and_the_rule() {
     // enumerated value set and `@required` — on several members and operations.
     //
     // The CODE column is the recorded split between the two validators (see
-    // `src/service.rs::front_end_validated`): `RequestId`, and a value outside an
-    // enumerated type's value set whichever member carries it, are refused by the
-    // request-validation front end — as `ValidationException`, naming the member the way
-    // the wire spells it and inside AWS's `N validation error(s) detected: ` count
+    // `src/service.rs::front_end_validated`): `RequestId`, `MaxResults`, and a value
+    // outside an enumerated type's value set whichever member carries it, are refused by
+    // the request-validation front end — as `ValidationException`, naming the member the
+    // way the wire spells it and inside AWS's `N validation error(s) detected: ` count
     // envelope; every other member is refused by Service Quotas itself, as the modelled
     // `IllegalArgumentException` naming the member the way the MODEL spells it, with no
     // envelope.
@@ -329,20 +329,24 @@ async fn a_constraint_refusal_names_its_validator_the_member_and_the_rule() {
             "a page size below its range",
             "ListServices",
             json!({"MaxResults": 0}),
-            ILLEGAL,
+            // A page size outside the modelled range is the request validator's to
+            // refuse, whichever listing carries the member.
+            VALIDATION,
             // `@range 1..100` on MaxResults.
-            "MaxResults failed to satisfy constraint: Member must have value greater than or \
-             equal to 1"
-                .to_string(),
+            format!(
+                "{ONE_ERROR}Value at 'maxResults' failed to satisfy constraint: Member must \
+                 have value greater than or equal to 1"
+            ),
         ),
         (
             "a page size above its range",
             "ListServiceQuotas",
             json!({"ServiceCode": "vpc", "MaxResults": 101}),
-            ILLEGAL,
-            "MaxResults failed to satisfy constraint: Member must have value less than or \
-             equal to 100"
-                .to_string(),
+            VALIDATION,
+            format!(
+                "{ONE_ERROR}Value at 'maxResults' failed to satisfy constraint: Member must \
+                 have value less than or equal to 100"
+            ),
         ),
         (
             "a status outside the enumerated set",

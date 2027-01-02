@@ -17,9 +17,10 @@
 //! request selected, so one cut from another `ServiceCode`'s listing resumes nothing.
 //!
 //! `MaxResults` bounds what a CALLER may ask for, not what this listing serves when
-//! none is named: a caller that names no `MaxResults` is served the service's WHOLE
-//! default-quota set in one page with no `NextToken`
-//! ([`crate::state::UNASKED_PAGE_SIZE`]).
+//! none is named: a caller that names no `MaxResults` is served this listing's own
+//! unasked page ([`crate::state::QUOTA_LISTING_PAGE_SIZE`]), which is BOUNDED — the same
+//! unasked page its sibling `ListServiceQuotas` serves — so a `NextToken` follows it
+//! whenever the service's default-quota set has rows past it.
 //!
 //! The quotas come back in the order the catalog publishes them, and each entry's
 //! `QuotaArn` is the AWS-DEFAULT form, whose account segment is empty: a default
@@ -27,8 +28,8 @@
 //!
 //! The listing is the service's WHOLE published default-quota list (the catalog
 //! seeded in [`crate::state`]), which for a service such as EC2 runs well past the
-//! largest page the model allows, so a walk with a caller-named page size takes many
-//! `NextToken`-chained pages.
+//! largest page the model allows, so a walk of it takes many `NextToken`-chained pages
+//! whether or not the caller names a page size.
 //!
 //! ---
 //!
@@ -152,11 +153,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Self::NAME,
             &[Some(&region), Some(&input.service_code)],
         );
-        let page = crate::state::paginate(
+        let page = crate::state::paginate_bounded(
             &listing,
             quotas,
             input.max_results,
             input.next_token.as_deref(),
+            crate::state::MAX_PAGE_SIZE,
+            crate::state::QUOTA_LISTING_PAGE_SIZE,
         )
         .map_err(|_| {
             ListAWSDefaultServiceQuotasErrorModeled::InvalidPaginationTokenException(

@@ -11,7 +11,7 @@
 //! The RULE, asserted over a TABLE rather than over one recorded request: every page of
 //! this listing is BOUNDED — by the caller's `MaxResults` (`@range 1..100`) where it
 //! names one, else by this listing's own unasked page size
-//! (`crate::state::APPLIED_QUOTA_PAGE_SIZE`) — and a `NextToken` follows a page exactly
+//! (`crate::state::QUOTA_LISTING_PAGE_SIZE`) — and a `NextToken` follows a page exactly
 //! when the narrowed set has records past it, so chaining the token walks the whole
 //! selected set, in the published order, reporting every record exactly once and none
 //! twice.
@@ -29,8 +29,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
-    APPLIED_QUOTA_PAGE_SIZE, CONTEXT_ID_EVERY_RESOURCE, LEVEL_ACCOUNT, LEVEL_ALL, LEVEL_RESOURCE,
-    MAX_PAGE_SIZE,
+    CONTEXT_ID_EVERY_RESOURCE, LEVEL_ACCOUNT, LEVEL_ALL, LEVEL_RESOURCE, MAX_PAGE_SIZE,
+    QUOTA_LISTING_PAGE_SIZE,
 };
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client, ACCOUNT};
@@ -185,7 +185,7 @@ async fn rows(caller: &Client) -> Vec<Row> {
 
 /// RULE: an applied-quota listing called with no `MaxResults` serves this listing's own
 /// unasked page — the first records of the narrowed set, bounded by
-/// `APPLIED_QUOTA_PAGE_SIZE` — followed by a `NextToken` exactly while that set has
+/// `QUOTA_LISTING_PAGE_SIZE` — followed by a `NextToken` exactly while that set has
 /// records past the page, and chaining that token yields the whole set once over.
 #[tokio::test]
 async fn an_unasked_applied_listing_serves_a_bounded_page_and_a_token_while_records_remain() {
@@ -211,7 +211,7 @@ async fn an_unasked_applied_listing_serves_a_bounded_page_and_a_token_while_reco
 
         let unasked = caller.ok(OPERATION, body.clone()).await;
         let page = quotas(case, &unasked);
-        let served = APPLIED_QUOTA_PAGE_SIZE.min(whole.len());
+        let served = QUOTA_LISTING_PAGE_SIZE.min(whole.len());
         assert_eq!(
             page.len(),
             served,
@@ -356,7 +356,7 @@ async fn an_asked_page_size_cuts_the_same_narrowed_set() {
                 .await;
             let rest = quotas(&format!("{case} resumed"), &resumed);
             let remaining = whole.len() - taken;
-            let served = APPLIED_QUOTA_PAGE_SIZE.min(remaining);
+            let served = QUOTA_LISTING_PAGE_SIZE.min(remaining);
             assert_eq!(
                 rest,
                 whole[taken..taken + served],

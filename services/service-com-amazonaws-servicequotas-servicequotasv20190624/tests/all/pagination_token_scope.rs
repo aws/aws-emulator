@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_servicequotas_servicequotasv20190624::state::APPLIED_QUOTA_PAGE_SIZE;
+use service_com_amazonaws_servicequotas_servicequotasv20190624::state::QUOTA_LISTING_PAGE_SIZE;
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client};
 
@@ -107,11 +107,14 @@ fn items(case: &str, response: &Value, member: &str) -> Vec<Value> {
 }
 
 /// The page a listing of this service serves a caller — a first call or a continuation
-/// — that names no `MaxResults`: its OWN unasked page size, which for the applied-quota
-/// listing is `APPLIED_QUOTA_PAGE_SIZE` and for the others the whole remainder.
+/// — that names no `MaxResults`: its OWN unasked page size, which for a QUOTA listing is
+/// `QUOTA_LISTING_PAGE_SIZE` and for the others the whole remainder.
 fn unasked_page(operation: &str) -> usize {
-    if operation == "ListServiceQuotas" {
-        APPLIED_QUOTA_PAGE_SIZE
+    if matches!(
+        operation,
+        "ListServiceQuotas" | "ListAWSDefaultServiceQuotas"
+    ) {
+        QUOTA_LISTING_PAGE_SIZE
     } else {
         usize::MAX
     }
@@ -297,7 +300,7 @@ async fn a_token_resumes_the_selection_that_issued_it() {
 
     let mut resumed_rows = 0_usize;
     for (case, operation, member, body) in &selections {
-        // The selection itself, as an unasked call serves it: the whole set in one page.
+        // The selection itself, walked to its end at the listing's own unasked page size.
         let whole = walk_pages(&caller, operation, body, member, None).await;
         if whole.len() < 2 {
             // Nothing to cut short; the single-page shape is pinned by the suites that

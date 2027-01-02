@@ -25,7 +25,7 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_servicequotas_servicequotasv20190624::state::APPLIED_QUOTA_PAGE_SIZE;
+use service_com_amazonaws_servicequotas_servicequotasv20190624::state::QUOTA_LISTING_PAGE_SIZE;
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client};
 
@@ -561,8 +561,7 @@ async fn a_pair_the_catalog_does_not_publish_is_refused_rather_than_substituted(
 
 /// RULE: `MaxResults` bounds what a CALLER may ask for, not what a listing of this
 /// service serves when the caller names none — which is that LISTING'S own unasked page:
-/// the whole published set for the default-quota listing, and
-/// `APPLIED_QUOTA_PAGE_SIZE` records for the applied one. Either way a `NextToken`
+/// `QUOTA_LISTING_PAGE_SIZE` records for either quota listing. Either way a `NextToken`
 /// follows a page exactly while items remain, and it resumes exactly where the page
 /// stopped.
 #[tokio::test]
@@ -579,13 +578,13 @@ async fn an_unasked_quota_listing_serves_its_own_page_and_an_asked_page_resumes(
             "ListServiceQuotas",
             json!({"ServiceCode": service_code}),
             "Quotas",
-            APPLIED_QUOTA_PAGE_SIZE,
+            QUOTA_LISTING_PAGE_SIZE,
         ));
         listings.push((
             "ListAWSDefaultServiceQuotas",
             json!({"ServiceCode": service_code}),
             "Quotas",
-            usize::MAX,
+            QUOTA_LISTING_PAGE_SIZE,
         ));
     }
 

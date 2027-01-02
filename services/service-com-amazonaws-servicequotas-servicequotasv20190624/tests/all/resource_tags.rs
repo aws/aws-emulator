@@ -324,15 +324,17 @@ async fn every_other_member_keeps_its_own_validators_wording() {
             "ServiceCode failed to satisfy constraint: ",
         ),
         (
+            // Another member the request-validation FRONT END owns: a page size
+            // outside the modelled range.
             "a page size outside its range",
             "ListServices",
             json!({"MaxResults": 0}),
-            "IllegalArgumentException",
-            "MaxResults failed to satisfy constraint: ",
+            "ValidationException",
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: ",
         ),
         (
-            // A member the request-validation FRONT END owns: another code, and
-            // another clause — inside AWS's count envelope.
+            // A member the request-validation FRONT END owns by its pattern: another
+            // code, and another clause — inside AWS's count envelope.
             "a request id outside its pattern",
             "GetRequestedServiceQuotaChange",
             json!({"RequestId": "-leading-dash"}),

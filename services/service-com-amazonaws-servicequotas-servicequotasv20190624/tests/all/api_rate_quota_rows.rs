@@ -20,7 +20,7 @@
 //!   its own) fails here;
 //! * such a quota is reached by the `QuotaCode` AWS publishes it under, through every
 //!   read path, and it sits on a page that is BOUNDED: the applied listing's unasked
-//!   page (`crate::state::APPLIED_QUOTA_PAGE_SIZE`) is followed by a `NextToken`
+//!   page (`crate::state::QUOTA_LISTING_PAGE_SIZE`) is followed by a `NextToken`
 //!   whenever the service has quotas past it, and chaining that token reports every
 //!   quota of the service exactly once.
 //!
@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_servicequotas_servicequotasv20190624::state::{
-    APPLIED_QUOTA_PAGE_SIZE, MAX_PAGE_SIZE,
+    MAX_PAGE_SIZE, QUOTA_LISTING_PAGE_SIZE,
 };
 
 use crate::quota_workflow::{client, emulator, walk_pages, Client};
@@ -173,7 +173,7 @@ async fn every_listed_quota_reads_back_by_its_own_code() {
 
     let listed = applied_listing(&caller, RATE_SERVICE).await;
     assert!(
-        listed.len() > APPLIED_QUOTA_PAGE_SIZE,
+        listed.len() > QUOTA_LISTING_PAGE_SIZE,
         "case {RATE_SERVICE}: this service must publish more quotas than one unasked page holds, \
          got {}",
         listed.len()
@@ -242,7 +242,7 @@ async fn an_unasked_page_is_bounded_and_its_token_chain_reports_each_quota_once(
 
         let unasked = caller.ok(OPERATION, body.clone()).await;
         let page = unasked["Quotas"].as_array().cloned().unwrap_or_default();
-        let served = APPLIED_QUOTA_PAGE_SIZE.min(whole.len());
+        let served = QUOTA_LISTING_PAGE_SIZE.min(whole.len());
         assert_eq!(
             page.len(),
             served,
