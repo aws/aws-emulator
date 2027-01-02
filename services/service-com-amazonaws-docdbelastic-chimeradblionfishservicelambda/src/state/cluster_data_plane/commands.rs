@@ -30,6 +30,13 @@
 //!
 //! LOCK ORDER inside one command: the control-plane store first (the facts), then this
 //! cluster's shard keys, then its documents. Nothing here takes them the other way round.
+//!
+//! And a command that changes BOTH the shard keys and the documents — `shardCollection`, which
+//! creates a collection and records its key, `drop` and `dropDatabase`, which remove one and
+//! forget it — makes both changes inside ONE critical section holding both locks, so the pair
+//! is never left half-changed: "every sharded namespace is a collection the volume holds" is an
+//! invariant for every path that holds both locks at once, including the one that persists what
+//! it sees ([`super::ClusterStorage::capture`]).
 
 use ::bson::{Bson, Document};
 use ::service_com_amazonaws_docdb_amazonrdsv19::state::cluster_data_plane as document_engine;
@@ -246,21 +253,28 @@ fn run(
         }
         // A collection that is gone is sharded no longer, and neither is any collection of a
         // database that is gone: the keys are the cluster's record of its own namespaces.
+        //
+        // Removing the collection and forgetting its key are ONE critical section holding both
+        // locks in the declared order, exactly as `shardCollection` creates the collection and
+        // records its key in one: a path that holds both locks at once — a snapshot's capture,
+        // which PERSISTS what it sees — would otherwise be able to read the keys and the volume
+        // between the two and carry away a sharded namespace the volume does not hold.
         "drop" => {
             let collection = collection_of(argument, name)?;
-            let reply = delegate(socket, session, &facts, database, command)?;
+            let mut keys = socket.storage.lock_shard_keys();
+            let mut volume = socket.storage.lock_documents();
+            let reply = delegate_holding(session, &facts, &mut volume, database, command)?;
             if refusal::served(&reply) {
-                socket
-                    .storage
-                    .lock_shard_keys()
-                    .forget(&format!("{database}.{collection}"));
+                keys.forget(&format!("{database}.{collection}"));
             }
             Ok(reply)
         }
         "dropDatabase" => {
-            let reply = delegate(socket, session, &facts, database, command)?;
+            let mut keys = socket.storage.lock_shard_keys();
+            let mut volume = socket.storage.lock_documents();
+            let reply = delegate_holding(session, &facts, &mut volume, database, command)?;
             if refusal::served(&reply) {
-                socket.storage.lock_shard_keys().forget_database(database);
+                keys.forget_database(database);
             }
             Ok(reply)
         }
@@ -280,12 +294,29 @@ fn delegate(
     database: &str,
     command: &Document,
 ) -> Result<Document, Refusal> {
+    let mut volume = socket.storage.lock_documents();
+    delegate_holding(session, facts, &mut volume, database, command)
+}
+
+/// Hand one command to the shared command layer over a volume the CALLER has locked.
+///
+/// What needs it is a command of this endpoint that changes the shard keys as well as the
+/// documents: such a command holds both locks for as long as it takes to make both changes —
+/// the shard keys first, then the documents, the declared order — so the pair is never read
+/// half-changed, and it cannot take the documents lock through [`delegate`] while holding the
+/// shard keys, because these locks are not reentrant.
+fn delegate_holding(
+    session: &mut ClusterSession,
+    facts: &EndpointFacts,
+    volume: &mut documents::Volume,
+    database: &str,
+    command: &Document,
+) -> Result<Document, Refusal> {
     let Some(served) = session.served.as_mut() else {
         return Err(refusal::authorization_failed());
     };
-    let mut volume = socket.storage.lock_documents();
     Ok(engine_commands::execute(
-        served, facts, &mut volume, database, command,
+        served, facts, volume, database, command,
     ))
 }
 
@@ -544,4 +575,399 @@ fn sasl_continue(
 fn failed_to_authenticate(session: &mut ClusterSession, refused: Refusal) -> Refusal {
     session.closing = true;
     refused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use ::bson::doc;
+
+    use super::super::{credentials_for, ClusterStorage, AUTH_PLAIN_TEXT};
+
+    /// The database the collections of these tests live in.
+    const DATABASE: &str = "shop";
+
+    /// The field every collection here is sharded on.
+    const SHARD_FIELD: &str = "tenant";
+
+    /// The administrator the cluster behind the socket under test authenticates.
+    const ADMIN_USER: &str = "clusteradmin";
+
+    /// Its password, which only this module and the credential derived from it ever see.
+    const ADMIN_PASSWORD: &str = "a-Secret-99";
+
+    /// How long a look-again loop keeps looking before it reports that the condition never held.
+    /// Generous on purpose: it bounds nothing the code under test waits for, it only turns a
+    /// command that makes no progress into a failed assertion instead of a hung test.
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    /// How long a look-again loop pauses between two looks at the condition.
+    const LOOK_AGAIN: Duration = Duration::from_millis(5);
+
+    /// Look again until `condition` holds, and answer whether it ever did.
+    fn poll_until(mut condition: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            if condition() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+
+    /// A socket on a cluster that is ACTIVE and authenticates [`ADMIN_USER`], serving `storage`.
+    fn serving_socket(storage: ClusterStorage) -> ClusterSocket {
+        storage.set_credentials(credentials_for(
+            None,
+            AUTH_PLAIN_TEXT,
+            ADMIN_USER,
+            ADMIN_PASSWORD,
+        ));
+        let reported = storage.clone();
+        ClusterSocket {
+            facts: Arc::new(move || EndpointFacts {
+                exists: true,
+                serving: true,
+                status: crate::state::STATUS_ACTIVE.to_string(),
+                is_writer: true,
+                engine_version: MONGO_COMPATIBILITY_VERSION.to_string(),
+                credentials: reported.credentials(),
+            }),
+            storage,
+            next_connection_id: Arc::new(AtomicI64::new(1)),
+        }
+    }
+
+    /// One session that has authenticated as the cluster's administrator, as a client's is once
+    /// its SASL exchange held.
+    fn authenticated_session(socket: &ClusterSocket) -> ClusterSession {
+        let credentials = socket
+            .storage
+            .credentials()
+            .expect("the cluster under test holds a credential");
+        let mut session = ClusterSession::new(socket.take_connection_id());
+        session.admit(credentials.username(), credentials.fingerprint());
+        session
+    }
+
+    /// Send one command on a session of its own, as a client does.
+    fn send(socket: &ClusterSocket, command: Document) -> Document {
+        let mut session = authenticated_session(socket);
+        answer(socket, &mut session, DATABASE, &command)
+    }
+
+    /// The namespace of the `index`th collection of a case.
+    fn namespace(index: usize) -> String {
+        format!("{DATABASE}.c{index}")
+    }
+
+    /// Shard one collection and store a document in it, through the commands a client sends.
+    fn shard_and_fill(socket: &ClusterSocket, case: &str, namespace: &str) {
+        let sharded = send(
+            socket,
+            doc! { "shardCollection": namespace, "key": { SHARD_FIELD: "hashed" } },
+        );
+        assert!(
+            refusal::served(&sharded),
+            "case {case}: expected {namespace} to be sharded, got {sharded:?}"
+        );
+        let collection = namespace
+            .split_once('.')
+            .map(|(_database, collection)| collection.to_string())
+            .unwrap_or_default();
+        let written = send(
+            socket,
+            doc! {
+                "insert": collection,
+                "documents": [ doc! { SHARD_FIELD: "acme" } ],
+            },
+        );
+        assert!(
+            refusal::served(&written),
+            "case {case}: expected the write to {namespace} to be taken, got {written:?}"
+        );
+    }
+
+    /// A socket on a cluster holding `collections` sharded collections of one document each.
+    fn prepared(case: &str, collections: usize) -> ClusterSocket {
+        let socket = serving_socket(ClusterStorage::default());
+        for index in 0..collections {
+            shard_and_fill(&socket, case, &namespace(index));
+        }
+        socket
+    }
+
+    /// Whether the volume `storage` holds carries the collection `namespace`.
+    fn volume_holds(storage: &ClusterStorage, namespace: &str) -> bool {
+        let Some((database, collection)) = namespace.split_once('.') else {
+            return false;
+        };
+        storage
+            .lock_documents()
+            .collection(database, collection)
+            .is_some()
+    }
+
+    /// One row of the removal table: the command a client sends, whether the cluster carries it
+    /// out, and which of the cluster's namespaces it leaves sharded.
+    struct Removal {
+        case: &'static str,
+        /// How many sharded collections the cluster holds when the command arrives.
+        collections: usize,
+        /// The command itself, built over those collections.
+        command: Document,
+        /// Whether the reply reports the command as carried out.
+        served: bool,
+        /// The indexes of the collections still sharded afterwards.
+        still_sharded: &'static [usize],
+    }
+
+    fn removals() -> Vec<Removal> {
+        vec![
+            Removal {
+                case: "dropping a sharded collection",
+                collections: 2,
+                command: doc! { "drop": "c0" },
+                served: true,
+                still_sharded: &[1],
+            },
+            Removal {
+                case: "dropping a collection nobody sharded",
+                collections: 1,
+                command: doc! { "drop": "unsharded" },
+                served: false,
+                still_sharded: &[0],
+            },
+            Removal {
+                case: "dropping a collection the cluster does not hold",
+                collections: 1,
+                command: doc! { "drop": "absent" },
+                served: false,
+                still_sharded: &[0],
+            },
+            Removal {
+                case: "dropping a database of several sharded collections",
+                collections: 3,
+                command: doc! { "dropDatabase": 1_i32 },
+                served: true,
+                still_sharded: &[],
+            },
+            Removal {
+                case: "dropping a database holding nothing",
+                collections: 0,
+                command: doc! { "dropDatabase": 1_i32 },
+                served: true,
+                still_sharded: &[],
+            },
+        ]
+    }
+
+    /// RULE: a command that removes a collection changes the shard keys and the documents inside
+    /// ONE critical section holding both locks, in the declared order — the shard keys first,
+    /// then the documents — so no path that holds both at once can read the keys and the volume
+    /// between the removal and the forgetting.
+    ///
+    /// Pinned without a race: with the documents lock held, such a command can be seen holding
+    /// the shard-key lock while it waits for the documents; one that takes the documents first
+    /// and the shard keys only afterwards holds no shard-key lock at all while so blocked, which
+    /// is the window a capture can read a sharded namespace the volume no longer holds in.
+    ///
+    /// The rows span what the rule generalises over: which command removes the collection (one
+    /// collection, a whole database), whether what it names is sharded, unsharded or absent
+    /// altogether, how many collections the cluster holds, and whether the cluster carries the
+    /// command out at all.
+    #[test]
+    fn a_removal_holds_the_shard_keys_across_the_removal_from_the_volume() {
+        for Removal {
+            case,
+            collections,
+            command,
+            served,
+            still_sharded,
+        } in removals()
+        {
+            let socket = prepared(case, collections);
+            let storage = socket.storage.clone();
+            // The documents lock, held by this thread for as long as the probe needs it.
+            let held_documents = storage.lock_documents();
+            let runner = {
+                let socket = socket.clone();
+                let command = command.clone();
+                std::thread::spawn(move || send(&socket, command))
+            };
+            // The command is blocked on the documents lock this thread holds. It took the shard
+            // keys FIRST, and holds them across the removal, exactly when it holds the shard-key
+            // lock while so blocked.
+            let keys_held_across = poll_until(|| storage.shard_keys.try_lock().is_err());
+            assert!(
+                keys_held_across,
+                "case {case}: expected {command:?} to hold the shard-key lock while it waits for \
+                 the documents lock, got one that forgets the shard key in a critical section of \
+                 its own — so a capture between the two carries a sharded namespace the volume \
+                 does not hold"
+            );
+            drop(held_documents);
+
+            let reply = runner
+                .join()
+                .unwrap_or_else(|_| panic!("case {case}: the command must complete"));
+            assert_eq!(
+                refusal::served(&reply),
+                served,
+                "case {case}: expected the reply to report the command as carried out {served}, \
+                 got {reply:?}"
+            );
+            // And what it left behind is one consistent pair: every namespace still sharded is a
+            // collection the volume holds, and no other is sharded.
+            for index in 0..collections {
+                let namespace = namespace(index);
+                let sharded = storage.lock_shard_keys().key_of(&namespace).is_some();
+                assert_eq!(
+                    sharded,
+                    still_sharded.contains(&index),
+                    "case {case}: expected {namespace} to be sharded {}, got {sharded}",
+                    still_sharded.contains(&index)
+                );
+                assert!(
+                    !sharded || volume_holds(&storage, &namespace),
+                    "case {case}: expected the volume to hold every sharded namespace, got \
+                     {namespace} sharded and absent"
+                );
+            }
+        }
+    }
+
+    /// One row of the concurrency table: which command removes the collection, and how many
+    /// paths run against how many captures.
+    struct Load {
+        case: &'static str,
+        /// The command a removing path sends, over the collection it owns.
+        removes_the_database: bool,
+        /// Paths that drop and re-shard a collection of their own.
+        removers: usize,
+        /// Paths that take a snapshot of the cluster.
+        takers: usize,
+        /// How many times each of them does so.
+        rounds: usize,
+    }
+
+    /// RULE (the same one, observed from the path that PERSISTS what it sees): a capture holds
+    /// both locks at once, so every snapshot it takes carries a consistent cluster — a namespace
+    /// its shard keys name is a collection its documents hold — whatever removals run beside it.
+    ///
+    /// The rows span what the rule generalises over: which command removes the collection, and
+    /// how many paths contend in which role.
+    #[test]
+    fn every_capture_beside_a_removal_carries_a_consistent_cluster() {
+        let rows = [
+            Load {
+                case: "one dropping client against one snapshot caller",
+                removes_the_database: false,
+                removers: 1,
+                takers: 1,
+                rounds: 40,
+            },
+            Load {
+                case: "several dropping clients against several snapshot callers",
+                removes_the_database: false,
+                removers: 3,
+                takers: 3,
+                rounds: 15,
+            },
+            Load {
+                case: "a client dropping the whole database against snapshot callers",
+                removes_the_database: true,
+                removers: 1,
+                takers: 3,
+                rounds: 20,
+            },
+        ];
+        for Load {
+            case,
+            removes_the_database,
+            removers,
+            takers,
+            rounds,
+        } in rows
+        {
+            let socket = prepared(case, removers);
+            let finished = Arc::new(AtomicUsize::new(0));
+            // Every capture whose shard keys name a namespace its documents do not hold — none
+            // of which one critical section per removal admits.
+            let inconsistent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let mut threads = Vec::new();
+            for remover in 0..removers {
+                let socket = socket.clone();
+                let finished = Arc::clone(&finished);
+                threads.push(std::thread::spawn(move || {
+                    let owned = namespace(remover);
+                    let collection = format!("c{remover}");
+                    for _ in 0..rounds {
+                        let command = match removes_the_database {
+                            true => doc! { "dropDatabase": 1_i32 },
+                            false => doc! { "drop": collection.clone() },
+                        };
+                        send(&socket, command);
+                        shard_and_fill(&socket, case, &owned);
+                    }
+                    finished.fetch_add(1, Ordering::SeqCst);
+                }));
+            }
+            for _ in 0..takers {
+                let socket = socket.clone();
+                let finished = Arc::clone(&finished);
+                let inconsistent = Arc::clone(&inconsistent);
+                threads.push(std::thread::spawn(move || {
+                    for _ in 0..rounds {
+                        let captured = socket.storage.capture();
+                        for index in 0..removers {
+                            let namespace = namespace(index);
+                            let (database, collection) = namespace
+                                .split_once('.')
+                                .expect("the namespaces of this test carry both halves");
+                            if captured.shard_keys.key_of(&namespace).is_some()
+                                && captured.documents.collection(database, collection).is_none()
+                            {
+                                inconsistent
+                                    .lock()
+                                    .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                                    .push(namespace);
+                            }
+                        }
+                    }
+                    finished.fetch_add(1, Ordering::SeqCst);
+                }));
+            }
+            let all_finished = poll_until(|| finished.load(Ordering::SeqCst) == removers + takers);
+            assert!(
+                all_finished,
+                "case {case}: expected all {} paths to complete, got {} of them",
+                removers + takers,
+                finished.load(Ordering::SeqCst)
+            );
+            for thread in threads {
+                thread
+                    .join()
+                    .unwrap_or_else(|_| panic!("case {case}: every path must complete"));
+            }
+
+            let seen = inconsistent
+                .lock()
+                .unwrap_or_else(::std::sync::PoisonError::into_inner)
+                .clone();
+            assert!(
+                seen.is_empty(),
+                "case {case}: every capture carries one instant of the cluster, so every sharded \
+                 namespace it names is a collection its documents hold, got {seen:?}"
+            );
+        }
+    }
 }
