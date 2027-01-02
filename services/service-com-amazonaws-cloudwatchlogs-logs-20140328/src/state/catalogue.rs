@@ -1022,13 +1022,14 @@ pub fn invalid_system_fields_message() -> String {
 pub const MAX_REGEX_PATTERNS_PER_FILTER_PATTERN: usize = 2;
 
 /// The refusal CloudWatch Logs answers a `filterPattern` carrying more regular expression
-/// patterns than one may hold. The quota is stated once
-/// ([`MAX_REGEX_PATTERNS_PER_FILTER_PATTERN`]) and so is the sentence, so no two operations
-/// that take a filter pattern can word the same refusal differently.
+/// patterns than one may hold: the fixed sentence of the class, whose only value is the quota
+/// itself ([`MAX_REGEX_PATTERNS_PER_FILTER_PATTERN`]) — nothing of the request appears in it,
+/// because what the caller has to learn is which ceiling the pattern passed. Stated once, so
+/// no two operations that take a filter pattern can word the same refusal differently.
 pub fn filter_pattern_regex_quota_message() -> String {
     format!(
-        "a single filter pattern can contain at most \
-         {MAX_REGEX_PATTERNS_PER_FILTER_PATTERN} regular expression patterns"
+        "Your input has exceeded the maximum of \
+         {MAX_REGEX_PATTERNS_PER_FILTER_PATTERN} regular expressions per filter pattern."
     )
 }
 

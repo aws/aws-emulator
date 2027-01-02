@@ -444,9 +444,11 @@ async fn a_pattern_that_does_not_parse_is_refused() {
     let logs = Logs::new();
 
     let three_regexes = "%a% %b% %c%";
+    // Source: the recorded refusal for a pattern past the per-pattern regular-expression
+    // quota, whose only value is the quota itself.
     let quota = format!(
-        "a single filter pattern can contain at most {MAX_REGEX_PER_PATTERN} regular \
-         expression patterns"
+        "Your input has exceeded the maximum of {MAX_REGEX_PER_PATTERN} regular expressions \
+         per filter pattern."
     );
     // Source: the recorded refusal for a metric filter's `filterPattern` the service cannot
     // read, which carries this text and no detail about what it could not read.
