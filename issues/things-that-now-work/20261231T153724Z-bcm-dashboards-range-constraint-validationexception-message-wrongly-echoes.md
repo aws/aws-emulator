@@ -19,6 +19,26 @@ Issue-Commit: 86197e00158ad69cca21bc166ef0daa1146f8009
 ListDashboards
 
 ## Description
+SUPERSEDED — this report's reading of the sentence is the CONTRADICTED one, and the
+reconciliation it and its counterpart both asked for was carried out under
+20261231T231742Z-bcm-dashboards-listdashboards-maxresults-range-validationexception-message-omits--r2.md:
+the numeric `@range` clause carries the number the request submitted in the template's
+leading slot ("Value '<n>' at '<member>' failed to satisfy constraint: Member must have
+value {less,greater} than or equal to <bound>"), and a COLLECTION over its `@length` remains
+the one class that states no value, having no scalar rendering to quote. The authoritative
+reading is the served refusal of a page size over the ceiling, whose value position is
+filled, corroborated by every other scalar class of this surface filling the same slot and by
+the same class being recorded the same way for the sibling services whose page sizes carry
+the same trait; a capture whose value position reads as empty is what a withheld value looks
+like and is not evidence that the template has no such position. The two cannot both be
+served, because the sentence is one string that either carries the number or does not. So the
+valueless form this report asks for is NOT to be restored: the decision, and what would be
+needed to revisit it (a capture of a served refusal that leaves the slot empty), is recorded
+at the module head of
+services/service-com-amazonaws-bcmdashboards-awsbcmdashboardsservice/src/service/validation.rs,
+and pinned by `tests/all/range_refusal_wording.rs` and `tests/all/refused_value_echo.rs`.
+Everything below is the report as filed.
+
 ONE cause.
 
 === Cause 1 of 1: the @range validation message for ListDashboards.maxResults inserts the rejected value, which AWS omits for this constraint class ===
