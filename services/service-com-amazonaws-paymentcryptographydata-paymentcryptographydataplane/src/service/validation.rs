@@ -56,10 +56,17 @@
 //! the bound that failed, so the window is read off the MODEL ([`declared_windows`]). A
 //! member the model bounds on one side alone keeps the framework's own sentence about that
 //! bound.
+//!
+//! A value outside that window is ONE error: the length is what a caller has to satisfy
+//! first, and a member the model bounds by length and by expression at once admits no value
+//! of the wrong length whatever its characters are — so the `@pattern` violation the same
+//! value raises at the same member is not stated beside the length one ([`stated`]), where it
+//! would count a second error the request does not have under a second `fieldList` entry.
 
 use ::service_common::validation::SubmittedEcho;
 use aws_smithy_schema::{Schema, ShapeId, TraitMap};
 use aws_smithy_schema_server::constraints::{self, LengthTrait, RangeTrait};
+use regex_syntax::hir::Look;
 use smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
     ServerHttpProtocol, Service, Violation, ViolationKind,
@@ -499,6 +506,91 @@ fn subject(violation: &Violation, echo: &SubmittedEcho) -> String {
     }
 }
 
+/// The violations a refusal STATES, of the ones the validating walk collected: where a
+/// member's value fell outside the `@length` window the model declares at it AND its
+/// `@pattern` admits no value of the size that was sent, the length is the one thing it is
+/// refused on, so the `@pattern` violation the same value raised at the same member is
+/// dropped.
+///
+/// Such a pair is one defect stated twice. The expression of a member whose admissible sizes
+/// it pins — one that spells out how many characters a value has, as the hexadecimal
+/// initialization vector's alternatives do — rejects a value of the wrong size for being the
+/// wrong size and for nothing else, so a clause quoting it adds no requirement the length
+/// clause has not already stated, while it does add an error the request does not have, an
+/// entry to the `fieldList` and a count to the envelope that is not the number of members at
+/// fault.
+///
+/// Everything else is kept as the walk found it, since each is a fault of its own:
+///
+/// * a value whose size the expression DOES admit — one of an admissible size whose
+///   characters it rejects, and one of an inadmissible size under an expression that bounds
+///   no size at all — keeps its `@pattern` clause beside whatever else it broke;
+/// * a violation of any class at ANOTHER member is stated beside the length one, because
+///   this is about one member's own value and not about the request;
+/// * a value nothing at hand measures states its `@pattern` clause, because whether the size
+///   is the reason cannot be decided without the value.
+///
+/// The size compared is the one the length clause itself states
+/// ([`::service_common::validation_message::stated_length`], which answers for a `@length`
+/// violation alone), so the suppression holds wherever that clause can name a length — the
+/// request's own echo, and the validating walk's record of the value where the refusal seam
+/// holds no request — and is declined wherever the clause names none.
+fn stated(violations: &[(Violation, SubmittedEcho)]) -> Vec<&(Violation, SubmittedEcho)> {
+    let measured: HashMap<&str, usize> = violations
+        .iter()
+        .filter_map(|(violation, echo)| {
+            let size = ::service_common::validation_message::stated_length(violation, echo)?;
+            Some((violation.path.as_str(), size))
+        })
+        .collect();
+    violations
+        .iter()
+        .filter(|(violation, _)| match &violation.kind {
+            ViolationKind::Pattern(expression) => !measured
+                .get(violation.path.as_str())
+                .is_some_and(|size| sized_out(expression, *size)),
+            _ => true,
+        })
+        .collect()
+}
+
+/// Whether `expression` admits NO value of the size the caller sent, which is what makes a
+/// `@pattern` violation the same statement as the `@length` violation beside it.
+///
+/// Read off the expression's own syntax — the sizes its matches can have
+/// (`regex_syntax::hir::Properties`) — rather than off its text: an expression is a value of
+/// a language with a parser, and what a clause needs to know about it is a property of what
+/// it matches. The expression parsed here is the one the MODEL declares at that member,
+/// carried on the violation the validating walk recorded, and never anything the caller sent;
+/// it is parsed and not compiled or run.
+///
+/// Both readings are made only where they hold. A value SHORTER than the shortest match the
+/// expression has cannot contain one wherever it is looked for, so that one stands for any
+/// expression. A value LONGER than the longest only fails for its size when the expression
+/// has to match the value END TO END, which is the one the model declares at the members
+/// bounded this way; an unanchored expression is satisfied by a long value that carries a
+/// match somewhere inside it, so its longest match says nothing about the value's size.
+///
+/// `false` — the fail-safe direction, which keeps the clause — for an expression that does
+/// not parse: a clause too many states a requirement that holds, where one too few drops one
+/// the caller has to satisfy.
+///
+/// `sent` is the size the length clause states, which is the count `@length` counts: a
+/// string's characters. The sizes the parser derives are byte counts of a match, and the two
+/// agree for every member this model bounds both ways, since each of those expressions admits
+/// ASCII alone.
+fn sized_out(expression: &str, sent: usize) -> bool {
+    let Ok(parsed) = ::regex_syntax::parse(expression) else {
+        return false;
+    };
+    let matched = parsed.properties();
+    let shorter = matched.minimum_len().is_some_and(|shortest| sent < shortest);
+    let end_to_end = matched.look_set_prefix().contains(Look::Start)
+        && matched.look_set_suffix().contains(Look::End);
+    let longer = end_to_end && matched.maximum_len().is_some_and(|longest| sent > longest);
+    shorter || longer
+}
+
 /// The modelled `ValidationException` for a set of boundary violations, each paired with
 /// how a clause can state the value it is about: the envelope sentence over every clause,
 /// and one `fieldList` entry per violated member.
@@ -510,11 +602,15 @@ fn subject(violation: &Violation, echo: &SubmittedEcho) -> String {
 /// error` to `validation errors` and joins the clauses with `; ` — so a refusal of two
 /// members is stated the way a refusal of one is, rather than in a format invented here.
 ///
+/// The violations it states are the ones [`stated`] keeps of those the walk collected, so
+/// the count the envelope opens with is the number of clauses that follow it.
+///
 /// `None` when there is nothing to state, i.e. no violation.
 pub(crate) fn boundary_exception(
     input_schema: Option<&Schema>,
     violations: &[(Violation, SubmittedEcho)],
 ) -> Option<ValidationException> {
+    let violations = stated(violations);
     if violations.is_empty() {
         return None;
     }
@@ -1270,6 +1366,241 @@ mod tests {
             assert_eq!(
                 actual, shared,
                 "case {case:?}: expected the framework's sentence {shared:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// A member whose value fell outside the `@length` window the model declares at it, under
+    /// an expression that admits no value of the size it was sent, is stated on that length
+    /// alone — the `@pattern` violation the same value raises there is not a second error —
+    /// while every other violation the walk collected is stated as it found it, whatever its
+    /// class and whichever member it is about.
+    ///
+    /// The envelope counts the clauses that follow it, and the field list carries one entry
+    /// per clause, so the suppression shows in all three of the count, the clauses and the
+    /// entries.
+    #[test]
+    fn a_length_violation_is_the_only_thing_its_member_is_refused_on() {
+        let at = |path: &str, kind: ViolationKind, echo: &str| {
+            (
+                Violation {
+                    path: path.to_string(),
+                    kind,
+                    value: None,
+                    sensitive: true,
+                },
+                SubmittedEcho::Rendered(echo.to_string()),
+            )
+        };
+        // The expressions the model declares at the members below
+        // (`smithy_query(query="shape",shape="InitializationVectorType,MessageDataType,\
+        // EncryptedPinBlockType")`).
+        let vector_pattern = "^(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{32})$";
+        let hex_pattern = "^(?:[0-9a-fA-F][0-9a-fA-F])+$";
+        let block_pattern = "^[0-9a-fA-F]+$";
+        let vector = "decryptionAttributes.symmetric.initializationVector";
+        let short_vector = "0".repeat(15);
+        let long_vector = "0".repeat(33);
+        // One character past the window, and one character the expression does not admit.
+        let unadmitted_block = format!("{}z", "0".repeat(32));
+        // The same violation as the refusal SEAM is handed it: no request to re-read the
+        // value from, the validating walk's own record of it carried on the violation, and no
+        // `@sensitive` mark for the walk to have dropped it under.
+        let seam = |path: &str, kind: ViolationKind, value: &str| {
+            (
+                Violation {
+                    path: path.to_string(),
+                    kind,
+                    value: Some(value.to_string()),
+                    sensitive: false,
+                },
+                SubmittedEcho::Unrendered,
+            )
+        };
+        // (case, the violations the walk collected, the clauses the refusal states, each
+        // under the pointer of the member it is about)
+        type SuppressionRow<'a> = (
+            &'a str,
+            Vec<(Violation, SubmittedEcho)>,
+            Vec<(&'a str, &'a str)>,
+        );
+        let rows: Vec<SuppressionRow<'_>> = vec![
+            (
+                "a value shorter than its window, which its expression cannot admit either",
+                vec![
+                    at(vector, ViolationKind::MinLength(16), &short_vector),
+                    at(
+                        vector,
+                        ViolationKind::Pattern(vector_pattern.to_string()),
+                        &short_vector,
+                    ),
+                ],
+                vec![(
+                    "/DecryptionAttributes/Symmetric/InitializationVector",
+                    "Value with length 15 at \
+                     '/DecryptionAttributes/Symmetric/InitializationVector' failed to satisfy \
+                     constraint: Member must have length between 16 and 32, inclusive",
+                )],
+            ),
+            (
+                "the same member past the other bound of the window",
+                vec![
+                    at(vector, ViolationKind::MaxLength(32), &long_vector),
+                    at(
+                        vector,
+                        ViolationKind::Pattern(vector_pattern.to_string()),
+                        &long_vector,
+                    ),
+                ],
+                vec![(
+                    "/DecryptionAttributes/Symmetric/InitializationVector",
+                    "Value with length 33 at \
+                     '/DecryptionAttributes/Symmetric/InitializationVector' failed to satisfy \
+                     constraint: Member must have length between 16 and 32, inclusive",
+                )],
+            ),
+            (
+                "a value INSIDE the window that its expression rejects: the pattern stands",
+                vec![at(
+                    "messageData",
+                    ViolationKind::Pattern(hex_pattern.to_string()),
+                    "zzzz",
+                )],
+                vec![(
+                    "/MessageData",
+                    "Value at '/MessageData' failed to satisfy constraint: Member must satisfy \
+                     regular expression pattern: ^(?:[0-9a-fA-F][0-9a-fA-F])+$",
+                )],
+            ),
+            (
+                "one member's length violation leaves ANOTHER member's pattern violation stated",
+                vec![
+                    at("messageData", ViolationKind::MinLength(2), "z"),
+                    at(
+                        "messageData",
+                        ViolationKind::Pattern(hex_pattern.to_string()),
+                        "z",
+                    ),
+                    at(
+                        "plainText",
+                        ViolationKind::Pattern(hex_pattern.to_string()),
+                        "zzz",
+                    ),
+                ],
+                vec![
+                    (
+                        "/MessageData",
+                        "Value with length 1 at '/MessageData' failed to satisfy constraint: \
+                         Member must have length between 2 and 8192, inclusive",
+                    ),
+                    (
+                        "/PlainText",
+                        "Value at '/PlainText' failed to satisfy constraint: Member must satisfy \
+                         regular expression pattern: ^(?:[0-9a-fA-F][0-9a-fA-F])+$",
+                    ),
+                ],
+            ),
+            (
+                // `EncryptedPinBlockType` is 16..32 characters over an expression that
+                // bounds no size at all (`^[0-9a-fA-F]+$`): an over-long value made of
+                // characters it does not admit is at fault for both, and states both.
+                "a value whose size the expression DOES admit keeps its pattern clause",
+                vec![
+                    at(
+                        "encryptedPinBlock",
+                        ViolationKind::MaxLength(32),
+                        &unadmitted_block,
+                    ),
+                    at(
+                        "encryptedPinBlock",
+                        ViolationKind::Pattern(block_pattern.to_string()),
+                        &unadmitted_block,
+                    ),
+                ],
+                vec![
+                    (
+                        "/EncryptedPinBlock",
+                        "Value with length 33 at '/EncryptedPinBlock' failed to satisfy \
+                         constraint: Member must have length between 16 and 32, inclusive",
+                    ),
+                    (
+                        "/EncryptedPinBlock",
+                        "Value at '/EncryptedPinBlock' failed to satisfy constraint: Member must \
+                         satisfy regular expression pattern: ^[0-9a-fA-F]+$",
+                    ),
+                ],
+            ),
+            (
+                // The same pair as the refusal seam states it: the length the clause names
+                // comes from the walk's own record of the value rather than from a request,
+                // and the rule holds there too.
+                "the same pair reached with no request beside it",
+                vec![
+                    seam(vector, ViolationKind::MinLength(16), &short_vector),
+                    seam(
+                        vector,
+                        ViolationKind::Pattern(vector_pattern.to_string()),
+                        &short_vector,
+                    ),
+                ],
+                vec![(
+                    "/DecryptionAttributes/Symmetric/InitializationVector",
+                    "Value with length 15 at \
+                     '/DecryptionAttributes/Symmetric/InitializationVector' failed to satisfy \
+                     constraint: Member must have length between 16 and 32, inclusive",
+                )],
+            ),
+            (
+                "violations of every other class are stated as the walk found them",
+                vec![
+                    at(
+                        "encryptionAttributes",
+                        ViolationKind::MissingRequiredMember,
+                        "",
+                    ),
+                    at("macLength", ViolationKind::MaxValue("32".to_string()), "99"),
+                ],
+                vec![
+                    (
+                        "/EncryptionAttributes",
+                        "Value at '/EncryptionAttributes' failed to satisfy constraint: Member \
+                         must not be null",
+                    ),
+                    (
+                        "/MacLength",
+                        "Value at '/MacLength' failed to satisfy constraint: Member must be \
+                         between 4 and 32, inclusive",
+                    ),
+                ],
+            ),
+        ];
+        for (case, violations, expected) in rows {
+            let stated = boundary_exception(Some(crate::ops::types::GENERATE_MAC_INPUT_SCHEMA), &violations)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a refusal, got none"));
+            let clauses: Vec<&str> = expected.iter().map(|(_, clause)| *clause).collect();
+            let envelope = match clauses.len() {
+                1 => format!("1 validation error detected. {}", clauses[0]),
+                n => format!("{n} validation errors detected. {}", clauses.join("; ")),
+            };
+            assert_eq!(
+                stated.message, envelope,
+                "case {case:?}: expected {envelope:?}, got {:?}",
+                stated.message
+            );
+            let fields: Vec<(String, String)> = stated
+                .field_list
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|field| (field.path, field.message))
+                .collect();
+            let wanted: Vec<(String, String)> = expected
+                .iter()
+                .map(|(path, clause)| ((*path).to_string(), (*clause).to_string()))
+                .collect();
+            assert_eq!(
+                fields, wanted,
+                "case {case:?}: expected the field list {wanted:?}, got {fields:?}"
             );
         }
     }

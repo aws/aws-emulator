@@ -22374,6 +22374,7 @@ dependencies = [
  "http",
  "p256",
  "rand 0.9.5",
+ "regex-syntax",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-paymentcryptography-paymentcryptographycontrolplane",

@@ -16,7 +16,9 @@
 //!    model states it, a `@range` and a `@length` stated as the whole interval the model
 //!    declares, and a `@length` clause naming the length the check COUNTED besides — and
 //!    the same clause in a `ValidationException$fieldList` entry per
-//!    member. No value the caller submitted is echoed anywhere in it.
+//!    member. No value the caller submitted is echoed anywhere in it. A value outside a
+//!    `@length` window is ONE error: the `@pattern` the same member declares adds no second
+//!    clause about the same value.
 //! 2. A request the codec cannot READ into the modelled input shape broke no modelled
 //!    rule: it is a serialization failure, announced as such in `x-amzn-errortype`, which
 //!    is where a restJson1 client reads the error class it raises.
@@ -722,6 +724,191 @@ async fn several_violated_members_are_counted_once_and_listed_each() {
         answer.message().starts_with("2 validation errors detected. "),
         "the envelope must count the violations it states, got {answer:?}"
     );
+}
+
+/// A value the model's own expression cannot admit at the size it was sent is refused on its
+/// `@length` alone, and every other value keeps the `@pattern` clause it is at fault for.
+///
+/// Which rows the service's own recording pins, and which read the rule out: the recorded
+/// case is the FIRST row, a short initialization vector under an expression whose
+/// alternatives pin the admissible sizes. Every other row is derived from that rule — the
+/// other bound of the same window, a member whose shortest match is what the value falls
+/// under, a second member at fault beside it, and the two complements, where the expression
+/// admits the size that was sent and the clause about its characters therefore stands.
+#[tokio::test]
+async fn a_value_outside_its_length_window_is_refused_on_that_length_alone() {
+    let router = emulator();
+    let key = create_key(
+        &router,
+        "TDES_2KEY",
+        USAGE_ISO_9797_3_MAC,
+        json!({"Generate": true, "Verify": true}),
+    )
+    .await;
+    let encrypt_key = create_key(
+        &router,
+        "AES_128",
+        USAGE_DATA_ENCRYPTION,
+        json!({"Encrypt": true, "Decrypt": true}),
+    )
+    .await;
+    let encrypt_uri = format!("/keys/{}/encrypt", encoded(&encrypt_key.arn));
+    let decrypt_uri = format!("/keys/{}/decrypt", encoded(&encrypt_key.arn));
+
+    // A value of the wrong size is ONE error where its member's expression admits no value
+    // of that size at all: the length clause is the whole refusal, and the `@pattern` the
+    // member declares adds no second clause, no second `fieldList` entry and no second count
+    // in the envelope. The rows span both bounds of a window, a member whose expression PINS
+    // the admissible sizes (`InitializationVectorType`, whose alternatives are 16 and 32
+    // hexadecimal characters) and one whose shortest match is what the value falls under, and
+    // — as the complements — a value inside the window whose characters the expression
+    // rejects, and one outside the window under an expression that bounds no size, each of
+    // which keeps the pattern clause it is at fault for on its own.
+    let short_vector = hex_chars(15);
+    let long_vector = hex_chars(33);
+    let between = "Member must have length between";
+    // (case, the URI, the body, the clauses the refusal states)
+    type SuppressionRow<'a> = (&'a str, &'a str, Value, Vec<(&'a str, Option<usize>, String)>);
+    let rows: Vec<SuppressionRow<'_>> = vec![
+        (
+            "DecryptData with an InitializationVector one character short of the window",
+            decrypt_uri.as_str(),
+            json!({
+                "CipherText": hex_data(16),
+                "DecryptionAttributes": {"Symmetric": {
+                    "Mode": "CBC",
+                    "InitializationVector": short_vector.clone(),
+                }},
+            }),
+            vec![(
+                "/DecryptionAttributes/Symmetric/InitializationVector",
+                Some(15),
+                format!("{between} 16 and 32, inclusive"),
+            )],
+        ),
+        (
+            "EncryptData with the same member one character past the window",
+            encrypt_uri.as_str(),
+            json!({
+                "PlainText": hex_data(16),
+                "EncryptionAttributes": {"Symmetric": {
+                    "Mode": "CBC",
+                    "InitializationVector": long_vector.clone(),
+                }},
+            }),
+            vec![(
+                "/EncryptionAttributes/Symmetric/InitializationVector",
+                Some(33),
+                format!("{between} 16 and 32, inclusive"),
+            )],
+        ),
+        (
+            // `MessageDataType` is 2..8192 hexadecimal PAIRS: one non-hexadecimal character
+            // is both shorter than the window and outside the expression.
+            "GenerateMac with MessageData shorter than the window and not hexadecimal",
+            "/mac/generate",
+            json!({
+                "KeyIdentifier": key.arn,
+                "MessageData": "z",
+                "GenerationAttributes": {"Algorithm": "ISO9797_ALGORITHM1"},
+            }),
+            vec![(
+                "/MessageData",
+                Some(1),
+                format!("{between} 2 and 8192, inclusive"),
+            )],
+        ),
+        (
+            // The complement: a value INSIDE the window that the expression rejects is at
+            // fault for its characters alone, so that is what the refusal states.
+            "GenerateMac with MessageData inside the window and not hexadecimal",
+            "/mac/generate",
+            json!({
+                "KeyIdentifier": key.arn,
+                "MessageData": "zzzz",
+                "GenerationAttributes": {"Algorithm": "ISO9797_ALGORITHM1"},
+            }),
+            vec![(
+                "/MessageData",
+                None,
+                format!("Member must satisfy regular expression pattern: {HEX_PATTERN}"),
+            )],
+        ),
+        (
+            // The other complement: `EncryptedPinBlockType` is 16..32 characters over an
+            // expression that bounds no size at all, so a value past the window whose
+            // characters it ALSO rejects is at fault for both, and states both.
+            "VerifyPinData with an EncryptedPinBlock past the window and not hexadecimal",
+            "/pindata/verify",
+            json!({
+                "VerificationKeyIdentifier": key.arn,
+                "EncryptionKeyIdentifier": key.arn,
+                "VerificationAttributes": {"VisaPin": {
+                    "PinVerificationKeyIndex": 1,
+                    "VerificationValue": "1234",
+                }},
+                "PinBlockFormat": "ISO_FORMAT_0",
+                "PrimaryAccountNumber": CARD,
+                "EncryptedPinBlock": format!("{}z", hex_chars(32)),
+            }),
+            vec![
+                (
+                    "/EncryptedPinBlock",
+                    Some(33),
+                    format!("{between} 16 and 32, inclusive"),
+                ),
+                (
+                    "/EncryptedPinBlock",
+                    None,
+                    "Member must satisfy regular expression pattern: ^[0-9a-fA-F]+$".to_string(),
+                ),
+            ],
+        ),
+        (
+            // The suppression is about ONE member's own value: another member at fault is
+            // still stated, and the envelope counts both.
+            "GenerateMac with that MessageData and a MacLength outside its range",
+            "/mac/generate",
+            json!({
+                "KeyIdentifier": key.arn,
+                "MessageData": "z",
+                "GenerationAttributes": {"Algorithm": "ISO9797_ALGORITHM1"},
+                "MacLength": 99,
+            }),
+            vec![
+                (
+                    "/MessageData",
+                    Some(1),
+                    format!("{between} 2 and 8192, inclusive"),
+                ),
+                (
+                    "/MacLength",
+                    None,
+                    "Member must be between 4 and 32, inclusive".to_string(),
+                ),
+            ],
+        ),
+    ];
+
+    for (case, uri, body, clauses) in rows {
+        let answer = data_json(&router, uri, &body).await;
+        assert_validation(case, &answer, &clauses);
+        let fields = answer
+            .field_list()
+            .unwrap_or_else(|| panic!("case {case}: expected a fieldList, got {answer:?}"));
+        assert_eq!(
+            fields.len(),
+            clauses.len(),
+            "case {case}: expected {} fieldList entr(ies), got {fields:?}",
+            clauses.len()
+        );
+        assert!(
+            answer
+                .message()
+                .starts_with(&format!("{} validation error", clauses.len())),
+            "case {case}: the envelope counts the clauses it states, got {answer:?}"
+        );
+    }
 }
 
 #[tokio::test]
