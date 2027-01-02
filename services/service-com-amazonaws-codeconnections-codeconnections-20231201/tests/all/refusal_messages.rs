@@ -20,6 +20,8 @@
 //! `connection_lifecycle` suite's helpers, so these tests exercise the same path a signed
 //! SDK request takes.
 
+use std::sync::Arc;
+
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_codeconnections_codeconnections_20231201::state::MAX_TAGS_PER_RESOURCE;
@@ -1433,6 +1435,100 @@ async fn one_fixed_sentence_answers_every_connection_addressed_absence() {
         assert_eq!(
             status, 200,
             "case {operation:?} on the live connection: expected 200, got {status} {body}"
+        );
+    }
+}
+
+/// How many `DeleteConnection` calls race for one connection, per row: a bare pair, an odd
+/// few and a wider fan-out, so the rule below is asserted across contention levels rather
+/// than at one arbitrary count.
+const DELETE_RACER_COUNTS: &[usize] = &[2, 3, 8];
+
+/// The same ONE sentence answers every LOSING racer of a concurrent delete: removing a
+/// connection is a single atomic take of its row, so exactly one of N simultaneous
+/// `DeleteConnection` calls for one ARN succeeds and every other is refused for an ARN that
+/// now resolves to no connection — in the service's fixed sentence, identical to the one a
+/// never-minted ARN draws, carrying no part of the request.
+///
+/// The row count is what this generalises over: whatever the fan-out, the winners are one
+/// and the losers are worded alike. `one_fixed_sentence_answers_every_connection_addressed_absence`
+/// asserts the wording over the ARN forms; this asserts it on the path where the absence is
+/// produced by another caller mid-flight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_loser_of_a_concurrent_delete_states_the_one_absence_sentence() {
+    let router = router();
+
+    for racers in DELETE_RACER_COUNTS.iter().copied() {
+        let label = format!("{racers} simultaneous deletes of one connection");
+        let arn = create(&router, &format!("racers-{racers:02}"), "GitHub").await;
+
+        let shared = Arc::new(router.clone());
+        let mut racing = Vec::with_capacity(racers);
+        for index in 0..racers {
+            let router = Arc::clone(&shared);
+            let connection_arn = arn.clone();
+            racing.push(tokio::spawn(async move {
+                let (status, body) = call(
+                    &router,
+                    "DeleteConnection",
+                    serde_json::json!({ "ConnectionArn": connection_arn }),
+                )
+                .await;
+                (index, status, body)
+            }));
+        }
+
+        let mut winners: Vec<usize> = Vec::new();
+        let mut losers: Vec<(usize, u16, serde_json::Value)> = Vec::new();
+        for racer in racing {
+            let (index, status, body) = racer.await.expect("a delete racer task");
+            if status == 200 {
+                winners.push(index);
+            } else {
+                losers.push((index, status, body));
+            }
+        }
+
+        assert_eq!(
+            winners.len(),
+            1,
+            "case {label:?}: expected exactly one delete to succeed, got the winners {winners:?}"
+        );
+        assert_eq!(
+            losers.len(),
+            racers - 1,
+            "case {label:?}: expected {} refused racers, got {}",
+            racers - 1,
+            losers.len()
+        );
+        for (index, status, body) in &losers {
+            assert_bare_refusal(
+                &format!("{label}: losing racer {index}"),
+                *status,
+                body,
+                CLIENT_ERROR_STATUS,
+                "ResourceNotFoundException",
+                &connection_not_found_message(&arn),
+                None,
+            );
+        }
+
+        // The race removed the connection for good, and the reader states what the losers
+        // stated: one absence, one sentence.
+        let (status, body) = call(
+            &router,
+            "GetConnection",
+            serde_json::json!({ "ConnectionArn": arn }),
+        )
+        .await;
+        assert_bare_refusal(
+            &format!("{label}: GetConnection afterwards"),
+            status,
+            &body,
+            CLIENT_ERROR_STATUS,
+            "ResourceNotFoundException",
+            &connection_not_found_message(&arn),
+            None,
         );
     }
 }
