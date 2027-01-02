@@ -123,22 +123,54 @@ async fn every_listing_refuses_a_token_it_could_not_have_issued_alike() {
     let emulator = Emulator::new();
     seed(&emulator).await;
 
-    // Each row misses the shape of an id this service mints in a different way: group
+    // Each row misses the shape of a cursor this service hands out in a different way: group
     // lengths, hex-digit case, the separator, the group count, a wrapper form a UUID parser
-    // would accept, and a token at the modelled maximum `Token` length of 2000.
+    // would accept, and a token at the modelled maximum `Token` length of 2000 — which is the
+    // one row whose TEXT could be a cursor this service rendered, so it earns the other of
+    // the two sentences the paging rule words (`crate::state`).
     let longest = "a".repeat(2000);
-    let malformed: [(&str, &str); 8] = [
-        ("a first group one digit short", "0000000-1111-2222-3333-444444444444"),
-        ("a last group one digit long", "00000000-1111-2222-3333-4444444444444"),
-        ("upper-case hex digits", "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"),
-        ("underscores for separators", "00000000_1111_2222_3333_444444444444"),
-        ("one group short", "00000000-1111-2222-444444444444"),
-        ("the braced form", "%7B00000000-1111-2222-3333-444444444444%7D"),
-        ("the urn form", "urn%3Auuid%3A00000000-1111-2222-3333-444444444444"),
-        ("the longest token the model admits", longest.as_str()),
+    let not_a_cursor = iotdeviceadvisor::state::INVALID_PAGE_TOKEN_MESSAGE;
+    let not_this_listing = iotdeviceadvisor::state::UNDECRYPTABLE_PAGE_TOKEN_MESSAGE;
+    let malformed: [(&str, &str, &str); 8] = [
+        (
+            "a first group one digit short",
+            "0000000-1111-2222-3333-444444444444",
+            not_a_cursor,
+        ),
+        (
+            "a last group one digit long",
+            "00000000-1111-2222-3333-4444444444444",
+            not_a_cursor,
+        ),
+        (
+            "upper-case hex digits",
+            "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+            not_a_cursor,
+        ),
+        (
+            "underscores for separators",
+            "00000000_1111_2222_3333_444444444444",
+            not_a_cursor,
+        ),
+        ("one group short", "00000000-1111-2222-444444444444", not_a_cursor),
+        (
+            "the braced form",
+            "%7B00000000-1111-2222-3333-444444444444%7D",
+            not_a_cursor,
+        ),
+        (
+            "the urn form",
+            "urn%3Auuid%3A00000000-1111-2222-3333-444444444444",
+            not_a_cursor,
+        ),
+        (
+            "the longest token the model admits",
+            longest.as_str(),
+            not_this_listing,
+        ),
     ];
 
-    for (case, token) in malformed {
+    for (case, token, expected) in malformed {
         let mut answers: Vec<(u16, Option<String>, Option<String>)> = Vec::new();
         for listing in &LISTINGS {
             let refused = emulator
@@ -160,7 +192,7 @@ async fn every_listing_refuses_a_token_it_could_not_have_issued_alike() {
             );
             assert_eq!(
                 refused.member("message").as_str(),
-                Some("Invalid nextToken"),
+                Some(expected),
                 "case {case:?} on {}: unexpected refusal message, got {}",
                 listing.path,
                 refused.body
@@ -452,9 +484,13 @@ fn the_shared_paging_decision_maps_every_input_class() {
             }
             (Decided::Refused, Err(message)) => {
                 assert!(
-                    message.contains("nextToken"),
-                    "case {case:?}: the refusal must name the member it refused, got \
-                     {message:?}"
+                    [
+                        iotdeviceadvisor::state::INVALID_PAGE_TOKEN_MESSAGE,
+                        iotdeviceadvisor::state::UNDECRYPTABLE_PAGE_TOKEN_MESSAGE,
+                    ]
+                    .contains(&message.as_str()),
+                    "case {case:?}: the refusal must be one of the two sentences the paging rule \
+                     words, got {message:?}"
                 );
             }
             _ => panic!("case {case:?}: unexpected paging decision {decided:?}"),

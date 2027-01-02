@@ -128,12 +128,18 @@ async fn every_listing_refuses_an_id_shaped_token_naming_no_position_it_holds() 
         let middle = with_last_digit_changed(&held[SEEDED / 2]);
         let minted = iotdeviceadvisor::state::new_resource_id();
         let crossed = sibling_held[0].clone();
-        let unissued: [(&str, String); 5] = [
+        // Each row names the sentence the paging rule words for it: a value that could not be
+        // a cursor this service rendered at all, or one whose text could be a cursor and names
+        // no position this listing holds (`crate::state`).
+        let not_a_cursor = iotdeviceadvisor::state::INVALID_PAGE_TOKEN_MESSAGE;
+        let not_this_listing = iotdeviceadvisor::state::UNDECRYPTABLE_PAGE_TOKEN_MESSAGE;
+        let unissued: [(&str, String, &str); 5] = [
             (
                 // Sorts below every id the listing holds: read as a lower bound it would
                 // answer a FULL first page, hiding that the cursor was never issued.
                 "the lowest id the shape admits",
                 "00000000-0000-0000-0000-000000000000".to_string(),
+                not_a_cursor,
             ),
             (
                 // Sorts above every id the listing holds: read as a lower bound it would
@@ -141,16 +147,23 @@ async fn every_listing_refuses_an_id_shaped_token_naming_no_position_it_holds() 
                 // an empty account.
                 "the highest id the shape admits",
                 "ffffffff-ffff-ffff-ffff-ffffffffffff".to_string(),
+                not_a_cursor,
             ),
             (
                 "a freshly minted id this listing never handed out",
                 minted,
+                not_this_listing,
             ),
             (
                 "a held position with its last hex digit changed",
                 middle.clone(),
+                not_this_listing,
             ),
-            ("an id the sibling listing holds", crossed.clone()),
+            (
+                "an id the sibling listing holds",
+                crossed.clone(),
+                not_this_listing,
+            ),
         ];
 
         assert!(
@@ -160,7 +173,7 @@ async fn every_listing_refuses_an_id_shaped_token_naming_no_position_it_holds() 
             listing.path
         );
 
-        for (row, token) in &unissued {
+        for (row, token, expected) in &unissued {
             let case = format!("{} with {row}", listing.path);
             let refused = emulator
                 .call(
@@ -180,7 +193,7 @@ async fn every_listing_refuses_an_id_shaped_token_naming_no_position_it_holds() 
             );
             assert_eq!(
                 refused.member("message").as_str(),
-                Some("Invalid nextToken"),
+                Some(*expected),
                 "case {case:?}: unexpected refusal message, got {}",
                 refused.body
             );

@@ -36,14 +36,22 @@ pub mod thing_registry;
 // How long a value this store KEEPS may be, where the service itself does not bound it,
 // lives in `state/occupancy.rs`.
 pub mod occupancy;
+// How this service WORDS a request the boundary refused before a handler ran lives in
+// `state/refused_input.rs`; which refusal earns which of those sentences is the seam's
+// (`crate::service::validation_error_type`).
+pub mod refused_input;
 
 pub use occupancy::{
     oversized_value_violation, MAX_STORED_CLIENT_TOKEN_LENGTH, MAX_STORED_ROOT_GROUP_LENGTH,
 };
 
 pub use device_role::{device_role_violation, unassumable_role_message};
+pub use refused_input::{enum_conversion_message, enumerated_type_of};
 pub use thing_registry::{absent_primary_device_violation, absent_thing_message};
-pub use tag_set::{tag_quota_message, tag_keys_violation, tag_violation, TAG_KEYS_MEMBER, TAG_MAP_MEMBER};
+pub use tag_set::{
+    tag_keys_violation, tag_quota_message, tag_set_refusal, tag_violation, TAG_KEYS_MEMBER,
+    TAG_MAP_MEMBER,
+};
 
 pub use endpoint_addressing::{announced_endpoint, NO_ENDPOINT_MESSAGE};
 pub use root_group::{
@@ -1209,9 +1217,46 @@ pub const MAX_RESULTS_MAX: i32 = 50;
 
 /// The message a listing refuses a `nextToken` it cannot have issued with.
 ///
+/// Device Advisor hands a caller an OPAQUE cursor, rendered in the base64 alphabet, and reads
+/// the position back OUT of it: so a value that is not a base64 string at all is not a cursor
+/// this service can have issued, whatever its length, and the refusal states exactly that, in
+/// the service's own fixed sentence — the `Invalid Request: ` prefix its other refusals carry,
+/// the internal field the cursor is read out of, and nothing of the token interpolated.
+/// `Token` is `len 0..2000`, which the listings therefore do not judge a token by (see the
+/// `skip_validation` in `crate::ops::types`): a token of any length reaches this reading.
+///
 /// One definition for the whole service, so every listing words that refusal the same way,
 /// whichever error shape the operation models for it.
-pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Invalid nextToken";
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str =
+    "Invalid Request: encryptedString is not a valid Base64 encoded string";
+
+/// The message a listing refuses a DECODABLE `nextToken` that names no position of the set it
+/// is listing with.
+///
+/// The second of the two readings a cursor gets: the value IS a base64 string, so it could be
+/// a token this service rendered — and it carries no position this listing ever ended a page
+/// at, which is what a cursor forged, gone stale, hand-edited or taken from another listing
+/// carries. Device Advisor reads its own position out of a token under a secret, so such a
+/// value is reported as one it could not read back, in its own fixed sentence with nothing of
+/// the token in it.
+///
+/// The two sentences are not interchangeable: together they tell a paging client whether the
+/// value it sent could be a cursor at all, which is what decides whether the fix is to stop
+/// mangling the token or to start the listing again.
+pub const UNDECRYPTABLE_PAGE_TOKEN_MESSAGE: &str =
+    "Invalid Request: Decryption failed because the token provided is invalid.";
+
+/// Whether `token` is a base64 string — a value this service could have rendered a cursor as.
+///
+/// The decoding is the SDK's own base64 reader (`aws_smithy_types::base64`, already one of
+/// this crate's dependencies), so what counts as a base64 string here is what counts as one
+/// everywhere else in this emulator rather than a second reading of that alphabet written by
+/// hand. Every token this service issues satisfies it: a cursor is a minted id, which is
+/// [`MINTED_ID_LENGTH`] characters of an alphabet the base64 alphabet holds, at a width base64
+/// groups divide.
+pub fn is_base64_rendered(token: &str) -> bool {
+    ::aws_smithy_types::base64::decode(token).is_ok()
+}
 
 /// Where one listing call starts, and how many entries the page it answers may carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1252,7 +1297,11 @@ pub struct PageRequest {
 ///
 /// `Err` carries the message for the refusal — the caller lifts it into the modelled
 /// client-input error its own operation declares, which is how one rule serves listings
-/// with different error enums.
+/// with different error enums. A token gets TWO readings, in this order, because Device
+/// Advisor answers them with different sentences: whether the value could be a cursor this
+/// service rendered at all ([`is_base64_rendered`], answered with
+/// [`INVALID_PAGE_TOKEN_MESSAGE`]), and whether the cursor it would be names a position of
+/// this very set ([`UNDECRYPTABLE_PAGE_TOKEN_MESSAGE`]).
 pub fn page_request<'a>(
     next_token: Option<&str>,
     max_results: Option<i32>,
@@ -1261,8 +1310,11 @@ pub fn page_request<'a>(
     let resume_at = match next_token {
         None | Some("") => None,
         Some(token) => {
-            if !positions.into_iter().any(|position| position == token) {
+            if !is_base64_rendered(token) {
                 return Err(INVALID_PAGE_TOKEN_MESSAGE.to_string());
+            }
+            if !positions.into_iter().any(|position| position == token) {
+                return Err(UNDECRYPTABLE_PAGE_TOKEN_MESSAGE.to_string());
             }
             Some(token.to_string())
         }

@@ -218,26 +218,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // rules Device Advisor applies to a tag set are applied here: each entry's KEY,
         // which no boundary walk can reach, each entry's VALUE, and how many entries the
         // resource ends up holding. The FLOOR a tag value's shape publishes is not among
-        // them — an empty value is stored — see `crate::state::tag_set`.
+        // them — an empty value is stored — see `crate::state::tag_set`. Both are the
+        // resource-tagging layer's rules rather than this operation's, so both are answered
+        // in that layer's class (`crate::state::tag_set_refusal`).
         let named_tags: ::std::collections::BTreeMap<String, String> =
             input.tags.unwrap_or_default().into_iter().collect();
         if let Some(violation) =
             crate::state::tag_violation(crate::state::TAG_MAP_MEMBER, &named_tags)
         {
-            return Err(trail.refused(
-                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
-                    message: Some(violation),
-                })
-                .into(),
-            ));
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(violation),
+            )));
         }
         if named_tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
-            return Err(trail.refused(
-                CreateSuiteDefinitionErrorModeled::ValidationException(ValidationException {
-                    message: Some(crate::state::tag_quota_message()),
-                })
-                .into(),
-            ));
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(crate::state::tag_quota_message()),
+            )));
         }
 
         // The clock this service stamps a record with: resolved to the millisecond, as the

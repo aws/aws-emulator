@@ -241,10 +241,17 @@ async fn stored_tags(emulator: &Emulator, case: &str, arn: &str) -> Value {
 async fn a_tag_is_judged_by_the_published_ceilings_and_not_by_the_floors() {
     let emulator = Emulator::new();
 
-    /// The clause a refused KEY earns, naming the whole constraint a key has to satisfy.
-    const KEY_CLAUSE: &str = "at 'tags' failed to satisfy constraint: Map keys must satisfy \
-                              constraint: [Member must have length less than or equal to 128, \
-                              Member must have length greater than or equal to 1]";
+    /// The clause a refused KEY earns, naming the whole window the tagging layer holds a key
+    /// to, at the member that layer names the tags a call ADDS.
+    const KEY_CLAUSE: &str = "at 'addedTags' failed to satisfy constraint: Map keys must \
+                              satisfy constraint: [Member must have length less than or equal \
+                              to 128, Member must have length greater than or equal to 1]";
+
+    /// The clause a refused VALUE earns: the same member, naming the whole window that layer
+    /// holds a value to — whose FLOOR is open, which is why an empty value is served.
+    const VALUE_CLAUSE: &str = "at 'addedTags' failed to satisfy constraint: Map value must \
+                                satisfy constraint: [Member must have length less than or equal \
+                                to 256, Member must have length greater than or equal to 0]";
 
     // (case, the key, the value, the clause the refusal has to state, if any)
     let rows: Vec<(&str, String, String, Option<String>)> = vec![
@@ -260,21 +267,13 @@ async fn a_tag_is_judged_by_the_published_ceilings_and_not_by_the_floors() {
             "a value one character past the maximum",
             "env".to_string(),
             "v".repeat(TAG_VALUE_MAX + 1),
-            Some(
-                "at 'tags.env' failed to satisfy constraint: Member must have length less than \
-                 or equal to 256"
-                    .to_string(),
-            ),
+            Some(VALUE_CLAUSE.to_string()),
         ),
         (
             "a value of multi-byte characters past the maximum",
             "env".to_string(),
             "é".repeat(TAG_VALUE_MAX + 1),
-            Some(
-                "at 'tags.env' failed to satisfy constraint: Member must have length less than \
-                 or equal to 256"
-                    .to_string(),
-            ),
+            Some(VALUE_CLAUSE.to_string()),
         ),
         ("a key at the minimum length", "k".repeat(TAG_KEY_MIN), "v".to_string(), None),
         ("a key at the maximum length", "k".repeat(TAG_KEY_MAX), "v".to_string(), None),
@@ -352,7 +351,10 @@ async fn a_tag_is_judged_by_the_published_ceilings_and_not_by_the_floors() {
             ] {
                 assert_eq!(
                     (answer.status, answer.error_code.as_deref()),
-                    (400, Some("ValidationException")),
+                    // The window a tag entry is held to is the resource-tagging layer's rule,
+                    // so its refusal carries that layer's own class and not the shape the
+                    // serving operation models.
+                    (400, Some("BadRequestException")),
                     "case {case:?} on {operation}: the entry must be refused, got {} {:?} {}",
                     answer.status,
                     answer.error_code,
@@ -440,7 +442,9 @@ async fn a_tag_set_past_the_quota_is_refused_with_the_services_own_sentence() {
         }
         assert_eq!(
             (created.status, created.error_code.as_deref()),
-            (400, Some("ValidationException")),
+            // The quota is the resource-tagging layer's rule, so the refusal carries that
+            // layer's own class.
+            (400, Some("BadRequestException")),
             "case {case:?}: {count} entries must be refused, got {} {:?} {}",
             created.status,
             created.error_code,

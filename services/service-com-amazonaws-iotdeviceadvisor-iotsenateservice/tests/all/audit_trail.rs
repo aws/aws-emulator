@@ -623,7 +623,9 @@ async fn every_mutating_call_leaves_one_audit_record() {
     .await;
     assert_eq!(
         (answer.status, answer.error_code.as_deref()),
-        (400, Some("ValidationException")),
+        // The per-resource tag quota is the resource-tagging layer's rule, so its refusal
+        // carries that layer's own class rather than the shape this operation models.
+        (400, Some("BadRequestException")),
         "case \"a merge one key past the per-resource tag limit\": expected HTTP 400, got {} {}",
         answer.status,
         answer.body
@@ -633,7 +635,7 @@ async fn every_mutating_call_leaves_one_audit_record() {
         &record,
         "TagResource",
         &definition,
-        "refused-ValidationException",
+        "refused-BadRequestException",
     );
 
     // StartSuiteRun's own mint, and the conflict a run already in progress answers the next

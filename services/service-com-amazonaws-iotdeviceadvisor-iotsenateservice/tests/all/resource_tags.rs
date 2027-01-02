@@ -488,8 +488,10 @@ async fn tagging_past_the_tag_limit_is_refused_and_changes_nothing() {
         if expected_status == 400 {
             assert_eq!(
                 tagged.error_code.as_deref(),
-                Some("ValidationException"),
-                "case {case:?}: expected a ValidationException, got {:?} {}",
+                // The quota is the resource-tagging layer's rule, so its refusal carries that
+                // layer's own class.
+                Some("BadRequestException"),
+                "case {case:?}: expected the tagging layer's class, got {:?} {}",
                 tagged.error_code,
                 tagged.body
             );
@@ -914,17 +916,20 @@ async fn an_untag_naming_a_key_no_tag_key_may_be_is_refused_and_changes_nothing(
         if refused {
             assert_eq!(
                 (untagged.status, untagged.error_code.as_deref()),
-                (400, Some("ValidationException")),
+                // The window a tag key is held to is the resource-tagging layer's rule, so its
+                // refusal carries that layer's own class.
+                (400, Some("BadRequestException")),
                 "case {case:?}: a key no tag key may be must be refused, got {} {:?} {}",
                 untagged.status,
                 untagged.error_code,
                 untagged.body
             );
             assert!(
-                untagged
-                    .member("message")
-                    .as_str()
-                    .is_some_and(|message| message.contains("at 'tagKeys' failed to satisfy")),
+                untagged.member("message").as_str().is_some_and(|message| {
+                    // The member a clause names is the one the tagging layer gives the keys a
+                    // call REMOVES, not the wire member `tagKeys` the model binds the list to.
+                    message.contains("at 'removedTagKeys' failed to satisfy")
+                }),
                 "case {case:?}: the refusal must state the member it is about, got {}",
                 untagged.body
             );

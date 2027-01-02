@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
     async fn handle(
         &self,
-        input: Self::Input,
+        mut input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx.parts());
@@ -274,6 +274,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .into(),
             ));
+        }
+
+        // What a TAG the request names has to satisfy. A run carries a tag set of its own, and
+        // a tag set is judged by the resource-tagging layer in front of this service rather
+        // than by `TagMap`'s own traits (the member carries `skip_validation`, see
+        // `crate::ops::types::start_suite_run_types`): each entry's KEY and VALUE against the
+        // window that layer holds them to, and how many entries the run would end up holding,
+        // each answered in that layer's class — the same rule, words and class every other
+        // operation of this service that accepts a tag set answers with
+        // (`crate::state::tag_set`). Read here, before anything is opened or written, so a
+        // refused set leaves the definition's run list untouched.
+        let named_tags: ::std::collections::BTreeMap<String, String> =
+            input.tags.take().unwrap_or_default().into_iter().collect();
+        if let Some(violation) =
+            crate::state::tag_violation(crate::state::TAG_MAP_MEMBER, &named_tags)
+        {
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(violation),
+            )));
+        }
+        if named_tags.len() > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(crate::state::tag_quota_message()),
+            )));
         }
 
         // WHERE the run's primary device connects, resolved the one way `GetEndpoint`
@@ -399,8 +423,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::MAX_RUNS_PER_DEFINITION.saturating_sub(1),
             now,
         );
-        let tags: ::std::collections::BTreeMap<String, String> =
-            input.tags.unwrap_or_default().into_iter().collect();
+        let tags = named_tags;
         let run = crate::state::SuiteRun {
             id: id.clone(),
             arn: arn.clone(),

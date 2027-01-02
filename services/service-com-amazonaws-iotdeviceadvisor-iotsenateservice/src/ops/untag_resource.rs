@@ -164,16 +164,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Device Advisor applies to one are applied here: each key's LENGTH, and not how MANY
         // keys the call names — removing keys cannot grow the resource past its tag quota, so
         // an untag naming more keys than `TagKeyList`'s published maximum is served; see
-        // `crate::state::tag_set`.
+        // `crate::state::tag_set`. The rule is the resource-tagging layer's in front of this
+        // operation, so its refusal is answered in that layer's class
+        // (`crate::state::tag_set_refusal`) rather than in the shape this operation models.
         if let Some(violation) =
             crate::state::tag_keys_violation(crate::state::TAG_KEYS_MEMBER, &input.tag_keys)
         {
-            return Err(trail.refused(
-                UntagResourceErrorModeled::ValidationException(ValidationException {
-                    message: Some(violation),
-                })
-                .into(),
-            ));
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(violation),
+            )));
         }
 
         // A `resourceArn` that is not one of this service's ARNs is a bad REQUEST, not a

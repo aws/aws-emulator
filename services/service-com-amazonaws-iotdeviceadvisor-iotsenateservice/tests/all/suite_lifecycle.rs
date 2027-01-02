@@ -51,6 +51,13 @@ mod device_role_resolution;
 #[path = "suite_lifecycle/primary_device_thing_registry.rs"]
 mod primary_device_thing_registry;
 
+/// What this service WORDS a refusal itself rather than leaving to the shared constraint
+/// validator — an enumerated type's conversion, the device role, the tag quota and a paging
+/// cursor — is its own concern, so it lives in a suite of its own beside this one and shares
+/// its harness, declared the same way [`execution_window`] is.
+#[path = "suite_lifecycle/service_worded_refusals.rs"]
+mod service_worded_refusals;
+
 /// `SuiteDefinitionConfiguration$devicePermissionRoleArn` is `len 20..2048`; this is the
 /// role every row below points at.
 pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DeviceAdvisorRole";

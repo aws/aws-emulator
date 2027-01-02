@@ -14,12 +14,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsen
 // `skip_validation` names the `@httpLabel` this operation resolves the definition it runs
 // by, for the reason given on `StopSuiteRunInput`: an id read out of the URI is a LOOKUP
 // KEY, so neither end of the `@length` `UUID` publishes is applied to it and the lookup
-// decides the answer. Every other member of this input keeps its constraint traits — the
-// ids inside `suiteRunConfiguration`, which the run STORES rather than resolves, among
-// them.
+// decides the answer. It also names the tag map, for the reason given on
+// `CreateSuiteDefinitionInput`: a tag set is judged by the resource-tagging layer in front of
+// this service rather than by `TagMap`'s own traits (`crate::state::tag_set`). Every other
+// member of this input keeps its constraint traits — the ids inside `suiteRunConfiguration`,
+// which the run STORES rather than resolves, among them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.iotdeviceadvisor#StartSuiteRunRequest",
-    skip_validation = ["suiteDefinitionId"]
+    skip_validation = ["suiteDefinitionId", "tags"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct StartSuiteRunInput {

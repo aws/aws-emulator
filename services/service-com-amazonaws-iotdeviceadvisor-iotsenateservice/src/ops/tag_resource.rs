@@ -174,15 +174,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What a TAG the request names has to satisfy. The tag map carries `skip_validation`
         // (see `crate::ops::types::tag_resource_types`), so each entry is judged here — the
         // KEY, the one constraint class no boundary walk can reach, and the VALUE — by the
-        // same rule the create judges a tag set by (`crate::state::tag_set`).
+        // same rule the create judges a tag set by (`crate::state::tag_set`), and answered in
+        // the same class: the rule is the resource-tagging layer's in front of this operation,
+        // not this operation's own (`crate::state::tag_set_refusal`).
         if let Some(violation) = crate::state::tag_violation(crate::state::TAG_MAP_MEMBER, &tags)
         {
-            return Err(trail.refused(
-                TagResourceErrorModeled::ValidationException(ValidationException {
-                    message: Some(violation),
-                })
-                .into(),
-            ));
+            return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                crate::state::tag_set_refusal(violation),
+            )));
         }
         // The keys the caller named, counted before the merge consumes them: a map carries
         // each key once, so this is how many the call asked to set.
@@ -207,26 +206,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The per-resource tag limit: a merge that would leave the resource holding more
         // tags than `TagMap` can carry is refused whole, so a refused call changes nothing.
+        // The sentence is the service's one tag-quota refusal — it states the set the call
+        // would LEAVE the resource holding and interpolates nothing from the request, so the
+        // operation that creates a tagged resource and the one that tags an existing resource
+        // word the quota alike (`crate::state::tag_quota_message`).
         let written = match store.merge_tags(
             &input.resource_arn,
             tags,
             crate::state::MAX_TAGS_PER_RESOURCE,
         ) {
             Ok(written) => written,
-            Err(would_hold) => {
-                return Err(trail.refused(
-                    TagResourceErrorModeled::ValidationException(ValidationException {
-                        // The ARN is request-supplied and as long as a whole message may be,
-                        // so the refusal states it through the crate's one bounded-message
-                        // rule.
-                        message: Some(crate::state::bounded_message(format!(
-                            "Cannot attach {would_hold} tags to {}: a resource holds at most {} tags",
-                            crate::state::echoed_value(&input.resource_arn),
-                            crate::state::MAX_TAGS_PER_RESOURCE
-                        ))),
-                    })
-                    .into(),
-                ));
+            Err(_would_hold) => {
+                return Err(trail.refused(crate::scaffolded::Scaffolded::tagging(
+                    crate::state::tag_set_refusal(crate::state::tag_quota_message()),
+                )));
             }
         };
 

@@ -497,8 +497,13 @@ async fn a_next_token_this_service_never_issued_is_refused_by_every_listing() {
                 refused
                     .member("message")
                     .as_str()
-                    .is_some_and(|message| message.contains("nextToken")),
-                "case {case:?}: the refusal must name the member it refused, got {}",
+                    .is_some_and(|message| [
+                        iotdeviceadvisor::state::INVALID_PAGE_TOKEN_MESSAGE,
+                        iotdeviceadvisor::state::UNDECRYPTABLE_PAGE_TOKEN_MESSAGE,
+                    ]
+                    .contains(&message)),
+                "case {case:?}: the refusal must be one of the two sentences the paging rule \
+                 words, got {}",
                 refused.body
             );
         }

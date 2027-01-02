@@ -185,6 +185,12 @@ pub enum Scaffolded<E> {
     NotImplemented(NotImplemented),
     /// A modeled error the operation declares. Renders with the model's own status.
     Modeled(E),
+    /// A refusal the resource-TAGGING layer in front of this service states about the tag set
+    /// a request carries, whose error shape no model declares
+    /// ([`::service_common::tagging_refusal`]). Renders with the status, the code and the
+    /// one-member body that layer answers with, which is what a client branches on — the
+    /// layer answers AHEAD of the serving operation, so its class is not the operation's own.
+    Tagging(::service_common::tagging_refusal::TaggingRefusal),
     /// The request was refused as invalid. Renders as HTTP 400 with the error code
     /// `ValidationException`.
     ///
@@ -221,6 +227,17 @@ impl<E> Scaffolded<E> {
     pub fn validation(message: impl Into<String>) -> Self {
         Self::ValidationException(ValidationException::new(message))
     }
+
+    /// Refuse the TAG SET a request carries the way the resource-tagging layer in front of
+    /// this service refuses one: that layer's own class, with the sentence this service words
+    /// it in ([`::service_common::tagging_refusal`]).
+    ///
+    /// Reach for this ONLY for a refusal that layer decides — the per-resource tag quota, and
+    /// a key or value outside the length its own shape publishes. Everything the serving
+    /// operation itself decides keeps the error shape its model declares.
+    pub fn tagging(refusal: ::service_common::tagging_refusal::TaggingRefusal) -> Self {
+        Self::Tagging(refusal)
+    }
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
@@ -228,6 +245,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => write!(f, "{e}"),
             Self::Modeled(e) => write!(f, "{e}"),
+            Self::Tagging(e) => write!(f, "{e}"),
             Self::ValidationException(e) => write!(f, "{e}"),
         }
     }
@@ -240,6 +258,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e.source(),
             Self::Modeled(e) => e.source(),
+            Self::Tagging(e) => e.source(),
             Self::ValidationException(e) => e.source(),
         }
     }
@@ -254,6 +273,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(e) => e,
             Self::Modeled(e) => e.as_serializable(),
+            Self::Tagging(e) => e,
             Self::ValidationException(e) => e,
         }
     }
@@ -262,6 +282,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => &NOT_IMPLEMENTED_SCHEMA,
             Self::Modeled(e) => e.variant_schema(),
+            Self::Tagging(e) => e.schema(),
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
         }
     }
@@ -274,6 +295,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => "NotImplemented",
             Self::Modeled(e) => e.shape_name(),
+            Self::Tagging(e) => e.error_code(),
             Self::ValidationException(_) => "ValidationException",
         }
     }
@@ -286,6 +308,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
         match self {
             Self::NotImplemented(_) => 501,
             Self::Modeled(e) => e.http_status(),
+            Self::Tagging(e) => e.http_status(),
             Self::ValidationException(_) => 400,
         }
     }
@@ -297,6 +320,8 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // envelope carries the signal on the query protocols too.
             Self::NotImplemented(_) => None,
             Self::Modeled(e) => e.query_error_code(),
+            // The tagging layer's shapes are in no model either, so neither carries one.
+            Self::Tagging(_) => None,
             // Same reason: the synthetic shape carries no `awsQueryError` trait.
             Self::ValidationException(_) => None,
         }
