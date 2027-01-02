@@ -194,6 +194,9 @@ fn error_message(body: &Value) -> String {
 /// A `CreateAutomationRuleV2` body with the members the model marks required.
 fn rule_body(name: &str) -> Value {
     let mut body = Map::new();
+    // The idempotency token this operation requires beside the members the model marks
+    // required (`src/service/validation.rs`), one per rule.
+    body.insert("ClientToken".to_string(), json!(format!("token-{name}")));
     body.insert("RuleName".to_string(), json!(name));
     body.insert(
         "Description".to_string(),

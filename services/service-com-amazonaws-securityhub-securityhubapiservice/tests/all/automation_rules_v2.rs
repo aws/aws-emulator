@@ -203,10 +203,14 @@ fn greedy_path(arn: &str) -> String {
     arn.replace('%', "%25")
 }
 
-/// A `CreateAutomationRuleV2` body with the members the model marks required, plus the
-/// optional status when `status` names one.
+/// A `CreateAutomationRuleV2` body with the members the model marks required and the
+/// idempotency token this operation requires beside them, plus the optional status when
+/// `status` names one.
 fn rule_body(name: &str, order: f64, status: Option<&str>) -> Value {
     let mut body = Map::new();
+    // One token per rule: the create is refused for an absent `ClientToken`
+    // (`src/service/validation.rs`), and two creates in one case are two requests.
+    body.insert("ClientToken".to_string(), json!(format!("token-{name}")));
     body.insert("RuleName".to_string(), json!(name));
     body.insert(
         "Description".to_string(),

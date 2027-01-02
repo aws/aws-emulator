@@ -498,7 +498,9 @@ async fn an_unsupported_cspm_provider_is_refused_naming_the_supported_providers(
 ///
 /// The rows span the other classes the model declares over these operations' inputs: a
 /// value outside an enumerated type's value set, carried in the query string and in the
-/// body, and a value outside a `@length` bound.
+/// body. A value outside a `@length` bound is NOT among them: that class has a sentence of
+/// this service's own, stated over the SIZE the request carried
+/// (`tests/all/request_validation_wording.rs`).
 #[tokio::test]
 async fn every_other_constraint_class_keeps_its_own_wording() {
     let harness = Harness::subscribed().await;
@@ -522,12 +524,6 @@ async fn every_other_constraint_class_keeps_its_own_wording() {
             "POST",
             "/freetrial/statusv2/list",
             Some(json!({ "Statuses": ["NOT_A_STATUS"] })),
-        ),
-        (
-            "GetEnabledStandards with an empty StandardsSubscriptionArns list",
-            "POST",
-            "/standards/get",
-            Some(json!({ "StandardsSubscriptionArns": [] })),
         ),
     ];
 

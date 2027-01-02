@@ -329,6 +329,7 @@ fn addressed() -> Vec<Addressed> {
             method: "POST",
             path: "/automationrulesv2/create",
             body: Some(json!({
+                "ClientToken": "subscription-probe",
                 "RuleName": "probed",
                 "Description": "probed",
                 "RuleOrder": 1,
@@ -341,6 +342,28 @@ fn addressed() -> Vec<Addressed> {
             unsubscribed: Unsubscribed::Conflict,
             subscribed_payload_refusal: None,
         },
+        // The idempotency token this operation requires is one of the request's own checks,
+        // so a request that leaves it out is refused for THAT rather than for the absent
+        // subscription — the same side of the layer a modelled constraint is refused on.
+        Addressed {
+            operation: "CreateAutomationRuleV2",
+            action: "CreateAutomationRuleV2",
+            payload: "a rule the model admits, with no idempotency token",
+            method: "POST",
+            path: "/automationrulesv2/create",
+            body: Some(json!({
+                "RuleName": "probed",
+                "Description": "probed",
+                "RuleOrder": 1,
+                "Criteria": { "OcsfFindingCriteria": {} },
+                "Actions": [{
+                    "Type": "FINDING_FIELDS_UPDATE",
+                    "FindingFieldsUpdate": { "Comment": "triaged" },
+                }],
+            })),
+            unsubscribed: Unsubscribed::ForItsPayload("Missing required parameter: 'ClientToken'."),
+            subscribed_payload_refusal: Some("Missing required parameter: 'ClientToken'."),
+        },
         Addressed {
             operation: "CreateAutomationRuleV2",
             action: "CreateAutomationRuleV2",
@@ -348,17 +371,17 @@ fn addressed() -> Vec<Addressed> {
             method: "POST",
             path: "/automationrulesv2/create",
             body: Some(json!({
+                "ClientToken": "subscription-probe",
                 "RuleName": "probed",
                 "Description": "probed",
                 "RuleOrder": 1001,
                 "Criteria": { "OcsfFindingCriteria": {} },
                 "Actions": [],
             })),
+            // Both values are outside a bound this service states a sentence for, and a
+            // sentence is about ONE value: the first finding of the walk is the one stated.
             unsubscribed: Unsubscribed::ForItsPayload(
-                "2 validation errors detected: Value '1001' at 'ruleOrder' failed to satisfy \
-                 constraint: Member must have value less than or equal to 1000; Value at \
-                 'actions' failed to satisfy constraint: Member must have length greater than \
-                 or equal to 1",
+                "Invalid parameter 'RuleOrder'. '1001' is greater than maximum value: 1000.",
             ),
             subscribed_payload_refusal: None,
         },

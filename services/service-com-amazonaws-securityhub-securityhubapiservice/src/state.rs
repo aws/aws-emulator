@@ -2576,7 +2576,6 @@ pub fn rule_text_violation(rule_name: Option<&str>, description: Option<&str>) -
 
 /// `arn:aws:securityhub:<region>:<account>:automation-rule/<id>` for a freshly
 /// minted rule, where the id is the 8-4-4-4-12 hex grouping a real rule ARN carries.
-///
 /// The id comes from [`mint_resource_id`], the construction every resource this
 /// service mints already uses (`CreateInsight`, `CreateFindingAggregator`): SHA-256
 /// over the hub, the store's monotonic write sequence and the clock, so two creates

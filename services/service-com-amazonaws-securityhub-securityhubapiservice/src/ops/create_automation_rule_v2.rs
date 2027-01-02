@@ -130,6 +130,48 @@ impl From<CreateAutomationRuleV2ErrorModeled> for CreateAutomationRuleV2Error {
     }
 }
 
+/// The REQUEST CHECKS this operation states of its own, beyond the constraints its model
+/// declares: the sentence it refuses `req` with, or `None` for a request it admits.
+///
+/// Run in front of everything this service's state says about the call
+/// (`crate::service::validation`), because that is the order the recordings show: a request
+/// that is malformed on this operation's own terms is refused for THAT rather than reported
+/// as a conflict with the V2 subscription the account may not hold.
+///
+/// The input is read through the codec the request is served in, so the members these checks
+/// read are the ones the handler behind them would have read. A request the codec cannot
+/// build an input from at all states nothing here: there are no members to check, and such a
+/// request is answered where it is found.
+pub fn refused_request(
+    protocol: &dyn smithy_server_runtime::ServerHttpProtocol,
+    req: &::aws_smithy_runtime_api::http::Request,
+) -> Option<String> {
+    let mut reader = protocol
+        .deserialize_input(req, super::types::CREATE_AUTOMATION_RULE_V2_INPUT_SCHEMA)
+        .ok()?;
+    let input =
+        <CreateAutomationRuleV2Input as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(
+            &mut *reader,
+        )
+        .ok()?;
+    refused_input(&input)
+}
+
+/// What this operation refuses `input` for, or `None` for an input it admits: the two checks
+/// it states beyond its model's own constraints.
+fn refused_input(input: &CreateAutomationRuleV2Input) -> Option<String> {
+    // The idempotency token this operation requires beside the members the model marks
+    // `@required` (`crate::service::validation::STATING_ITS_OWN_REQUEST_CHECKS` runs these
+    // checks; the member is named by its `IDEMPOTENCY_TOKEN_MEMBER`).
+    if input.client_token.is_none() {
+        return Some(crate::service::validation::missing_parameter(
+            crate::service::validation::IDEMPOTENCY_TOKEN_MEMBER,
+        ));
+    }
+    // Every action carries the configuration its own `Type` names.
+    crate::state::action_v2_configuration_violation(&input.actions)
+}
+
 /// The `CreateAutomationRuleV2` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements

@@ -255,3 +255,193 @@ pub fn automation_rule_v2_metadata(rule: &AutomationRuleV2) -> AutomationRulesMe
         updated_at: Some(rule.updated_at),
     }
 }
+
+/// One action type of a V2 automation rule, with the configuration member it names and the
+/// reading of whether an action carries it.
+///
+/// The accessor travels WITH the name, so a type cannot be admitted carrying no
+/// configuration because a second list was not updated beside this one.
+pub struct ActionV2Configuration {
+    /// The `AutomationRulesActionTypeV2` value the action states.
+    pub action_type: &'static str,
+    /// The member of `AutomationRulesActionV2` that type's configuration travels in.
+    pub configuration: &'static str,
+    /// Whether one action carries that member.
+    carried: fn(&AutomationRulesActionV2) -> bool,
+}
+
+/// The configuration member each `AutomationRulesActionTypeV2` names, in the order the enum
+/// declares its values (`smithy_query(query="shape",
+/// shape="AutomationRulesActionTypeV2,AutomationRulesActionV2")`): an action of one of those
+/// types IS the configuration that type names, and the action structure carries one member
+/// per type.
+///
+/// `every_published_action_type_names_a_configuration_of_the_action_shape` holds the list to
+/// the model.
+pub const ACTION_V2_CONFIGURATION: &[ActionV2Configuration] = &[
+    ActionV2Configuration {
+        action_type: "FINDING_FIELDS_UPDATE",
+        configuration: "FindingFieldsUpdate",
+        carried: |action| action.finding_fields_update.is_some(),
+    },
+    ActionV2Configuration {
+        action_type: "EXTERNAL_INTEGRATION",
+        configuration: "ExternalIntegrationConfiguration",
+        carried: |action| action.external_integration_configuration.is_some(),
+    },
+    ActionV2Configuration {
+        action_type: "RESOURCE_FIELDS_UPDATE",
+        configuration: "ResourceFieldsUpdate",
+        carried: |action| action.resource_fields_update.is_some(),
+    },
+];
+
+/// Why a V2 automation rule's actions cannot be stored, or `None` when every one of them
+/// carries the configuration its own `Type` names.
+///
+/// The model declares every configuration member optional and names none of them per type,
+/// so which one an action must carry is a fact about the TYPE it states
+/// ([`ACTION_V2_CONFIGURATION`]) and is checked here, once, rather than inside the operation
+/// that reads one action list today. A type the enum does not declare carries no requirement
+/// here: such a value is refused where every other value outside a modelled value set is
+/// (`crate::service::validation`).
+pub fn action_v2_configuration_violation(actions: &[AutomationRulesActionV2]) -> Option<String> {
+    for action in actions {
+        let Some(stated) = ACTION_V2_CONFIGURATION
+            .iter()
+            .find(|published| published.action_type == action.r#type)
+        else {
+            continue;
+        };
+        if (stated.carried)(action) {
+            continue;
+        }
+        return Some(format!(
+            "{} configuration is required for {} action type",
+            stated.configuration, stated.action_type
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The model that generated this crate, beside it.
+    const MODEL_PATH: &str = "smithy-model/com-amazonaws-securityhub-securityhubapiservice.json";
+
+    /// RULE behind [`ACTION_V2_CONFIGURATION`]: every action type the model publishes names
+    /// a configuration member the action shape declares — and the list states exactly those
+    /// types.
+    ///
+    /// Read off the MODEL rather than from a second list written here, so a type added to
+    /// the enum, or a configuration member renamed, fails here instead of being admitted
+    /// with no configuration at all.
+    #[test]
+    fn every_published_action_type_names_a_configuration_of_the_action_shape() {
+        let model = std::fs::read_to_string(MODEL_PATH)
+            .expect("the model that generated this crate ships beside it");
+        let model: ::serde_json::Value =
+            ::serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+        let shapes = &model["shapes"];
+        let mut published: Vec<&str> = shapes
+            ["com.amazonaws.securityhub#AutomationRulesActionTypeV2"]["members"]
+            .as_object()
+            .expect("an enum of this model declares its values as members")
+            .values()
+            .filter_map(|value| value["traits"]["smithy.api#enumValue"].as_str())
+            .collect();
+        published.sort_unstable();
+        let mut recorded: Vec<&str> = ACTION_V2_CONFIGURATION
+            .iter()
+            .map(|published| published.action_type)
+            .collect();
+        recorded.sort_unstable();
+        assert_eq!(
+            recorded, published,
+            "case AutomationRulesActionTypeV2: expected the values the model publishes, got \
+             the recorded ones"
+        );
+
+        let declared = shapes["com.amazonaws.securityhub#AutomationRulesActionV2"]["members"]
+            .as_object()
+            .expect("the action shape declares members");
+        for stated in ACTION_V2_CONFIGURATION {
+            assert!(
+                declared.contains_key(stated.configuration),
+                "case {}: expected {} among the action's members {:?}",
+                stated.action_type,
+                stated.configuration,
+                declared.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// RULE: an action carrying the configuration its own type names is stored; one carrying
+    /// none, or the configuration of another type, is refused naming both.
+    ///
+    /// Every published type is a row, crossed with the configuration of the type after it in
+    /// the list, so no row is about one type alone.
+    #[test]
+    fn an_action_carries_the_configuration_its_type_names() {
+        for (index, stated) in ACTION_V2_CONFIGURATION.iter().enumerate() {
+            let another = &ACTION_V2_CONFIGURATION[(index + 1) % ACTION_V2_CONFIGURATION.len()];
+            let expected = format!(
+                "{} configuration is required for {} action type",
+                stated.configuration, stated.action_type
+            );
+
+            let carried = AutomationRulesActionV2 {
+                r#type: stated.action_type.to_string(),
+                ..with_the_configuration_of(stated)
+            };
+            assert_eq!(
+                action_v2_configuration_violation(&[carried]),
+                None,
+                "case {}: an action carrying {} is stored",
+                stated.action_type,
+                stated.configuration
+            );
+
+            let absent = AutomationRulesActionV2 {
+                r#type: stated.action_type.to_string(),
+                ..AutomationRulesActionV2::default()
+            };
+            assert_eq!(
+                action_v2_configuration_violation(&[absent]).as_deref(),
+                Some(expected.as_str()),
+                "case {}: an action carrying no configuration is refused",
+                stated.action_type
+            );
+
+            let other = AutomationRulesActionV2 {
+                r#type: stated.action_type.to_string(),
+                ..with_the_configuration_of(another)
+            };
+            assert_eq!(
+                action_v2_configuration_violation(&[other]).as_deref(),
+                Some(expected.as_str()),
+                "case {}: an action carrying {} instead is refused for the one its type \
+                 names",
+                stated.action_type,
+                another.configuration
+            );
+        }
+    }
+
+    /// An action carrying `stated`'s configuration member and nothing else, whichever member
+    /// that is.
+    fn with_the_configuration_of(stated: &ActionV2Configuration) -> AutomationRulesActionV2 {
+        let mut action = AutomationRulesActionV2::default();
+        match stated.configuration {
+            "FindingFieldsUpdate" => action.finding_fields_update = Some(Default::default()),
+            "ExternalIntegrationConfiguration" => {
+                action.external_integration_configuration = Some(Default::default());
+            }
+            "ResourceFieldsUpdate" => action.resource_fields_update = Some(Default::default()),
+            other => panic!("the list states a configuration this helper cannot set: {other}"),
+        }
+        action
+    }
+}

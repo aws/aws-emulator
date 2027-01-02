@@ -88,8 +88,11 @@ pub mod date_time_wire;
 
 /// How this service answers a request refused for a value outside a constraint its model
 /// declares.
-mod validation;
-
+///
+/// `pub(crate)` because an operation that states REQUEST CHECKS of its own answers them in
+/// this service's own words ([`validation::missing_parameter`]) and is registered with the
+/// layer that runs them (`validation::STATING_ITS_OWN_REQUEST_CHECKS`).
+pub(crate) mod validation;
 /// How this service WORDS the constraint classes [`validation`] declines, which the
 /// framework's own boundary walk refuses and hands back through [`Service::override_refusal`].
 mod refusal_wording;

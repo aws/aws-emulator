@@ -162,6 +162,17 @@ const HUB_V2_ARN_MEMBER: &str = "HubV2Arn";
 /// when the resource carries tags at all.
 const TAGS_MEMBER: &str = "Tags";
 
+/// The member the creates of this plane take an idempotency token in
+/// (`CreateAutomationRuleV2$ClientToken` and `CreateAggregatorV2$ClientToken`, each
+/// `@idempotencyToken`), which Security Hub requires of the rule's create and which an SDK
+/// client supplies on both.
+const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
+
+/// How many characters that token carries: inside `ClientToken`'s own `@length(min: 1,
+/// max: 63)` (`smithy_query(query="shape", shape="ClientToken")`), and
+/// lowercase-hexadecimal, which its `@pattern ^[\x21-\x7E]{1,64}$` admits.
+const CLIENT_TOKEN_CHARS: usize = 32;
+
 /// The property a rule states its priority in, whose value the API takes as a number.
 const RULE_ORDER_PROPERTY: &str = "RuleOrder";
 
@@ -212,6 +223,18 @@ pub(super) async fn create_securityhub_v2_resource(
     let tags = tags_as_map(&tags_of(&resource.properties, propagated));
     if !tags.is_empty() {
         request.insert(TAGS_MEMBER.to_string(), Value::Object(tags));
+    }
+    // The idempotency token the create declares, which Security Hub requires of the rule's:
+    // derived from what this create ASKS FOR, so a retried provisioning step asks for the
+    // resource the first attempt did rather than a second one.
+    if carries_an_idempotency_token(resource_kind) {
+        request.insert(
+            CLIENT_TOKEN_MEMBER.to_string(),
+            Value::String(crate::state::create_idempotency_token(
+                resource,
+                CLIENT_TOKEN_CHARS,
+            )),
+        );
     }
     let answered = call_securityhub(
         ctx,
@@ -389,6 +412,18 @@ fn create_uri(resource_kind: Resource) -> &'static str {
         Resource::HubV2 => HUB_V2_URI,
         Resource::AggregatorV2 => CREATE_AGGREGATOR_V2_URI,
         Resource::AutomationRuleV2 => CREATE_AUTOMATION_RULE_V2_URI,
+    }
+}
+
+/// Whether the create of `resource_kind` declares the idempotency token above.
+///
+/// The two V2 creates do (`@idempotencyToken` on each one's `ClientToken`) and the
+/// subscription's `EnableSecurityHubV2` declares no such member, so nothing is sent for it
+/// there: a member the input does not declare is not one this plane can carry.
+fn carries_an_idempotency_token(resource_kind: Resource) -> bool {
+    match resource_kind {
+        Resource::HubV2 => false,
+        Resource::AggregatorV2 | Resource::AutomationRuleV2 => true,
     }
 }
 
