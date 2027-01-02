@@ -1250,11 +1250,11 @@ fn directory_placement(
     if !asks_for_directory {
         // Both containers, and the `Bucket` states no `Directory` type: `BucketType` publishes
         // the one value `Directory` (`smithy_query(query="shape",shape="BucketType")`) and a
-        // value outside it is refused for that member before this runs
-        // (`crate::service::published_refusal`), so what is left here is a container stating no
-        // type at all — which S3 answers by naming the member the `Bucket` configuration is
-        // missing ([`missing_bucket_type`]), the same way it answers a configuration missing one
-        // of its placement containers.
+        // value outside it is a document that did not validate against the published schema,
+        // refused as that before this runs (`crate::service::s3_refusal`), so what is left here
+        // is a container stating no type at all — which S3 answers by naming the member the
+        // `Bucket` configuration is missing ([`missing_bucket_type`]), the same way it answers a
+        // configuration missing one of its placement containers.
         return Err(missing_bucket_type());
     }
 

@@ -1163,13 +1163,6 @@ fn element_of(member_path_segment: &str) -> String {
     }
 }
 
-/// The violation PATH of the `Type` a create's `CreateBucketConfiguration$Bucket` states, as the
-/// constraint walk spells a member path: the member names of the containers it travelled
-/// through, each with its first character lower-cased ([`element_of`] recovers the element from
-/// one). It is the SUFFIX of that path, so the input member the value arrived on is matched
-/// separately, the way every other row of [`published_refusal`] matches one.
-const CREATE_BUCKET_CONFIGURATION_BUCKET_TYPE_PATH: &str = "bucket.type";
-
 /// The refusal S3 publishes for the request field `violation` names, or `None` for a field
 /// it publishes none for.
 ///
@@ -1341,28 +1334,6 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_ARGUMENT_CODE,
             crate::state::INVALID_LEGAL_HOLD_STATUS_MESSAGE.to_string(),
         ),
-        // The `Type` a create's `CreateBucketConfiguration$Bucket` states — "the type of bucket
-        // that will be created" (`BucketInfo$Type`, an enum publishing the one value
-        // `Directory`): a value outside that set names no kind of bucket S3 can create, which S3
-        // reports against that member in the fixed sentence it publishes for it rather than as a
-        // document that does not validate — a caller told its XML is malformed re-sends the same
-        // value forever, where this sentence names the element to change. Recorded behaviour, and
-        // the sentence is fixed text with nothing of the request in it.
-        //
-        // Matched on the whole PATH rather than on the input member alone, because the create's
-        // configuration carries a `Type` in each of its two placement containers and this is the
-        // one S3 words this way; the `Location` container's own is judged beside the zone it
-        // names, where what it disagrees with is known (`crate::ops::create_bucket`).
-        "createBucketConfiguration"
-            if violation
-                .path
-                .ends_with(CREATE_BUCKET_CONFIGURATION_BUCKET_TYPE_PATH) =>
-        {
-            (
-                crate::state::INVALID_REQUEST_CODE,
-                "Invalid Bucket Type value for Bucket configuration.".to_string(),
-            )
-        }
         // The CONTINUATION TOKEN a paged listing resumes at, refused for its LENGTH: the one
         // token shape of this model that publishes bounds on one is the DIRECTORY-BUCKET
         // listing's (`smithy_query(query="shape",shape="Token,DirectoryBucketToken")` reports
