@@ -421,6 +421,7 @@ mod tests {
             FUNCTION_URL_FEATURE,
             PROVISIONED_CONCURRENCY_FEATURE,
             SNAP_START_FEATURE,
+            EVENT_SOURCE_FEATURE,
         ];
         for feature in features {
             let refused = tenant_isolated_feature_refusal(Some(&per_tenant), feature);

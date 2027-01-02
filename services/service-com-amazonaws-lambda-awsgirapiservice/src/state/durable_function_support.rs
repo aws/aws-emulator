@@ -262,6 +262,15 @@ mod tests {
         }
     }
 
+    /// One durable configuration carrying `execution_timeout`, as a function configured for a
+    /// bounded durable execution holds one; `None` is the configuration that names no timeout.
+    fn durable_for(execution_timeout: Option<i32>) -> DurableConfig {
+        DurableConfig {
+            execution_timeout,
+            ..DurableConfig::default()
+        }
+    }
+
     /// A `DestinationConfig` naming `on_success` and `on_failure`, each slot stated only
     /// where a value is given for it.
     fn destinations(on_success: Option<&str>, on_failure: Option<&str>) -> DestinationConfig {
@@ -453,6 +462,137 @@ mod tests {
                     "case {case:?}: expected AWS's own sentence, got {stated:?}"
                 );
             }
+        }
+    }
+
+    /// The published bounds of `DurableConfig$ExecutionTimeout`
+    /// (`smithy_query(query="shape",shape="DurableConfig")`: `@range(min: 1, max: 31622400)`).
+    const EXECUTION_TIMEOUT_MIN: i32 = 1;
+    /// See [`EXECUTION_TIMEOUT_MIN`].
+    const EXECUTION_TIMEOUT_MAX: i32 = 31_622_400;
+
+    /// The longest ONE invocation of a function may run, in seconds (the ceiling of
+    /// `FunctionConfiguration$Timeout`): a durable configuration AT this span is served on the
+    /// synchronous path, because what bounds this request is the thirty-minute durable cap and
+    /// never the span one invocation may run for.
+    const ONE_INVOCATIONS_LIMIT: i32 = 900;
+
+    /// RULE: a `RequestResponse` invocation is refused exactly when the resolved version's
+    /// durable `ExecutionTimeout` is GREATER than the thirty-minute synchronous cap, with AWS's
+    /// own fixed sentence; every other mode, and every version at or under the cap or carrying
+    /// no durable configuration, is served.
+    ///
+    /// The rows differ along what the rule generalises over: the span the durable
+    /// configuration allows one execution (both published bounds of the member, the span one
+    /// invocation may run for, either side of the cap and the cap itself, and a configuration
+    /// naming no span at all) crossed with every `InvocationType` the model declares
+    /// (`crate::ops::types::INVOCATION_TYPE_VALUES`), plus a function configured for nothing
+    /// durable.
+    #[test]
+    fn only_a_synchronous_invocation_past_the_thirty_minute_cap_is_refused() {
+        // (case, the resolved version's durable configuration, whether a SYNCHRONOUS
+        //  invocation of it is refused)
+        let rows: &[(&str, Option<DurableConfig>, bool)] = &[
+            (
+                "an execution timeout at the member's floor",
+                Some(durable_for(Some(EXECUTION_TIMEOUT_MIN))),
+                false,
+            ),
+            (
+                "an execution timeout at the span one invocation may run for",
+                Some(durable_for(Some(ONE_INVOCATIONS_LIMIT))),
+                false,
+            ),
+            (
+                "an execution timeout one second past the span one invocation may run for",
+                Some(durable_for(Some(ONE_INVOCATIONS_LIMIT + 1))),
+                false,
+            ),
+            (
+                "an execution timeout one second inside the cap",
+                Some(durable_for(Some(MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS - 1))),
+                false,
+            ),
+            (
+                "an execution timeout at the cap",
+                Some(durable_for(Some(MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS))),
+                false,
+            ),
+            (
+                "an execution timeout one second past the cap",
+                Some(durable_for(Some(MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS + 1))),
+                true,
+            ),
+            (
+                "an execution timeout of an hour",
+                Some(durable_for(Some(3_600))),
+                true,
+            ),
+            (
+                "an execution timeout at the member's ceiling",
+                Some(durable_for(Some(EXECUTION_TIMEOUT_MAX))),
+                true,
+            ),
+            (
+                "a durable configuration naming no execution timeout",
+                Some(durable_for(None)),
+                true,
+            ),
+            ("a function configured for nothing durable", None, false),
+        ];
+        for (case, durable_config, refused) in rows {
+            for invocation_type in crate::ops::types::INVOCATION_TYPE_VALUES {
+                let stated =
+                    durable_invocation_mode_refusal(durable_config.as_ref(), invocation_type);
+                let owed = *refused && *invocation_type == SYNCHRONOUS_INVOCATION_TYPE;
+                assert_eq!(
+                    stated.is_some(),
+                    owed,
+                    "case {case:?} / InvocationType {invocation_type:?}: expected refused \
+                     {owed}, got {stated:?}"
+                );
+                if owed {
+                    assert_eq!(
+                        stated.as_deref(),
+                        Some(
+                            "You cannot synchronously invoke a durable function with an \
+                             executionTimeout greater than 30 minutes."
+                        ),
+                        "case {case:?} / InvocationType {invocation_type:?}: expected AWS's own \
+                         fixed sentence, got {stated:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the sentence has no variable part — it names neither the version nor the span — so
+    /// every refused configuration is refused with one and the same text.
+    #[test]
+    fn the_refusal_carries_nothing_of_the_configuration_it_refuses() {
+        let spans = [
+            MAX_SYNCHRONOUS_DURABLE_EXECUTION_SECONDS + 1,
+            ONE_INVOCATIONS_LIMIT * 4,
+            EXECUTION_TIMEOUT_MAX,
+        ];
+        for span in spans {
+            let stated = durable_invocation_mode_refusal(
+                Some(&durable_for(Some(span))),
+                SYNCHRONOUS_INVOCATION_TYPE,
+            );
+            assert_eq!(
+                stated.as_deref(),
+                Some(DURABLE_SYNCHRONOUS_EXECUTION_TIMEOUT_MESSAGE),
+                "case an execution timeout of {span} seconds: expected the one fixed sentence, \
+                 got {stated:?}"
+            );
+            assert!(
+                stated
+                    .as_deref()
+                    .is_some_and(|sentence| !sentence.contains(&span.to_string())),
+                "case an execution timeout of {span} seconds: the sentence quotes no span, got \
+                 {stated:?}"
+            );
         }
     }
 }
