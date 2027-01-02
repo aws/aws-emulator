@@ -3886,3 +3886,193 @@ mod identity_authorization {
         }
     }
 }
+
+/// The smallest page size the model permits, as a `maxResults` a request carries:
+/// `MaxResults` is modelled `range {min: 1, max: 1000}` (`smithy_query(
+/// query="operation", operation="ListRecommendedActions")`), so one record is the
+/// least a page this service cuts can carry. [`PAGE_CAP`] is the other end of the
+/// same range.
+const SMALLEST_PUBLISHED_PAGE_SIZE: i64 = 1;
+
+/// How many records the store holds for a paging case, and the page size that case
+/// asks for (`None` names no `maxResults`, which is served at [`PAGE_CAP`]).
+struct PagingCase {
+    stored: usize,
+    requested_size: Option<i64>,
+}
+
+impl PagingCase {
+    /// The page size the service serves this case at: the one it asked for, or the
+    /// cap a request that named none is served at.
+    fn page_size(&self) -> usize {
+        match self.requested_size {
+            Some(size) => usize::try_from(size).expect("a permitted page size fits a usize"),
+            None => PAGE_CAP,
+        }
+    }
+
+    /// How many calls reporting the whole selection takes: one call per full page,
+    /// plus a call for the remainder — and one (empty) call when there is nothing to
+    /// report at all.
+    fn expected_pages(&self) -> usize {
+        self.stored.div_ceil(self.page_size()).max(1)
+    }
+
+    /// How it reads in an assertion.
+    fn case(&self) -> String {
+        match self.requested_size {
+            Some(size) => format!("{} stored, maxResults {size}", self.stored),
+            None => format!("{} stored, no maxResults", self.stored),
+        }
+    }
+}
+
+/// Every page size the model permits ADVANCES the listing, so a listing always
+/// terminates and a token is owed exactly while records remain.
+///
+/// The rule: a paginated listing reports every matching record exactly once, and a
+/// response carries a `nextToken` exactly while records remain beyond the page it
+/// reported. `MaxResults`' published minimum is one record, so the smallest page
+/// this service ever cuts still carries a record: a page that stopped short of the
+/// end advanced the listing, and the token it came with names a LATER position than
+/// the call that returned it resumed from — never the same page again.
+///
+/// The consequences pinned here, over store sizes a page size divides evenly and
+/// unevenly and over page sizes from the published minimum to the published
+/// maximum: the walk takes exactly `ceil(total / size)` calls, every page but the
+/// last is full, a token accompanies a response exactly while records remain after
+/// it, and no two pages of one walk carry the same token. A size below the
+/// published minimum is refused rather than paged with, which is what keeps the
+/// smallest page size the paging arithmetic ever sees at one.
+#[tokio::test]
+async fn every_permitted_page_size_advances_the_listing_until_it_terminates() {
+    let inventory = fixture();
+    let cases = [0_usize, 1, 2, 5, inventory.len()].into_iter().flat_map(|stored| {
+        [
+            Some(SMALLEST_PUBLISHED_PAGE_SIZE),
+            Some(2),
+            Some(5),
+            Some(page_cap_as_requested()),
+            None,
+        ]
+        .into_iter()
+        .map(move |requested_size| PagingCase {
+            stored,
+            requested_size,
+        })
+    });
+
+    for paging in cases {
+        let case = paging.case();
+        let expected: Vec<String> = fixture_ids().into_iter().take(paging.stored).collect();
+        let emulator = Emulator::empty();
+        emulator.seed(inventory.iter().take(paging.stored).cloned().collect());
+
+        let mut reported: Vec<String> = Vec::new();
+        let mut tokens: Vec<String> = Vec::new();
+        let mut pages = 0_usize;
+        let mut token: Option<String> = None;
+
+        loop {
+            let mut request = serde_json::Map::new();
+            if let Some(size) = paging.requested_size {
+                request.insert("maxResults".to_string(), json!(size));
+            }
+            if let Some(token) = token.as_ref() {
+                request.insert("nextToken".to_string(), json!(token));
+            }
+            let (status, body) = emulator.list(&Value::Object(request)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected HTTP 200 for page {}, got {status} with {body}",
+                pages + 1
+            );
+            pages += 1;
+            assert!(
+                pages <= paging.stored + 1,
+                "case {case:?}: the listing did not terminate after {pages} pages, last body {body}"
+            );
+
+            let page = ids_of(&case, &body);
+            reported.extend(page.iter().cloned());
+            let remaining = paging.stored.saturating_sub(reported.len());
+            let next = body
+                .get("nextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+
+            // A page that stopped short of the end is FULL: the page size is what
+            // advanced the listing.
+            if remaining > 0 {
+                assert_eq!(
+                    page.len(),
+                    paging.page_size(),
+                    "case {case:?}: page {pages} stopped short of the end carrying {} records, \
+                     expected the requested page size {}, got {body}",
+                    page.len(),
+                    paging.page_size()
+                );
+            }
+            // A token is owed exactly while records remain after this page.
+            assert_eq!(
+                next.is_some(),
+                remaining > 0,
+                "case {case:?}: page {pages} reported {} of {} records and {} a nextToken, \
+                 expected one exactly while records remain, got {body}",
+                reported.len(),
+                paging.stored,
+                if next.is_some() { "carried" } else { "carried no" }
+            );
+
+            match next {
+                Some(next) => {
+                    assert!(
+                        !tokens.contains(&next),
+                        "case {case:?}: page {pages} handed back a token an earlier page already \
+                         handed back, which would repeat that page: {next:?}"
+                    );
+                    tokens.push(next.clone());
+                    token = Some(next);
+                }
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            pages,
+            paging.expected_pages(),
+            "case {case:?}: expected {} calls to report {} records at page size {}, took {pages}",
+            paging.expected_pages(),
+            paging.stored,
+            paging.page_size()
+        );
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: the concatenation of the pages must equal the whole selection \
+             {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// A page size below the published minimum never reaches the paging arithmetic: it
+/// is refused, with nothing of the listing reported, so the smallest page the
+/// handler ever cuts carries a record and the listing it cuts always advances.
+#[tokio::test]
+async fn a_page_size_below_the_published_minimum_is_refused_rather_than_paged_with() {
+    let emulator = Emulator::empty();
+    emulator.seed(fixture());
+
+    for max_results in [SMALLEST_PUBLISHED_PAGE_SIZE - 1, -1, i64::from(i32::MIN)] {
+        let case = format!("maxResults {max_results}");
+        let (status, body) = emulator.list(&json!({"maxResults": max_results})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 below the published minimum \
+             {SMALLEST_PUBLISHED_PAGE_SIZE}, got {status} with {body}"
+        );
+        assert!(
+            body.get("recommendedActions").is_none() && body.get("nextToken").is_none(),
+            "case {case:?}: a refused page size must report nothing of the listing, got {body}"
+        );
+    }
+}

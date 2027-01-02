@@ -97,8 +97,13 @@
 //!   part of the token's identity, so a caller may change it, or drop it, between
 //!   pages and still resume where the previous page stopped; a request that names
 //!   no `maxResults` is served at [`DEFAULT_PAGE_SIZE`], the largest page this
-//!   service puts in one response. A token is emitted only while unreported
-//!   records remain, and a token that does not parse, or that was issued over a
+//!   service puts in one response. A token is emitted exactly while unreported
+//!   records remain: every page size the model permits is at least one record
+//!   (`MaxResults`'s minimum, refused below it), so a page that stopped short of
+//!   the end reported at least one record and the token it came with names a LATER
+//!   position than the call that returned it resumed from — which is what makes a
+//!   walk of the tokens reach the end of the selection instead of re-reporting a
+//!   page forever. And a token that does not parse, or that was issued over a
 //!   different filter, is refused with `ValidationException` rather than silently
 //!   restarting the listing. The two refusals are different answers and carry
 //!   different modelled `reason`s: a token this service did not mint could not be
@@ -178,6 +183,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use std::num::NonZeroUsize;
+
 use crate::state::{
     member_strings, FilterName, MatchOption, PageTokenKey, StoredAction, STATED_ENUM_VALUE_SETS,
 };
@@ -265,7 +272,16 @@ const MAX_RESULTS_RANGE: (i32, i32) = (1, 1000);
 /// size. Serving an unnamed size at the cap keeps every answer a page the model can
 /// describe and keeps the listing terminating through `nextToken`, instead of
 /// reporting an unbounded set no page size permits.
-const DEFAULT_PAGE_SIZE: usize = MAX_RESULTS_RANGE.1 as usize;
+///
+/// Carried as a [`NonZeroUsize`], the type every page size this handler pages with
+/// has: a page size is what advances the listing, so the size an unnamed request is
+/// served at is stated in the same type the named ones are checked into.
+const DEFAULT_PAGE_SIZE: NonZeroUsize = match NonZeroUsize::new(MAX_RESULTS_RANGE.1 as usize) {
+    Some(size) => size,
+    // The modelled maximum is the page cap, and a cap of no records would be a
+    // listing that reports nothing; the model states 1..1000, so this is unreachable.
+    None => panic!("the modelled maximum page size is at least one"),
+};
 
 /// Hex characters of the query fingerprint a `nextToken`'s position carries (128
 /// bits).
@@ -1212,15 +1228,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`DEFAULT_PAGE_SIZE`]) and the rest of the selection is reached through
         // `nextToken`. The model's `MaxResults` range (1..1000) is refused at the
         // constraint boundary before this handler runs; the same bound is enforced
-        // here as a backstop, because a page size of 0 would otherwise report an
-        // empty page while still owing a `nextToken` — a listing that never
-        // terminates. The range check and the conversion share ONE refusal, so
-        // neither can fall through to a silently unbounded page, and it is stated as
-        // the same violation the boundary states.
-        let page_size = match input.max_results {
+        // here as a backstop. The range check and the conversion share ONE refusal,
+        // so neither can fall through to a silently unbounded page, and it is stated
+        // as the same violation the boundary states. What comes OUT of it is the one
+        // invariant the paging below rests on: a page size of at least one record,
+        // carried by the type ([`NonZeroUsize`]) rather than re-established by a
+        // second check further down — so every page this handler cuts advances the
+        // listing while records remain.
+        let page_size: NonZeroUsize = match input.max_results {
             Some(max_results) => usize::try_from(max_results)
                 .ok()
                 .filter(|_| (MAX_RESULTS_RANGE.0..=MAX_RESULTS_RANGE.1).contains(&max_results))
+                .and_then(NonZeroUsize::new)
                 .ok_or_else(|| {
                     let kind = if max_results < MAX_RESULTS_RANGE.0 {
                         ViolationKind::MinValue(MAX_RESULTS_RANGE.0.to_string())
@@ -1271,12 +1290,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its recommendations), so a resume point past the end reports an empty final
         // page rather than failing a caller that is simply done.
         let start = resume_at.min(matching.len());
-        let end = start.saturating_add(page_size).min(matching.len());
+        let end = start.saturating_add(page_size.get()).min(matching.len());
         let page = matching[start..end].to_vec();
-        // A token is owed only when this page made progress AND records remain, so no
-        // answer can ever hand back a token that would repeat the same page.
-        let next_token = (end > start && end < matching.len())
-            .then(|| mint_token(&token_key, &fingerprint, end));
+        // A token is owed exactly while records remain beyond the ones this page
+        // reported, and names the position the next page starts at. The page size is
+        // at least one, so a page that stopped short of the end carried at least one
+        // record: the position a token names is always PAST the one this call
+        // resumed from, never the same page again, and a caller that follows the
+        // tokens reaches the end of the selection.
+        let next_token = (end < matching.len()).then(|| mint_token(&token_key, &fingerprint, end));
 
         Ok(ListRecommendedActionsOutput {
             recommended_actions: page,
