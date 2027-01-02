@@ -3,9 +3,9 @@
 //! @op ContinueServiceDeployment
 //! Continues or rolls back a service deployment that is paused at a lifecycle hook.
 //!
-//! The rule: the action a request names is taken on the ONE `PAUSE` lifecycle hook the
-//! rollout the ARN names is currently waiting at, and only there — `CONTINUE` takes the
-//! rollout on to its next hooked stage, or to its end when it has none left, `ROLLBACK`
+//! The rule: the action a request names is taken on the `PAUSE` lifecycle hook the rollout the
+//! ARN names is waiting at, and only there — `CONTINUE` takes the rollout on to its next hooked
+//! stage, or to its end when it has none left, `ROLLBACK`
 //! puts the service back onto the revision the rollout before it released; a
 //! `serviceDeploymentArn` that is not SHAPED like one this service mints is refused for its
 //! syntax before any state is read, a well-formed one that names a rollout nothing recorded
@@ -14,8 +14,10 @@
 //! terminal `ServiceDeploymentStatus` is refused for the state it stands in, since it has
 //! neither a next stage to go on to nor a release to undo — a `hookId` written in no form this
 //! API hands one out in is refused for its syntax, naming that form, and one of that form that
-//! is not the hook waiting for an action is refused and changes nothing, with the one sentence
-//! that covers every way such a value names none of the hooks this call can act on. The state
+//! names none of the hooks this call can act on is refused and changes nothing, with the one
+//! sentence that covers every way a value does — while an id of the stage the rollout is STILL
+//! standing at, presented again with the action its hook was already closed by, is answered as
+//! the call it repeats and writes nothing. The state
 //! it reads and writes is the service deployment
 //! in [`crate::state`]; the waits themselves are the clock's
 //! (`state::ServiceDeploymentRecord`).
@@ -274,10 +276,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A well-formed id is an identity, read against the hooks the rollout HOLDS. What is
-        // left to say about one that names none of the hooks this call can act on — one that
-        // has already run, one of another rollout, or an id nothing was minted under —
-        // is the one sentence that states exactly that
+        // A well-formed id is an identity, read against the hooks the rollout HOLDS — which is
+        // also where a REPEAT is told from a value this call cannot act on: an id of the stage the
+        // rollout is still standing at, presented again with the action its hook was already
+        // closed by, asks for a state the rollout is already in, so it is answered as taken and
+        // writes nothing. What is left to say about one that names none of the hooks this call can
+        // act on — one of a stage the rollout has left, one of another rollout, an id nothing was
+        // minted under, or one presented with an action its hook cannot now take — is the one
+        // sentence that states exactly that
         // ([`crate::state::LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]).
         let acted = guard.act_on_lifecycle_hook(&deployment_arn, &hook_id, &action, now);
         // An action that ROLLS the service back puts the previous revision's task set in

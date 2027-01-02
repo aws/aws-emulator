@@ -10,10 +10,11 @@
 //! > hooks holds the rollout at all of them at once — one `AWAITING_ACTION`
 //! > `lifecycleHookDetails` entry with a `hookId` of its own per configured hook — and each of
 //! > them takes its own `ContinueServiceDeployment`: the rollout leaves the stage only once
-//! > every hook of it has been acted on. A `hookId` is a ONE-SHOT capability on the one wait it
-//! > was issued for, so a hook already acted on names a hook this call can no longer act on,
-//! > whatever action is presented on it again. Only a stage ONE hook names twice is one pause,
-//! > since that is one hook.
+//! > every hook of it has been acted on. While the rollout is still standing at that stage, a
+//! > `hookId` of it presented again with the action its hook was already closed by asks for a
+//! > state the rollout is already in, so the call is answered as the one it repeats and writes
+//! > nothing, while the OTHER action names an action the rollout can no longer take there and
+//! > is refused. Only a stage ONE hook names twice is one pause, since that is one hook.
 //!
 //! The docs the rule is read off:
 //!
@@ -33,6 +34,8 @@
 //!
 //! The rows differ along HOW MANY hooks one stage carries (one, two, three), whether a further
 //! stage lies behind it, and whether the stage is named once or twice by one hook — and every
+//! row with more than one hook at its stage repeats the action on each hook it has already
+//! acted on, so the repeat is read at every count. Every
 //! wait is on a CONDITION, looked for again until it holds; nothing asserts on how long
 //! anything took.
 //!
@@ -243,8 +246,8 @@ pub(crate) async fn continue_deployment(
 
 /// RULE: every `PAUSE` hook configured at the stage a rollout reaches is waiting there at
 /// once, with a `hookId` of its own, and each of them takes its own `CONTINUE` — the rollout
-/// leaves the stage only once every one of them has been acted on, and an id already acted on
-/// is refused.
+/// leaves the stage only once every one of them has been acted on, and an id of that stage
+/// presented again with the action it was closed by is the call it repeats.
 #[tokio::test]
 async fn every_pause_hook_of_one_stage_waits_with_an_id_of_its_own() {
     let router = service();
@@ -339,34 +342,48 @@ async fn every_pause_hook_of_one_stage_waits_with_an_id_of_its_own() {
                 waiting_hook_ids(&standing, case).contains(&last),
                 "case {case:?}: expected the hooks not acted on to keep waiting, got {standing}"
             );
-            // The hook has had its one action taken on it, so presenting either action on it
-            // again names a hook this call can no longer act on, and changes nothing — neither
-            // that hook's wait nor the other hooks' own.
-            for action in ["CONTINUE", "ROLLBACK"] {
-                let (code, message) = refusal(
-                    &router,
-                    "ContinueServiceDeployment",
-                    json!({
-                        "serviceDeploymentArn": &arn,
-                        "hookId": spent,
-                        "action": action,
-                    }),
-                    case,
-                )
-                .await;
-                assert_eq!(
-                    (code.as_str(), message.as_str()),
-                    (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
-                    "case {case:?}: expected {action} on a closed hook to be refused, got {code} \
-                     with {message:?}"
-                );
-            }
+            // The rollout is STILL standing at that hook's stage, so the id is one of the ids
+            // it reports for where it stands: the same action presented on it again asks for a
+            // state the rollout is already in and is answered as the call it repeats, echoing
+            // the rollout's ARN. The OTHER action is one the rollout can no longer take at that
+            // hook, so it earns the sentence that states the id names none of the hooks this
+            // call can act on. Neither writes anything.
+            let answered = continue_deployment(&router, &arn, spent, "CONTINUE", case).await;
+            assert_eq!(
+                answered, arn,
+                "case {case:?}: expected the repeated CONTINUE to answer the rollout's own ARN, \
+                 got {answered:?}"
+            );
+            let (code, message) = refusal(
+                &router,
+                "ContinueServiceDeployment",
+                json!({
+                    "serviceDeploymentArn": &arn,
+                    "hookId": spent,
+                    "action": "ROLLBACK",
+                }),
+                case,
+            )
+            .await;
+            assert_eq!(
+                (code.as_str(), message.as_str()),
+                (INVALID_PARAMETER, HOOK_UNAVAILABLE_MESSAGE),
+                "case {case:?}: expected ROLLBACK on a continued hook to be refused, got {code} \
+                 with {message:?}"
+            );
             let repeated = describe_deployment(&router, &arn, case).await;
             assert_eq!(
-                waiting_hook_ids(&repeated, case),
-                waiting_hook_ids(&standing, case),
-                "case {case:?}: expected a refused repeat to reopen no hook's wait, got \
-                 {repeated}"
+                (
+                    waiting_hook_ids(&repeated, case),
+                    repeated["status"].clone(),
+                    repeated["lifecycleStage"].clone()
+                ),
+                (
+                    waiting_hook_ids(&standing, case),
+                    json!(IN_PROGRESS),
+                    json!(row.stage)
+                ),
+                "case {case:?}: expected a repeated action to move nothing, got {repeated}"
             );
         }
 

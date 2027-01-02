@@ -783,7 +783,9 @@ pub struct LifecycleHookStop {
 pub enum LifecycleHookRefusal {
     /// No stored rollout carries the service-deployment ARN the request named.
     NoSuchDeployment,
-    /// That rollout holds no hook with the id the request named waiting for an action.
+    /// The id the request named is none of the hooks that rollout can be acted on at: no hook
+    /// of it carries the id, or the hook it names is one the rollout has left behind rather
+    /// than one it is still standing at with that action already taken.
     NotAwaitingAction,
     /// A ROLLBACK was asked for on the FIRST rollout of a service, which has no earlier
     /// service revision to put back.

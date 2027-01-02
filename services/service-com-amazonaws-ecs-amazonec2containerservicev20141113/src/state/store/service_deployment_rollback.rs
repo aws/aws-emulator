@@ -83,16 +83,22 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     ///
     /// The action is taken on a hook that rollout is WAITING at
     /// (`ContinueServiceDeployment$hookId`: "The ID of the PAUSED lifecycle hook to act on"),
-    /// and taking it is what CLOSES that hook's wait. The `hookId` is therefore a ONE-SHOT
-    /// capability on that one wait: the operation carries no idempotency token, so once the
-    /// hook has been closed the id names a hook this call can no longer act on, whatever
-    /// action the next request presents on it.
+    /// and taking it is what CLOSES that hook's wait.
+    ///
+    /// What the rollout is held at, though, is a STAGE: reaching a lifecycle stage reaches
+    /// every hook configured at it ([`super::super::lifecycle_hooks::take_next_stage_hook_stops`]),
+    /// and the rollout stands there until every one of them is resolved. So while the rollout is
+    /// still standing at a hook's stage, that hook's id is one of the ids the rollout reports for
+    /// where it stands, and presenting it again with the action it was already closed by asks for
+    /// a state the rollout is already in: the call is answered as taken and writes nothing — no
+    /// status move, no stage advance, and no second hook event.
     ///
     /// What the refusal covers is every `hookId` naming none of the hooks this rollout can
-    /// be acted on at: an id the rollout never issued, one issued by another rollout, one whose
-    /// hook has already been acted on, and one whose hook ended some other way (its wait ran
-    /// out, the rollout was stopped or rolled back, a function hook that is still running) —
-    /// the sentence that states exactly that
+    /// be acted on at: an id the rollout never issued, one issued by another rollout, one of a
+    /// stage the rollout has already LEFT, one whose hook ended some other way (its wait ran
+    /// out, the rollout was stopped or rolled back, a function hook that is still running), and
+    /// one presented with an action other than the one its hook was closed by, which is an action
+    /// this rollout can no longer take at it — the sentence that states exactly that
     /// ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`], which words such a `hookId` "either completed,
     /// unavailable, or not associated with the given Resource ARN", naming the completed hook
     /// first). Every refusal changes nothing, the rollback a service has no earlier revision
@@ -118,13 +124,29 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .find(|hook| hook.hook_id == hook_id)
             .ok_or(LifecycleHookRefusal::NotAwaitingAction)?;
         if stood_at.status != LIFECYCLE_HOOK_AWAITING_ACTION {
-            // The hook is not waiting any more, so this call can no longer act on it — the
-            // sentence it is refused with names that condition first
-            // ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]: "either completed, unavailable, or not
-            // associated with the given Resource ARN"). A `hookId` is a one-shot capability
-            // on ONE wait and this operation carries no idempotency token, so a repeat of the
-            // action the hook was closed by names the same completed hook as any other
-            // request does and is refused alike; nothing is written either way.
+            // The hook is not waiting any more — but WHETHER this call can still be made on its
+            // id is a question about the rollout's own position, not about that hook alone. The
+            // rollout is HELD at a stage while any hook of that stage is unresolved
+            // ([`is_unresolved_hook_status`]), and a `hookId` of the stage it is standing at is
+            // one of the ids `DescribeServiceDeployments` reports for where it stands, so
+            // presenting it again with the action it was already closed by asks for a state the
+            // rollout is already in: the call has had its effect and is answered as taken,
+            // writing nothing and announcing nothing (no status move, no stage advance, no
+            // second hook event).
+            //
+            // Every other value names none of the hooks this call can act on and keeps the one
+            // sentence that states exactly that ([`LIFECYCLE_HOOK_UNAVAILABLE_MESSAGE`]: "either
+            // completed, unavailable, or not associated with the given Resource ARN", naming a
+            // completed hook first): a hook of a stage the rollout has LEFT, a hook of another
+            // rollout, an id nothing was minted under, and a hook presented with an action other
+            // than the one it was closed by — which is an action this rollout can no longer take
+            // at it. Nothing is written for any of them.
+            let held_at_that_stage = record.lifecycle_hooks.iter().any(|hook| {
+                hook.stage == stood_at.stage && is_unresolved_hook_status(&hook.status)
+            });
+            if held_at_that_stage && stood_at.taken_action.as_deref() == Some(action) {
+                return Ok(());
+            }
             return Err(LifecycleHookRefusal::NotAwaitingAction);
         }
         let rolling_back = action == LIFECYCLE_HOOK_ACTION_ROLLBACK;
