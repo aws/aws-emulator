@@ -63,6 +63,9 @@ use crate::discovery_read_path::{
 use crate::registry_read_refusals::{
     REASON_CANNOT_PARSE, REASON_FIELD_VALIDATION_FAILED, TOKEN_NOT_ISSUED, TOKEN_OTHER_REGISTRY,
 };
+// The fixed text every read states for a registry it does not hold, owned by the suite that
+// pins the wording of that refusal, so the two suites cannot drift.
+use crate::registry_read_refusals::NOT_FOUND_PREFIX;
 // The values each filter dimension admits, how many values one of its entries may narrow it
 // to, the modelled maximum such an entry may carry and the sentence a wider entry of a
 // single-valued dimension is refused with: all owned by the suite that pins the filter
@@ -667,6 +670,168 @@ async fn authorization_is_decided_before_the_registry_is_resolved() {
                     "case {case:?}: expected the not-found sentence, got {answer}"
                 );
             }
+        }
+    }
+}
+
+/// The greatest number of characters a refusal of this service may state: the
+/// `@length(min: 1, max: 2048)` of `NonBlankString`, the shape both
+/// `AccessDeniedException$message` and `ResourceNotFoundException$message` target
+/// (`smithy_query(query="shape", shape="AccessDeniedException,NonBlankString")`). It is also
+/// the maximum `RegistryIdentifier` admits, so an identifier a caller may SEND is as wide as
+/// the member a refusal quoting it travels on.
+const MESSAGE_MAX_CHARS: usize = 2048;
+
+/// A registry ARN of exactly [`MESSAGE_MAX_CHARS`] characters that satisfies
+/// `RegistryIdentifier`'s `@pattern`
+/// (`^(arn:aws(-[^:]+)?:agent-registry:[a-z0-9-]+:[0-9]{12}:registry/)?[a-zA-Z0-9]{12,16}$`):
+/// the Region segment, `[a-z0-9-]+` and unbounded in that expression, fills what the ARN's
+/// fixed parts leave. Both the `@pattern` and the `@length` the framework checks before a
+/// handler runs admit it.
+fn longest_registry_arn() -> String {
+    let prefix = "arn:aws:agent-registry:";
+    let suffix = format!(
+        ":{}:registry/{ABSENT_REGISTRY}",
+        ::engine::emulator_account_id()
+    );
+    let region = "a".repeat(MESSAGE_MAX_CHARS - prefix.len() - suffix.len());
+    format!("{prefix}{region}{suffix}")
+}
+
+/// Require `message` to be stated within the bound the member carrying it declares.
+fn assert_within_the_message_maximum(case: &str, message: &str) {
+    let counted = message.chars().count();
+    assert!(
+        (1..=MESSAGE_MAX_CHARS).contains(&counted),
+        "case {case:?}: expected 1..={MESSAGE_MAX_CHARS} characters, got {counted}: {message:?}"
+    );
+}
+
+/// Require `answer` to be the registry's own 404: the fixed not-found text whole, the
+/// identifier behind it, and the whole sentence within the member that carries it.
+fn assert_registry_not_found(
+    case: &str,
+    status: u16,
+    answer: &Value,
+    identifier: &str,
+    quoted_whole: bool,
+) {
+    assert_eq!(
+        status, 404,
+        "case {case:?}: expected the registry's own 404, got {status} {answer}"
+    );
+    assert_eq!(
+        error_code(answer),
+        "ResourceNotFoundException",
+        "case {case:?}: expected a ResourceNotFoundException, got {answer}"
+    );
+    let message = stated(answer);
+    assert_within_the_message_maximum(case, &message);
+    assert!(
+        message.starts_with(NOT_FOUND_PREFIX),
+        "case {case:?}: expected the not-found text whole, got {message:?}"
+    );
+    if quoted_whole {
+        assert_eq!(
+            message,
+            format!("{NOT_FOUND_PREFIX}{identifier}"),
+            "case {case:?}: expected the whole identifier stated, got {message:?}"
+        );
+    }
+}
+
+/// RULE: a refusal is stated within the `@length` maximum of the member it travels on,
+/// whatever the request carried — so a request naming a registry at `RegistryIdentifier`'s
+/// own declared maximum is answered with the refusal's fixed text whole and the identifier
+/// quoted as far as that text leaves room for, rather than with a member outside the bound
+/// its own schema declares.
+///
+/// The rows span what the rule generalises over: the read (all three), the refusal (the 403
+/// taken before the registry is resolved, and the 404 the registry itself answers once the
+/// caller is allowed) and the length and form of the identifier the request names — a bare
+/// id, an ARN this service publishes, and an ARN at the identifier's declared maximum.
+#[tokio::test]
+async fn a_refusal_is_stated_within_the_maximum_its_member_declares() {
+    // (case, the identifier the request names, whether a refusal quotes it WHOLE)
+    let identifiers: Vec<(&str, String, bool)> = vec![
+        ("a bare registry id", ABSENT_REGISTRY.to_string(), true),
+        (
+            "an ARN this service publishes",
+            registry_arn(ABSENT_REGISTRY),
+            true,
+        ),
+        (
+            "an ARN at the identifier's declared maximum",
+            longest_registry_arn(),
+            false,
+        ),
+    ];
+
+    for (row, identifier, quoted_whole) in identifiers {
+        for (operation, route, request, _) in reads_of(&identifier) {
+            let case = format!("{operation} naming {row}");
+            // The batch read takes a decision only for an entry naming its registry by ARN,
+            // so a bare id reaches the registry itself whatever the caller may do.
+            let judged = operation != BATCH_READ || identifier.starts_with("arn:");
+
+            // Unauthorized: the 403 this gate answers before the registry is resolved.
+            let (router, engine) = router_with_identity();
+            given_session(&engine);
+            given_role_policy(&engine, None);
+            let (status, answer) = call_as(&router, SESSION_KEY_ID, &route, &request).await;
+            if judged {
+                assert_eq!(
+                    status, 403,
+                    "case {case:?}: expected HTTP 403, got {status} {answer}"
+                );
+                assert_eq!(
+                    error_code(&answer),
+                    "AccessDeniedException",
+                    "case {case:?}: expected an AccessDeniedException, got {answer}"
+                );
+                let message = stated(&answer);
+                assert_within_the_message_maximum(&case, &message);
+                if operation == BATCH_READ {
+                    assert_eq!(
+                        message, BATCH_READ_REFUSAL,
+                        "case {case:?}: expected the batch read's own sentence, got {message:?}"
+                    );
+                } else {
+                    let action = format!("agent-registry:{operation}");
+                    let reason = Refusal::DefaultDeny.reason(&action);
+                    // IAM's own wording, the action and the rule that refused are what the
+                    // sentence exists to state, so none of them is what gives.
+                    assert!(
+                        message.starts_with(&format!(
+                            "User: {} is not authorized to perform: {action} on resource: ",
+                            session_arn()
+                        )) && message.ends_with(&reason),
+                        "case {case:?}: expected IAM's wording whole around the resource, got \
+                         {message:?}"
+                    );
+                    if quoted_whole {
+                        assert_eq!(
+                            message,
+                            refusal_message(
+                                operation,
+                                &identifier,
+                                &session_arn(),
+                                Refusal::DefaultDeny
+                            ),
+                            "case {case:?}: expected the whole resource stated, got {message:?}"
+                        );
+                    }
+                }
+            } else {
+                assert_registry_not_found(&case, status, &answer, &identifier, quoted_whole);
+            }
+
+            // Allowed: the registry's own 404, which states the identifier as it was sent.
+            let (router, engine) = router_with_identity();
+            given_session(&engine);
+            given_role_policy(&engine, Some(&allow(json!("agent-registry:*"))));
+            let (status, answer) = call_as(&router, SESSION_KEY_ID, &route, &request).await;
+            assert_registry_not_found(&case, status, &answer, &identifier, quoted_whole);
         }
     }
 }

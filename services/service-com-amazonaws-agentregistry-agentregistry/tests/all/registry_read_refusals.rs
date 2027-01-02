@@ -95,7 +95,10 @@ use crate::discovery_read_path::{
 
 /// The fixed text every discovery read states for a registry it does not hold; the
 /// identifier the request carried is the only variable part.
-const NOT_FOUND_PREFIX: &str = "Registry not found: ";
+///
+/// `pub(crate)` so the suite that pins how long a refusal may be reads the same fixed text
+/// this one pins the wording of, and the two cannot drift.
+pub(crate) const NOT_FOUND_PREFIX: &str = "Registry not found: ";
 
 /// `com.amazonaws.agentregistry#RegistryIdentifier`'s `@pattern` as the service
 /// advertises it: the modelled expression

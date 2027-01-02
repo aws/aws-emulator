@@ -31,6 +31,10 @@ pub mod page_tokens;
 /// that order a request is answered with.
 pub mod record_page;
 
+/// How long a refusal this service words may be — the `@length` maximum of the member it is
+/// reported on — and what gives when a value the request carried does not fit inside it.
+pub mod refusal_message;
+
 /// The page of a ranked search a request is served at, and the opaque `nextToken` that
 /// names it.
 pub mod search_page;
@@ -427,9 +431,18 @@ const REGISTRY_NOT_FOUND: &str = "Registry not found: ";
 /// one way. The identifier is stated exactly as the request supplied it — a bare
 /// registry id or the registry's full ARN — never the id parsed back out of it,
 /// so a caller reads its own value back.
+///
+/// `RegistryIdentifier` is bounded as widely as the member this sentence travels on
+/// ([`refusal_message`]), so the identifier takes what the fixed text leaves inside that
+/// member's maximum and the sentence is held to it: an identifier a caller may SEND cannot
+/// make this service answer a member outside its own declared bound.
 pub fn registry_not_found(identifier: &str) -> ResourceNotFoundException {
+    let held = refusal_message::echoes_held_to_the_maximum(REGISTRY_NOT_FOUND.len(), &[identifier]);
+    let stated = held.first().map_or(identifier, String::as_str);
     ResourceNotFoundException {
-        message: Some(format!("{REGISTRY_NOT_FOUND}{identifier}")),
+        message: Some(refusal_message::held_to_the_maximum(format!(
+            "{REGISTRY_NOT_FOUND}{stated}"
+        ))),
     }
 }
 

@@ -270,17 +270,38 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 /// the request and from the stored policies — the principal from the credential the
 /// request presented, the action from the operation it named, the resource from the
 /// registry the request addressed.
+///
+/// `AccessDeniedException$message` carries at most
+/// [`crate::state::refusal_message::MAX_CHARS`] characters, while the resource is the
+/// registry the request NAMED whenever no store holds it ([`resolved_registry_resource`])
+/// and `RegistryIdentifier` is bounded as widely as that member. So the two values this
+/// sentence quotes — the principal and the resource — take what IAM's own fixed text leaves
+/// inside that maximum, and the sentence is held to it: IAM's wording and the rule it
+/// refused by are stated whole, whatever the request carried, and the answer stays inside
+/// the bound its own member declares.
 fn not_authorized(
     principal: &str,
     action: &str,
     resource: &str,
     reason: &str,
 ) -> AccessDeniedException {
-    AccessDeniedException {
-        message: Some(format!(
+    let sentence = |principal: &str, resource: &str| {
+        format!(
             "User: {principal} is not authorized to perform: {action} on resource: \
              {resource} {reason}"
-        )),
+        )
+    };
+    let held = crate::state::refusal_message::echoes_held_to_the_maximum(
+        sentence("", "").len(),
+        &[principal, resource],
+    );
+    let stated_principal = held.first().map_or(principal, String::as_str);
+    let stated_resource = held.get(1).map_or(resource, String::as_str);
+    AccessDeniedException {
+        message: Some(crate::state::refusal_message::held_to_the_maximum(sentence(
+            stated_principal,
+            stated_resource,
+        ))),
     }
 }
 
@@ -534,6 +555,94 @@ mod tests {
                 ),
                 "case {case:?}: expected IAM's wording, got {message:?}"
             );
+        }
+    }
+
+    /// RULE: the refusal is stated within the `@length` maximum
+    /// `AccessDeniedException$message` declares
+    /// ([`crate::state::refusal_message::MAX_CHARS`]), so a resource the request named at
+    /// `RegistryIdentifier`'s own maximum is quoted as far as IAM's fixed text leaves room
+    /// for rather than pushing the answer outside its member's bound — IAM's wording, the
+    /// action and the rule it refused by are stated whole either way.
+    ///
+    /// The rows span what the rule generalises over: the length of the resource judged (a
+    /// minted ARN, one at the identifier's declared maximum and one past an equal share of
+    /// the room), the length of the principal blamed, and which of IAM's rules refused.
+    #[test]
+    fn the_refusal_is_stated_within_the_maximum_its_member_declares() {
+        let maximum = crate::state::refusal_message::MAX_CHARS;
+        let session = "arn:aws:sts::000000000000:assumed-role/registry-reader/session-1";
+        // An ARN of exactly `RegistryIdentifier`'s declared maximum: the prefix and the
+        // trailing registry segment the shape's `@pattern` spells, with the Region segment
+        // (`[a-z0-9-]+`, unbounded in that expression) filling the rest.
+        let prefix = "arn:aws:agent-registry:";
+        let suffix = ":000000000000:registry/abc123def456";
+        let longest = format!(
+            "{prefix}{}{suffix}",
+            "a".repeat(maximum - prefix.len() - suffix.len())
+        );
+        // (case, the resource judged, the principal blamed, the reason)
+        let rows: Vec<(&str, String, String, String)> = vec![
+            (
+                "a minted ARN under the default deny",
+                "arn:aws:agent-registry:us-east-1:000000000000:registry/abc123def456".to_string(),
+                session.to_string(),
+                "because no identity-based policy allows the \
+                 agent-registry:ListDiscoverableRegistryRecords action"
+                    .to_string(),
+            ),
+            (
+                "a resource at the identifier's declared maximum",
+                longest.clone(),
+                session.to_string(),
+                "because no identity-based policy allows the \
+                 agent-registry:ListDiscoverableRegistryRecords action"
+                    .to_string(),
+            ),
+            (
+                "a resource at that maximum, refused by an explicit deny",
+                longest.clone(),
+                session.to_string(),
+                "with an explicit deny in an identity-based policy".to_string(),
+            ),
+            (
+                "a resource at that maximum beside a principal of a long path",
+                longest,
+                format!(
+                    "arn:aws:iam::000000000000:user/{}/registry-user",
+                    "deeply-nested-path/".repeat(20)
+                ),
+                "because no permissions boundary allows the \
+                 agent-registry:SearchDiscoverableRegistryRecords action"
+                    .to_string(),
+            ),
+        ];
+
+        for (case, resource, principal, reason) in rows {
+            let action = "agent-registry:ListDiscoverableRegistryRecords";
+            let message = not_authorized(&principal, action, &resource, &reason)
+                .message
+                .unwrap_or_default();
+            let counted = message.chars().count();
+            assert!(
+                (1..=maximum).contains(&counted),
+                "case {case:?}: expected 1..={maximum} characters, got {counted}: {message:?}"
+            );
+            // IAM's own wording is the part that states the class of the failure and the
+            // rule it refused by, so none of it is what gives.
+            assert!(
+                message.contains(&format!("is not authorized to perform: {action} on resource:"))
+                    && message.ends_with(&reason),
+                "case {case:?}: expected IAM's wording whole around the values, got {message:?}"
+            );
+            // What is quoted of each value is that value, as far as it reached.
+            for (value, what) in [(&principal, "principal"), (&resource, "resource")] {
+                let opening: String = value.chars().take(16).collect();
+                assert!(
+                    message.contains(&opening),
+                    "case {case:?}: expected the {what} it judged to be stated, got {message:?}"
+                );
+            }
         }
     }
 }
