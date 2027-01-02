@@ -5,19 +5,20 @@
 //!
 //! THE RULE: `HostedZone$Features` is "the features configuration for the hosted zone", so
 //! every projected zone carries the container, and what is INSIDE it is the status of each
-//! feature a zone of its KIND has:
+//! feature that zone HOLDS one of:
 //!
-//! * a PUBLIC zone carries the Change History status its tier decides, one entry per
-//!   change guardrail of the service's catalog, and the accelerated-recovery status that
-//!   zone is in — the status an accepted `UpdateHostedZoneFeatures` left, and the off status
-//!   until one has;
+//! * EVERY zone carries the Change History status its tier decides and one entry per
+//!   change guardrail that applies to a zone of its kind, and carries the
+//!   accelerated-recovery status only once an accepted `UpdateHostedZoneFeatures` has
+//!   configured the feature on it — no create configures it, so a fresh zone carries no such
+//!   member;
 //! * a PRIVATE zone is "visible only in the VPCs that you specify"
 //!   (`HostedZoneConfig$PrivateZone`): the one feature documented for such a zone is public
 //!   DNS fallback, "supported only for private hosted zones"
 //!   (`CreateHostedZone$EnablePublicDNSFallback`), so it reports the status that feature is
-//!   in — off until a request turns it on — beside the Change History status its tier decides
-//!   and an entry for each guardrail that applies
-//!   to it, and no status of a feature only a public zone has;
+//!   in — off until a request turns it on — and a public zone reports none of it;
+//! * no projection carries `FailureReasons`, because no features change this
+//!   store accepts fails, nor the member its kind of zone has no feature for.
 //! * no projection carries `FailureReasons`, because no features change this
 //!   store accepts fails, nor the member its kind of zone has no feature for.
 //!
@@ -42,7 +43,7 @@ use crate::resource_tags::element_text;
 use crate::vpc_associations::{bare_zone_id, get_zone};
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
+    ACCELERATED_RECOVERY_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 /// The member of `HostedZoneFeatures` only a PRIVATE zone carries: public DNS fallback is
@@ -52,13 +53,14 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 /// on — and a public zone reports no status of it.
 const MEMBER_ONLY_A_PRIVATE_ZONE_CARRIES: &str = "PublicDNSFallbackStatus";
 
-/// The member of `HostedZoneFeatures` only a PUBLIC zone carries: accelerated recovery lets a
+/// The member of `HostedZoneFeatures` a zone carries only once the feature behind it has been
+/// configured: accelerated recovery lets a
 /// caller "update DNS records in your public hosted zone even
-/// when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`, which refuses to
-/// configure it on a private zone at all), so a public zone reports the status an accepted
-/// update left it in — the off status until one has — and a private zone
-/// reports no status of it.
-const MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
+/// when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`, the only operation
+/// that configures it and one that refuses to configure it on a private zone at all), so a
+/// zone reports the status an accepted update left it in and a zone holding no setting of the
+/// feature reports none.
+const MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES: &str = "AcceleratedRecoveryStatus";
 
 /// The members of `HostedZoneFeatures` EVERY single-zone projection carries: the guardrail
 /// set, which a public zone reports the whole catalog in and a private zone the entries that
@@ -144,15 +146,14 @@ fn assert_member_set(case: &str, container: &str, private: bool) {
             "case {case:?}: {member} is reported for every zone, got {container:?}"
         );
     }
-    // The feature documented for a PUBLIC zone: such a zone has it, so it reports the status
-    // it is in, off until a request asks for it, and a private zone — which the update refuses
-    // to configure it on — reports none.
-    let accelerated = element_text(container, MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES);
+    // The feature only `UpdateHostedZoneFeatures` configures: nothing has configured it on
+    // the zones of this table, so none of them — public or private — reports a status of it.
+    let accelerated = element_text(container, MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES);
     assert_eq!(
         accelerated.as_deref(),
-        (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
-        "case {case:?}: {MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES} is reported for every public zone \
-         and for no private one, got {accelerated:?} in {container:?}"
+        None,
+        "case {case:?}: {MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES} is reported only for a zone an \
+         accepted update configured the feature on, got {accelerated:?} in {container:?}"
     );
     // The one member documented FOR a private zone: such a zone has the feature, so it
     // reports the status it is in, off until a request turns it on, and a public zone — which
@@ -251,7 +252,7 @@ async fn the_configured_zone_is_the_one_whose_status_moves() {
     // The contrast that makes the member above a report of the zone rather than a constant:
     // once an accepted `UpdateHostedZoneFeatures` has turned accelerated recovery on for a
     // zone, every projection of THAT zone reports the on status, while the zone beside it,
-    // which nothing configured, still reports the off status. The rows are the public zones
+    // which nothing configured, still reports no status at all. The rows are the public zones
     // of the table, which are the zones the feature can be configured on.
     let router = router();
     let rows = zone_rows();
@@ -297,7 +298,7 @@ async fn the_configured_zone_is_the_one_whose_status_moves() {
         for (reader, reply) in [("GetHostedZone", &read), ("UpdateHostedZoneComment", &updated)] {
             let case = format!("{} projected by {reader}", row.case);
             let container = features_of(&case, reply, 1)[0];
-            let seen = element_text(container, MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES);
+            let seen = element_text(container, MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES);
             assert_eq!(
                 seen.as_deref(),
                 Some(ACCELERATED_RECOVERY_ENABLED),
@@ -307,15 +308,15 @@ async fn the_configured_zone_is_the_one_whose_status_moves() {
         }
     }
 
-    // The zone nothing configured still reports the off status, so the member tracks the
-    // zone and not the account.
+    // The zone nothing configured still reports no status of the feature, so the member
+    // tracks the zone and not the account.
     let read = get_zone(&router, &untouched).await;
     let container = features_of("the contrast zone", &read, 1)[0];
-    let seen = element_text(container, MEMBER_ONLY_A_PUBLIC_ZONE_CARRIES);
+    let seen = element_text(container, MEMBER_ONLY_A_CONFIGURED_ZONE_CARRIES);
     assert_eq!(
         seen.as_deref(),
-        Some(ACCELERATED_RECOVERY_DISABLED),
-        "the contrast zone: a zone nothing configured the feature on reports it off, \
+        None,
+        "the contrast zone: a zone nothing configured the feature on reports no status of it, \
          got {seen:?} in {container:?}"
     );
 }

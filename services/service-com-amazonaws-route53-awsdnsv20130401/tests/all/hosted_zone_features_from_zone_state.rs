@@ -15,14 +15,14 @@
 //! The two halves this suite pins, each on the create's own answer and on the read that
 //! follows it:
 //!
-//! 1. A zone reports a member for each feature a zone of its KIND has and none for a feature
-//!    it does not have at all — so a PRIVATE hosted zone, which is "visible only in the VPCs
+//! 1. A zone reports a member for each feature it HOLDS a status of and none for a feature it
+//!    holds nothing of — so a PRIVATE hosted zone, which is "visible only in the VPCs
 //!    that you specify" (`HostedZoneConfig$PrivateZone`), reports the status of public DNS
 //!    fallback, "supported only for private hosted zones"
-//!    (`CreateHostedZone$EnablePublicDNSFallback`), off until a request turns it on, and no
-//!    accelerated-recovery status, that feature letting a caller "update DNS records in your
-//!    public hosted zone even when the us-east-1 region is unavailable"
-//!    (`UpdateHostedZoneFeatures`); a PUBLIC zone is the mirror image of both.
+//!    (`CreateHostedZone$EnablePublicDNSFallback`), off until a request turns it on, and a
+//!    PUBLIC zone reports none of it; while NEITHER kind reports an accelerated-recovery
+//!    status until a request configures that feature, which only `UpdateHostedZoneFeatures`
+//!    can do.
 //! 2. Each change guardrail's `Status` is the status THAT ZONE holds for it, so a zone no
 //!    request has turned a guardrail on for reports every guardrail of its kind off bar the
 //!    ones its tier includes, and a guardrail a request DID turn on is reported on — the two
@@ -42,7 +42,7 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
+    CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
 };
 
 use crate::hosted_zone_change_guardrails::{assert_set, update_guardrails};
@@ -164,8 +164,8 @@ async fn create_row(router: &MultiServiceRouter, row: &ZoneRow, reference: &str)
 
 /// Assert the ONE `Features` container a single-zone reply carries reports what a zone nothing
 /// has configured holds: for a private zone the fallback status such a zone's feature is in,
-/// off, and no accelerated-recovery status at all; for a public one the accelerated-recovery
-/// status such a zone starts in, off, and no fallback status.
+/// off; and for NO zone an accelerated-recovery status, the member reporting the status of a
+/// setting only `UpdateHostedZoneFeatures` can establish.
 fn assert_unconfigured_container(case: &str, reader: &str, reply: &Reply, private: bool) {
     let container = features_of(case, reply, 1)[0];
     let fallback = element_text(container, PUBLIC_DNS_FALLBACK_STATUS);
@@ -179,10 +179,10 @@ fn assert_unconfigured_container(case: &str, reader: &str, reply: &Reply, privat
     let accelerated = element_text(container, "AcceleratedRecoveryStatus");
     assert_eq!(
         accelerated.as_deref(),
-        (!private).then_some(ACCELERATED_RECOVERY_DISABLED),
-        "case {case:?} read by {reader}: accelerated recovery is a public zone's feature, so \
-         such a zone reports it off until a request asks for it and a private one reports no \
-         status for it, got {accelerated:?} in {container:?}"
+        None,
+        "case {case:?} read by {reader}: the accelerated-recovery status is the status of a \
+         setting the zone holds, and nothing has configured the feature on this zone, so no \
+         status is reported for it, got {accelerated:?} in {container:?}"
     );
 }
 

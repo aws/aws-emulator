@@ -3,23 +3,23 @@
 //! End-to-end coverage of ONE rule about the `Features` container every SINGLE-ZONE
 //! projection of a hosted zone carries: the container is the ZONE's, not the operation's,
 //! so the create, the single read and the comment update all report the same container for
-//! the same zone — and what it carries is the status of each feature a zone of its KIND has,
+//! the same zone — and what it carries is the status of each feature the zone HOLDS one of,
 //! which for accelerated recovery is the status an accepted `UpdateHostedZoneFeatures` left,
-//! and the off status until one has asked for a setting.
+//! and no status at all until one has asked for a setting.
 //!
 //! Two halves follow from that:
 //!
-//! 1. The three readers agree about `AcceleratedRecoveryStatus` — the off status while
+//! 1. The three readers agree about `AcceleratedRecoveryStatus` — no status while
 //!    nothing has configured the feature, the moving status while an accepted
 //!    `UpdateHostedZoneFeatures` is propagating and the settled one afterwards — so a
 //!    client reads the same feature state off any of them.
 //! 2. The optional container is serialised for EVERY zone, because "the features
-//!    configuration for the hosted zone" is something every zone has: a public zone's
-//!    carries the Change History status its tier decides, the guardrail set and the
-//!    accelerated-recovery status it is in, while a PRIVATE
+//!    configuration for the hosted zone" is something every zone has: every zone's
+//!    carries the Change History status its tier decides and the guardrails that apply to it,
+//!    a PRIVATE
 //!    zone's carries the public-DNS fallback status — the feature "supported only for private
-//!    hosted zones" — beside the same Change History status and the guardrails that apply to
-//!    it, the accelerated-recovery feature not applying to such a zone at all.
+//!    hosted zones" — and none of them carries an accelerated-recovery status, nothing having
+//!    configured that feature on any of them.
 //!
 //! One zone read by one operation is ONE row of that class, so the tables below span it:
 //! zones differing in label count, in trailing dot, in whether they carry a comment, in
@@ -75,9 +75,9 @@ impl ZoneRow {
     }
 
     /// The status every single-zone projection of this row's zone must report once it is in
-    /// `state`: the status the zone IS IN — the setting an accepted update left, or the off
-    /// status while nothing has configured one — and NOTHING at all for a private zone, the
-    /// feature not applying to it.
+    /// `state`: the status of the setting the zone HOLDS — the one an accepted update left,
+    /// and NOTHING while nothing has configured one — and nothing at all for a private zone,
+    /// whose updates are refused because the feature cannot be configured there.
     fn expected_status(&self, state: &FeatureState) -> Option<&'static str> {
         if self.private {
             return None;
@@ -133,8 +133,9 @@ struct FeatureState {
     /// The status to wait for before reading, for a state the zone only reaches once the
     /// propagation span is up.
     settles_at: Option<&'static str>,
-    /// The status every single-zone projection of a PUBLIC zone that holds this state must
-    /// report. The values are `AcceleratedRecoveryStatus`'s own
+    /// The status every single-zone projection of a zone that holds this state must
+    /// report, and `None` for a state in which the zone holds no setting of the feature.
+    /// The values are `AcceleratedRecoveryStatus`'s own
     /// (`smithy_query(query="shape", shape="AcceleratedRecoveryStatus")`).
     reported: Option<&'static str>,
 }
@@ -148,7 +149,7 @@ fn feature_states() -> [FeatureState; 5] {
             case: "nothing ever configured the feature",
             updates: &[],
             settles_at: None,
-            reported: Some(ACCELERATED_RECOVERY_DISABLED),
+            reported: None,
         },
         FeatureState {
             case: "an accepted enable that just started",
@@ -316,9 +317,9 @@ async fn the_container_is_serialised_for_every_projected_zone() {
     // The rule's other half: `HostedZone$Features` is OPTIONAL, and "the features
     // configuration for the hosted zone" is something every zone has — so every projection
     // of every zone carries the container, a private hosted zone included, filled with the
-    // statuses of the features a zone of ITS KIND has: a private zone's
-    // fallback posture, a public zone's accelerated-recovery status — off, nothing having
-    // configured the feature on any of these zones — and for either kind the guardrail set
+    // statuses the zone HOLDS: a private zone's
+    // fallback posture, no accelerated-recovery status at all — nothing having
+    // configured that feature on any of these zones — and for either kind the guardrail set
     // and the Change History status. The rows
     // span
     // the zones; the
@@ -356,18 +357,13 @@ async fn the_container_is_serialised_for_every_projected_zone() {
                 reply.body
             );
             // What is inside it is the zone's own: the accelerated-recovery member reports
-            // the status the zone is in, which is the off status on a public zone nothing has
-            // configured the feature on, and no member at all on a private zone, the feature
-            // not applying to one.
+            // the status of a setting the zone holds, and no zone here holds one, so no
+            // projection carries that member at all.
             let inside = features_container(reply).unwrap_or_default();
-            assert_eq!(
-                inside.contains(&format!(
-                    "<AcceleratedRecoveryStatus>{ACCELERATED_RECOVERY_DISABLED}"
-                )),
-                !row.private,
-                "case {:?} read by {reader}: a public zone no features request has configured \
-                 reports the feature off and a private zone reports no status of it, got \
-                 {inside:?}",
+            assert!(
+                !inside.contains("<AcceleratedRecoveryStatus>"),
+                "case {:?} read by {reader}: a zone no features request has configured reports \
+                 no accelerated-recovery status, got {inside:?}",
                 row.case
             );
             // The guardrails check what a change does to the records a zone publishes:

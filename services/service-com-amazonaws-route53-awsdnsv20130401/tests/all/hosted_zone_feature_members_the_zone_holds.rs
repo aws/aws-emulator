@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end coverage of ONE rule: a hosted zone's `Features` container reports a status
-//! for every feature a zone of its KIND has, so a member that is NOT there is a feature that
-//! kind of zone does not have, where `DISABLED` is a feature it has and has off.
+//! for every feature the zone HOLDS a setting of, so a member that is NOT there is a feature
+//! that zone holds nothing of — either because a zone of its kind does not have the feature,
+//! or because nothing has configured it yet — where `DISABLED` is a feature the zone holds
+//! turned off.
 //!
-//! Which features a zone has follows from the KIND of zone it is:
+//! Which features a zone holds a status of follows from the KIND of zone it is and from what
+//! has been configured on it:
 //!
-//! * a PUBLIC zone reports the status of accelerated recovery, which lets a caller "update DNS
-//!   records in your public hosted zone even when the us-east-1 region is unavailable"
-//!   (`UpdateHostedZoneFeatures`) — off until a features request asks for it — and no
-//!   public-DNS fallback status, that feature being "supported only for private hosted zones"
-//!   (`CreateHostedZone$EnablePublicDNSFallback`);
+//! * accelerated recovery lets a caller "update DNS records in your public hosted zone even
+//!   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), the only
+//!   operation that can configure it, so a zone reports its status only once a request has
+//!   — and a create configures none, so no zone of this table reports one;
 //! * a PRIVATE zone, "visible only in the VPCs that you specify"
-//!   (`HostedZoneConfig$PrivateZone`), is the mirror image: the fallback status, off until a
-//!   request turns it on, and no accelerated-recovery status at all;
+//!   (`HostedZoneConfig$PrivateZone`), reports the public-DNS fallback status, off until a
+//!   request turns it on, and a PUBLIC zone reports none, that feature being "supported only
+//!   for private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`);
 //! * EITHER kind reports the Change History status its tier decides and one entry per published
 //!   Change Guardrail that applies to a zone of its kind — every one of them OFF on a zone
 //!   whose create turned none on, because "Route 53 turns on the guardrails that the tier of
@@ -38,8 +41,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED,
-    PUBLIC_DNS_FALLBACK_ENABLED,
+    CHANGE_GUARDRAIL_ENABLED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
 // The published guardrail set and the readers come from the sibling hosted-zone suites, so
@@ -156,7 +158,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -168,7 +170,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[CONFIGURABLE_GUARDRAIL],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_DISABLED),
         },
@@ -181,7 +183,7 @@ fn rows() -> [Row; 6] {
             vpc: None,
             fallback: false,
             requested: &[],
-            accelerated: Some(ACCELERATED_RECOVERY_DISABLED),
+            accelerated: None,
             fallback_status: None,
             history: Some(CHANGE_HISTORY_ENABLED),
         },
@@ -315,10 +317,11 @@ fn assert_container(case: &str, row: &Row, container: &str) {
 
 #[tokio::test]
 async fn every_projection_reports_a_status_for_exactly_the_features_the_zone_has() {
-    // The rule: each member is the status the zone is IN for a feature a zone of its KIND has,
-    // and no member at all stands for a feature that kind of zone does not have — so a private
-    // zone reports the fallback status and a public one the accelerated-recovery status, each
-    // beside the Change History its tier decides and every published guardrail of its kind, off
+    // The rule: each member is the status of a setting the zone HOLDS, and no member at all
+    // stands for a feature the zone holds nothing of — so a private zone reports the fallback
+    // status and no zone of this table reports an accelerated-recovery status, nothing having
+    // configured that feature on any of them, each beside the Change History its tier decides
+    // and every published guardrail of its kind, off
     // until a request turns one on. The
     // rows span the zones and what their creates ask for; the readers span every projection
     // of a `HostedZone`, the comment update that echoes the zone included.

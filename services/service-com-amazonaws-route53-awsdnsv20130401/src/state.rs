@@ -1285,10 +1285,10 @@ impl StoredZone {
     ///   don't appear in the response") is about. Beside them it carries the zone's TIER,
     ///   which every zone is in and every projection reports
     ///   ([`StoredZone::hosted_zone_tier`]).
-    /// * `Features` is ALWAYS present too, carrying the status THIS ZONE is in for each
-    ///   feature a zone of its KIND has — and no member for one it does not have at all
-    ///   ([`StoredZone::to_hosted_zone_features`]), so the container of a zone nothing has
-    ///   configured reports each of those features off rather than nothing.
+    /// * `Features` is ALWAYS present too, carrying the status THIS ZONE holds for each
+    ///   feature it has a status of — and no member for a feature the zone holds no setting
+    ///   of, or that a zone of its KIND does not have at all
+    ///   ([`StoredZone::to_hosted_zone_features`]).
     pub fn to_hosted_zone(&self) -> HostedZone {
         HostedZone {
             id: format!("{HOSTED_ZONE_PREFIX}{}", self.id),
@@ -1339,14 +1339,13 @@ impl StoredZone {
     ///
     /// The container itself is reported for EVERY zone — it is "the features configuration for
     /// the hosted zone", which every zone has — and each member of it is a STATUS the zone
-    /// holds: a feature a zone HAS but nothing has turned on reports the off status, which is
-    /// what a caller polls from. Only a feature a zone of that KIND does not have at all is
-    /// left out:
+    /// holds. A feature the zone holds no setting of at all, and one a zone of that KIND does
+    /// not have, are both left out:
     ///
-    /// * accelerated recovery lets a caller "update DNS records in your public hosted zone even
-    ///   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`, which refuses
-    ///   to configure it on a private zone at all), so every PUBLIC zone reports the status it
-    ///   is in — off until a request asks for it — and a private zone reports none
+    /// * accelerated recovery is configured by `UpdateHostedZoneFeatures` alone — no create
+    ///   input carries it — so a zone reports its status exactly once a request has
+    ///   configured the feature on it, and a zone whose accelerated recovery was never
+    ///   configured reports no status for it
     ///   ([`StoredZone::accelerated_recovery_setting_status`]);
     /// * public DNS fallback is "supported only for private hosted zones"
     ///   (`CreateHostedZone$EnablePublicDNSFallback`), so it is the mirror image: every PRIVATE
@@ -1364,9 +1363,10 @@ impl StoredZone {
     /// fails.
     pub fn to_hosted_zone_features(&self) -> HostedZoneFeatures {
         HostedZoneFeatures {
-            // The feature of a PUBLIC hosted zone: the status the zone's own setting leaves it
-            // in, off until a request asks for it, through the one reading every projection of
-            // a zone shares ([`StoredZone::accelerated_recovery_setting_status`]).
+            // The status of the accelerated-recovery setting the zone HOLDS, and no member at
+            // all for a zone no request has configured the feature on, through the one reading
+            // every projection of a zone shares
+            // ([`StoredZone::accelerated_recovery_setting_status`]).
             accelerated_recovery_status: self
                 .accelerated_recovery_setting_status()
                 .map(str::to_string),
@@ -1384,22 +1384,27 @@ impl StoredZone {
     }
 
     /// The `AcceleratedRecoveryStatus` a projection of this zone reports, and `None` for a
-    /// zone the feature does not exist on.
+    /// zone that holds no setting of the feature to report a status OF.
     ///
     /// `HostedZoneFeatures$AcceleratedRecoveryStatus` is "the current status of accelerated
-    /// recovery for the hosted zone", and a PUBLIC hosted zone has the feature whether or not
-    /// anything has configured it: such a zone reports the setting it holds — moving to a
-    /// setting (`ENABLING`/`DISABLING`) or holding the one it was asked for
-    /// (`ENABLED`/`DISABLED`) — and the off status until a request asks for one, which is the
-    /// baseline a caller that enables the feature polls the progression from.
+    /// recovery for the hosted zone": a status of the SETTING the zone holds, which the member
+    /// reports exactly while the zone holds one — moving to a setting
+    /// (`ENABLING`/`DISABLING`) or holding the one it was asked for (`ENABLED`/`DISABLED`).
+    /// The member is optional and the model gives it no default and no initial value, so a
+    /// zone whose accelerated recovery nothing has configured reports NO status for it, which
+    /// is how every zone starts: `CreateHostedZone` carries no accelerated-recovery input, so
+    /// `UpdateHostedZoneFeatures` is the only thing that can give a zone a setting of the
+    /// feature to report. A caller can therefore tell a zone the feature was never configured
+    /// on from one a request settled OFF.
     ///
-    /// A PRIVATE zone reports no status, because the feature does not exist on such a zone: it
-    /// lets a caller "update DNS records in your public hosted zone even when the us-east-1
-    /// region is unavailable" (`UpdateHostedZoneFeatures`), so the update refuses to configure
-    /// it on a private zone and that zone never comes to hold a setting of it.
+    /// A PRIVATE zone never reports a status either, and for the same reason rather than a
+    /// second one: accelerated recovery lets a caller "update DNS records in your public
+    /// hosted zone even when the us-east-1 region is unavailable"
+    /// (`UpdateHostedZoneFeatures`), so the update refuses to configure it on a private zone
+    /// and that zone never comes to hold a setting of it.
     ///
-    /// Being configured OFF and never having been configured are the same thing to the WRITE
-    /// path, which asks only whether the feature is ON
+    /// Reporting no status and being configured OFF are the same thing to the WRITE path,
+    /// which asks only whether the feature is ON
     /// ([`StoredZone::accelerated_recovery_enabled`]): a disable asked for on a zone holding no
     /// setting still changes nothing and is still refused
     /// (`crate::ops::update_hosted_zone_features`).
@@ -1412,14 +1417,9 @@ impl StoredZone {
     /// ([`StoredZone::to_hosted_zone_features`]) alike — so no two readers can disagree
     /// about the setting the zone holds.
     pub fn accelerated_recovery_setting_status(&self) -> Option<&'static str> {
-        if self.private_zone {
-            return None;
-        }
-        Some(
-            self.accelerated_recovery
-                .as_ref()
-                .map_or(ACCELERATED_RECOVERY_DISABLED, AcceleratedRecovery::status),
-        )
+        self.accelerated_recovery
+            .as_ref()
+            .map(AcceleratedRecovery::status)
     }
 
     /// The change-guardrail statuses a projection reports for this zone: one entry per

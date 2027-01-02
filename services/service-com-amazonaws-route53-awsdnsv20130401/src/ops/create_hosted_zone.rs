@@ -680,8 +680,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             zone_signing_key: None,
             delegation_set_id,
             // CreateHostedZone carries no features input, so a zone is created
-            // with accelerated recovery off, which is the status a public zone's
-            // projection then reports
+            // holding no accelerated-recovery setting, and no projection of it
+            // reports a status for the feature
             // (`StoredZone::accelerated_recovery_setting_status`);
             // UpdateHostedZoneFeatures is what configures it afterwards.
             accelerated_recovery: None,

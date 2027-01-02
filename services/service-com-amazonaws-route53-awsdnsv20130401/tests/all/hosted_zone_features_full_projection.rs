@@ -10,10 +10,11 @@
 //! kind of zone decides which of its members exist:
 //!
 //! * `AcceleratedRecoveryStatus` is "the current status of accelerated recovery for the
-//!   hosted zone", and the feature lets a caller "update DNS records in your public hosted
-//!   zone even when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so a
-//!   PUBLIC zone reports it — off until a request asks for it, and the setting an accepted
-//!   request left from then on — while a PRIVATE zone reports no such member;
+//!   hosted zone", the status of a setting only `UpdateHostedZoneFeatures` can establish \u2014 the
+//!   feature lets a caller "update DNS records in your public hosted zone even when the
+//!   us-east-1 region is unavailable" (same operation) \u2014 so a zone reports the member once a
+//!   request has configured the feature on it and no such member before that, a PRIVATE zone
+//!   never, the update refusing to configure it there;
 //! * `PublicDNSFallbackStatus` is the mirror image, the feature being "supported only for
 //!   private hosted zones" (`CreateHostedZone$EnablePublicDNSFallback`);
 //! * `ChangeHistory` carries a `Status` that "Route 53 turns … on or off when the hosted zone
@@ -48,7 +49,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, ACCELERATED_RECOVERY_ENABLED, CHANGE_GUARDRAIL_DISABLED,
+    ACCELERATED_RECOVERY_ENABLED, CHANGE_GUARDRAIL_DISABLED,
     CHANGE_GUARDRAIL_ENABLED, HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
     PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
@@ -127,21 +128,18 @@ impl Row {
         self.tier.unwrap_or(HOSTED_ZONE_TIER_STANDARD)
     }
 
-    /// The `AcceleratedRecoveryStatus` a projection of this zone must report: the feature is a
-    /// PUBLIC zone's, so such a zone reports the setting it holds — off until a request asks
-    /// for one — and a private zone reports no member at all.
+    /// The `AcceleratedRecoveryStatus` a projection of this zone must report: the status of
+    /// the setting the zone HOLDS, so a zone reports the member only once an accepted update
+    /// has configured the feature on it and no member at all before that — a private zone
+    /// never, the update refusing to configure the feature there.
     ///
     /// `configured` is whether the accepted update has run yet, so the create's own answer and
     /// a later read are held to the state of the zone at that moment.
     fn expected_accelerated(&self, configured: bool) -> Option<&'static str> {
-        if self.private {
+        if self.private || !(configured && self.configure_accelerated) {
             return None;
         }
-        Some(if configured && self.configure_accelerated {
-            ACCELERATED_RECOVERY_ENABLED
-        } else {
-            ACCELERATED_RECOVERY_DISABLED
-        })
+        Some(ACCELERATED_RECOVERY_ENABLED)
     }
 
     /// The `PublicDNSFallbackStatus` a projection of this zone must report: the feature is a

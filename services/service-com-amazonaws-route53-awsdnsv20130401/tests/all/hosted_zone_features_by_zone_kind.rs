@@ -8,10 +8,9 @@
 //! Which features a kind of zone has, the service documents per member:
 //!
 //! * accelerated recovery lets a caller "update DNS records in your public hosted zone even
-//!   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), so only a
-//!   PUBLIC zone can be in a state of it — the status an accepted update left, and the off
-//!   status for a zone nothing configured, which is every row of the table below — and a
-//!   private zone reports none at all;
+//!   when the us-east-1 region is unavailable" (`UpdateHostedZoneFeatures`), the only
+//!   operation that can configure it, so a zone reports a status of it only once a request
+//!   has — and no row of the table below configures it, so none of them reports one;
 //! * public DNS fallback retries a name the zone does not answer against public DNS and is
 //!   "supported only for private hosted zones"
 //!   (`CreateHostedZone$EnablePublicDNSFallback`), so every PRIVATE zone reports the status
@@ -46,7 +45,7 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::change_history::{
     CHANGE_HISTORY_DISABLED, CHANGE_HISTORY_ENABLED,
 };
 use service_com_amazonaws_route53_awsdnsv20130401::state::{
-    ACCELERATED_RECOVERY_DISABLED, CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
+    CHANGE_GUARDRAIL_DISABLED, CHANGE_GUARDRAIL_ENABLED,
     HOSTED_ZONE_TIER_ADVANCED, PUBLIC_DNS_FALLBACK_DISABLED, PUBLIC_DNS_FALLBACK_ENABLED,
 };
 
@@ -120,12 +119,13 @@ impl Row {
         })
     }
 
-    /// The accelerated-recovery status every projection of this zone must report: the off
-    /// status on a PUBLIC zone, which HAS the feature and which no row of this table
-    /// configures it on, and nothing at all on a private zone, which the update refuses to
-    /// configure it on.
+    /// The accelerated-recovery status every projection of this zone must report: none at
+    /// all, the member reporting the status of a setting the zone holds and no row of this
+    /// table configuring the feature — on a public zone, which a request could still
+    /// configure it on, as much as on a private one, which the update refuses to configure it
+    /// on.
     fn expected_accelerated(&self) -> Option<&'static str> {
-        (!self.private).then_some(ACCELERATED_RECOVERY_DISABLED)
+        None
     }
 
     /// The Change History status every single-zone projection of this zone must report:
