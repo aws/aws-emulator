@@ -58,7 +58,9 @@
 //!    refusal of the request's shape — the member-constraint walk and the read
 //!    that builds the input alike: an ARN that denotes a principal the caller may
 //!    not pass is `AccessDeniedException` (403), not a shape refusal, whatever
-//!    else the request is short of.
+//!    else the request is short of. Whether the caller may pass it is the IAM
+//!    question `crate::state::pass_role_denial` answers, over the documents in
+//!    force on the principal the request's credential speaks for.
 //! 2. **The modelled input constraints.** A value outside a declared `@pattern`,
 //!    `@length` or `@range`, or a `@required` member absent, is this service's own
 //!    `InvalidRequestException` (400) — the error every operation that can refuse
@@ -234,12 +236,29 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
 /// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
 /// `$envelope` and keyed by its operation shape name — the routing key
 /// `ServerProtocol::routing_key` resolves and the generated table is keyed by.
+///
+/// [`InModelledEnvelope`] is handed the shared engine beside its operation: the
+/// `iam:PassRole` authorization it runs ahead of that operation reads the calling
+/// principal's documents out of the IAM store of the same engine.
+/// [`InNotFoundEnvelope`] decides nothing that reads a store, so it is handed the
+/// operation alone.
 macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $envelope:ident, $($module:ident :: $operation:ident),+ $(,)?) => {
+    ($table:expr, $engine:expr, InModelledEnvelope, $($module:ident :: $operation:ident),+ $(,)?) => {
         $(
             $table.add_operation(
                 stringify!($operation),
-                ::std::boxed::Box::new($envelope::new(
+                ::std::boxed::Box::new(InModelledEnvelope::new(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
+                    ::std::sync::Arc::clone(&$engine),
+                )) as ::std::boxed::Box<dyn ErasedOperation>,
+            );
+        )+
+    };
+    ($table:expr, $engine:expr, InNotFoundEnvelope, $($module:ident :: $operation:ident),+ $(,)?) => {
+        $(
+            $table.add_operation(
+                stringify!($operation),
+                ::std::boxed::Box::new(InNotFoundEnvelope::new(
                     crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
                 )) as ::std::boxed::Box<dyn ErasedOperation>,
             );
@@ -326,20 +345,25 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// re-implemented: a request this wrapper does not refuse is handed to the
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate ->
 /// handle -> serialize, telemetry and every modelled error.
-struct InModelledEnvelope<O> {
+struct InModelledEnvelope<O, Eng> {
     operation: O,
+    /// The shared engine, so the `iam:PassRole` layer can read the calling
+    /// principal's documents out of the IAM store beside this service's own.
+    engine: Arc<Eng>,
 }
 
-impl<O> InModelledEnvelope<O> {
-    /// Wrap one operation, already constructed from the shared engine.
-    fn new(operation: O) -> Self {
-        Self { operation }
+impl<O, Eng> InModelledEnvelope<O, Eng> {
+    /// Wrap one operation, already constructed from the shared engine, and keep that
+    /// same engine for the layer that runs ahead of it.
+    fn new(operation: O, engine: Arc<Eng>) -> Self {
+        Self { operation, engine }
     }
 }
 
-impl<O> ErasedOperation for InModelledEnvelope<O>
+impl<O, Eng> ErasedOperation for InModelledEnvelope<O, Eng>
 where
     O: Operation + ErasedOperation,
+    Eng: Send + Sync + 'static,
 {
     fn run<'r>(
         &'r self,
@@ -351,7 +375,8 @@ where
             // Read the protocol out before the await: `&dyn ErasedServiceDefinition`
             // is not `Sync`, and this future is. The protocol itself is.
             let protocol: &dyn ServerHttpProtocol = svc.definition().protocol();
-            if let Some(refused) = refused_before_handling::<O>(protocol, req) {
+            if let Some(refused) = refused_before_handling::<O, Eng>(&self.engine, protocol, req, ctx)
+            {
                 return refused;
             }
             self.operation.run(svc, req, ctx).await
@@ -489,16 +514,23 @@ where
 /// `RequiredParameters` and `MutuallyExclusiveParameters` members this service's
 /// error declares. Should `Refused` ever grow a structured form, this layer can
 /// be dropped for `override_refusal` and the second walk goes away with it.
-fn refused_before_handling<O: Operation>(
+fn refused_before_handling<O: Operation, Eng: Send + Sync + 'static>(
+    engine: &Eng,
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
+    ctx: &OperationContext<'_>,
 ) -> Option<RtResponse> {
     // Layer 1. Asked of the `ExecutionRoleArn` the REQUEST names, read straight
     // off the request, so it is answered for every request that names one — a
     // request this layer denies is one the caller may not make at all, whatever
     // the rest of its body holds, and so is not reached by the shape refusals
     // that follow.
-    if let Some(denied) = pass_role_denied(protocol, execution_role_arn_named::<O>(protocol, req)) {
+    if let Some(denied) = pass_role_denied(
+        engine,
+        ctx,
+        protocol,
+        execution_role_arn_named::<O>(protocol, req),
+    ) {
         return Some(denied);
     }
     // Layer 2.
@@ -674,11 +706,13 @@ fn upper_camel(segment: &str) -> String {
 /// The `AccessDeniedException` response for the `ExecutionRoleArn` a request
 /// names, when it is one the caller may not pass. `None` when it may be passed,
 /// and when the request names none.
-fn pass_role_denied(
+fn pass_role_denied<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
     protocol: &dyn ServerHttpProtocol,
     execution_role_arn: Option<String>,
 ) -> Option<RtResponse> {
-    let message = crate::state::pass_role_denial(&execution_role_arn?)?;
+    let message = crate::state::pass_role_denial(engine, ctx, &execution_role_arn?)?;
     protocol
         .serialize_error(
             &AccessDeniedException { message },

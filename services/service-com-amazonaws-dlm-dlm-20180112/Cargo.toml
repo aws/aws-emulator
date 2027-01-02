@@ -39,6 +39,12 @@ service-common = { path = "../common" }
 aws-sdk-ssm = { version = "1", default-features = false }
 cron = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# WHO a request speaks for and what the documents in force on it allow: the
+# `iam:PassRole` authorization of an `ExecutionRoleArn` reads the calling
+# principal's role session or access key, its identity-based documents and its
+# permissions boundary out of IAM's own store
+# (`state::passed_execution_role`).
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -52,6 +58,11 @@ hex = { workspace = true }
 # there is nothing to ask about it
 # (`tests/all/execution_handler_document.rs`).
 service-com-amazonaws-ssm-amazonssm = { workspace = true }
+# The token service is mounted beside this service and IAM on one engine in
+# `tests/all/execution_role_pass_role_authorization.rs`: the credential a row
+# calls as is one `AssumeRole` minted, so the session ARN a refusal blames is the
+# one that service reported for it.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # Declares one module per `tests/all/<name>.rs`, so the integration-test target's
 # root lists no suite by hand.
 automod = { workspace = true }

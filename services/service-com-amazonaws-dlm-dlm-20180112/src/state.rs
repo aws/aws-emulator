@@ -523,36 +523,19 @@ pub const ACCESS_DENIED_STATUS: u16 = 403;
 /// the request is made in.
 pub const CROSS_ACCOUNT_PASS_ROLE_DENIED: &str = "Cross-account pass role is not allowed.";
 
-/// Why passing `execution_role_arn` is denied, or `None` when the caller may
-/// pass it.
-///
-/// Amazon Data Lifecycle Manager assumes the role the request names, so every
-/// operation that takes an `ExecutionRoleArn` first authorizes `iam:PassRole`
-/// for it. That authorization is about the role the ARN DENOTES, so it can only
-/// be asked of a value that denotes an IAM principal at all: an
-/// `ExecutionRoleArn` that is not a well-formed IAM ARN is left to the member's
-/// own `@pattern`, which refuses it as a malformed request instead.
-///
-/// Of the IAM ARNs, two cannot be passed: one in another account (Amazon Data
-/// Lifecycle Manager has no cross-account trust), and one that does not denote
-/// a role (a user, a group, an instance profile — `iam:PassRole` has no role to
-/// grant). The account is checked first, which is the order AWS answers in for
-/// an ARN that is both.
-pub fn pass_role_denial(execution_role_arn: &str) -> Option<String> {
-    let (account, resource) = iam_arn_parts(execution_role_arn)?;
-    if account != ::engine::emulator_account_id() {
-        return Some(CROSS_ACCOUNT_PASS_ROLE_DENIED.to_string());
-    }
-    let names_a_role = resource
-        .strip_prefix("role/")
-        .is_some_and(|name| !name.is_empty());
-    if names_a_role {
-        return None;
-    }
-    Some(format!(
-        "The role {execution_role_arn} cannot be passed: it does not identify an IAM role."
-    ))
+/// The denial for an `ExecutionRoleArn` in this account that denotes no IAM role
+/// at all — a user, a group, an instance profile — so there is no role for
+/// `iam:PassRole` to grant.
+fn not_an_iam_role(execution_role_arn: &str) -> String {
+    format!("The role {execution_role_arn} cannot be passed: it does not identify an IAM role.")
 }
+
+/// WHETHER the caller may hand this service the `ExecutionRoleArn` its request
+/// names — the `iam:PassRole` authorization both writers of one take through
+/// [`pass_role_denial`], ahead of every refusal of the request's shape.
+mod passed_execution_role;
+
+pub use passed_execution_role::{pass_role_denial, PASS_ROLE_ACTION, SERVICE_PRINCIPAL};
 
 /// The account id and the resource portion of `arn`, when `arn` is a well-formed
 /// IAM ARN — `arn:<partition>:iam::<account>:<resource>`.
