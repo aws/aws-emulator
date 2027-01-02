@@ -54,6 +54,14 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 //!
+//! # What this front door reports about itself
+//!
+//! A client watching this service reads how long its calls take from the CloudWatch series
+//! this service publishes about the requests it serves ([`request_metrics`]), because no
+//! operation of this model reports a duration. That measurement is taken where every request
+//! passes through, around the layers that serve it, so one observation is one served request
+//! and a refusal observes nothing.
+//!
 //! # Naming the request a response answers
 //!
 //! Every response AWS sends names the request it answered, in the response header this
@@ -107,6 +115,10 @@ pub mod management_events;
 /// Whether IAM lets a request to this service perform the action it asks for: the decision
 /// [`Gated`] takes in front of every handler.
 pub mod authorization;
+
+/// The CloudWatch series this front door publishes about the requests it serves: how long
+/// serving one took, under the workflow definition it addressed and the operation it named.
+pub mod request_metrics;
 
 /// The ONE choice this service makes about how a modelled input-constraint refusal is
 /// worded — the `@pattern` class, stated over the expression alone — delegating every
@@ -314,8 +326,16 @@ fn gated_table<Eng: Send + Sync + 'static>(
                     // response names the request it answered whether the operation served
                     // it, a modelled error came back, a constraint refusal was raised while
                     // it was being served, or the gate refused the caller outright.
-                    Box::new(RequestIdReportingOperation::header(
-                        Gated::<$operation, Eng>::new(Arc::clone(engine)),
+                    // The measurement this front door publishes about the request sits
+                    // OUTSIDE both, so it times the whole of what serving the request took
+                    // and sees the response the caller was actually answered with — which is
+                    // what tells a served request from a refused one.
+                    Box::new(request_metrics::Measured::new(
+                        Arc::clone(engine),
+                        <$operation as Operation>::NAME,
+                        Box::new(RequestIdReportingOperation::header(
+                            Gated::<$operation, Eng>::new(Arc::clone(engine)),
+                        )) as Box<dyn ErasedOperation>,
                     )) as Box<dyn ErasedOperation>,
                 );
             )*

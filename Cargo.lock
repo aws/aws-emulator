@@ -21809,6 +21809,7 @@ dependencies = [
  "http",
  "serde_json",
  "service-com-amazonaws-cloudtrail-cloudtrail-20131101",
+ "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sts-awssecuritytokenservicev20110615",

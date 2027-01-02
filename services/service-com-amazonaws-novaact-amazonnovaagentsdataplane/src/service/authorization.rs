@@ -185,6 +185,34 @@ fn created_definition_name(req: &RtRequest) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The workflow DEFINITION a request addresses, by name, or `None` for a request that
+/// addresses no single definition at all — one that stops at the definition collection (a
+/// listing, a create whose body names none) and one to an operation outside the chain.
+///
+/// The same reading [`judged_resource`] takes the resource half of its decision from — the
+/// first level of [`RESOURCE_CHAIN`] for a request whose URI names it, and the body's
+/// [`NAME_MEMBER`] for the create, whose definition exists only once the call is served — so
+/// the definition a request is judged against and the definition the front door reports that
+/// request under ([`super::request_metrics`]) cannot name two different workflows. The path
+/// label is percent-decoded the way the codec that deserializes the request decodes it, so the
+/// name is the one the handler sees rather than its escaped spelling.
+#[must_use]
+pub(crate) fn addressed_definition_name(operation: &str, req: &RtRequest) -> Option<String> {
+    if operation == CREATE_WORKFLOW_DEFINITION {
+        return created_definition_name(req).filter(|name| !name.is_empty());
+    }
+    let (collection, _) = RESOURCE_CHAIN.first()?;
+    let path = ::service_common::uri_path(req.uri());
+    let mut segments = path.split('/').filter(|segment| !segment.is_empty());
+    if segments.next() != Some(*collection) {
+        return None;
+    }
+    segments
+        .next()
+        .map(::service_common::percent_decode_path_label)
+        .filter(|name| !name.is_empty())
+}
+
 /// The resource part of the ARN a request to `path` addresses: the deepest resource of
 /// [`RESOURCE_CHAIN`] the path names, with [`ANY_RESOURCE`] for a level the path addresses as
 /// a collection. `None` for a path that names no resource of this service's chain at all.

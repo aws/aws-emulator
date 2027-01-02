@@ -38,6 +38,10 @@ service-common = { path = "../common" }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The IAM store, for the identity-based policy documents in force on that principal.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The CloudWatch metric store this front door publishes its own `AWS/NovaAct` series into:
+# the very store `GetMetricStatistics` and `ListMetrics` read, reached through the shared
+# engine, because CloudWatch reserves the `AWS/` namespaces for the services that own them.
+service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
 # Amazon S3 client a `WorkflowExportConfig`'s `s3BucketName` is resolved through: a
 # definition's export destination is read before the definition is stored, and S3 is
 # called over the in-process callback into this same emulator (no network client feature
