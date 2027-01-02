@@ -293,10 +293,12 @@ async fn the_first_check_of_a_registration_comes_one_spacing_into_its_checking()
             row.case, found.spacing
         );
         assert_eq!(
-            into, found.spacing,
-            "case {:?}: expected the first check one spacing of {:?} into the checking, got it \
-             {into:?} in",
-            row.case, found.spacing
+            into,
+            elb::SETTLE_AFTER + found.spacing,
+            "case {:?}: expected the first check one spacing of {:?} past the registration span, \
+             got it {into:?} in",
+            row.case,
+            found.spacing
         );
 
         // And what a client reads before any check has been made is one of the model's two
@@ -355,10 +357,11 @@ async fn checking_that_begins_at_the_attach_owes_its_first_check_one_spacing_aft
         .checks_due_at
         .duration_since(before_attach.registered_at)
         .unwrap_or_default();
+    let owed = elb::SETTLE_AFTER + before_attach.spacing;
     assert_eq!(
-        into, before_attach.spacing,
-        "case {:?}: expected the stored first check one spacing of {:?} past the registration, \
-         got it {into:?} past it",
+        into, owed,
+        "case {:?}: expected the stored first check one spacing of {:?} past the registration \
+         span, {owed:?} past the registration, got it {into:?} past it",
         row.case, before_attach.spacing
     );
 
@@ -371,11 +374,12 @@ async fn checking_that_begins_at_the_attach_owes_its_first_check_one_spacing_aft
     let closed = SystemTime::now();
 
     let found = scheduled(&engine, row.case, &group);
+    let owed = elb::SETTLE_AFTER + found.spacing;
     assert!(
-        found.checks_due_at >= opened + found.spacing
-            && found.checks_due_at <= closed + found.spacing,
-        "case {:?}: expected the first check one spacing of {:?} after the attach, got \
-         {:?} against an attach between {opened:?} and {closed:?}",
+        found.checks_due_at >= opened + owed && found.checks_due_at <= closed + owed,
+        "case {:?}: expected the first check one spacing of {:?} past the registration span after \
+         the attach, {owed:?} after it, got {:?} against an attach between {opened:?} and \
+         {closed:?}",
         row.case,
         found.spacing,
         found.checks_due_at

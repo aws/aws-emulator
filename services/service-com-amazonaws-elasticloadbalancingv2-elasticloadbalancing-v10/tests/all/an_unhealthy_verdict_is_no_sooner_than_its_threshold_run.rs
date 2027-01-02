@@ -118,10 +118,10 @@ const HEALTHY_THRESHOLD: i32 = 2;
 
 /// The spacing one row's checks really come at: the cadence it asked for, at the value its create
 /// carries, held to the widest spacing that still keeps the whole run of checks the verdict is
-/// counted from inside the longest run a client POLLING for that verdict is kept at
-/// (`elb::polled_spacing_ceiling`, read from the crate rather than re-derived) — so a row states
-/// its CONFIGURATION and the floor below is that configuration's own arithmetic at the pace the
-/// run is really made at. A row that asked for no cadence is checked at the span this emulator
+/// counted from inside the span this emulator settles a clock-owed move in
+/// (`elb::spacing_ceiling`, read from the crate rather than re-derived) — so a row states its
+/// CONFIGURATION and the floor below is that configuration's own arithmetic at the pace the run is
+/// really made at. A row that asked for no cadence is checked at the span this emulator
 /// owes a transition of its own in.
 fn effective_spacing(row: &Row) -> Duration {
     if row.interval.is_none() {
@@ -129,7 +129,7 @@ fn effective_spacing(row: &Row) -> Duration {
     }
     let unhealthy = i32::try_from(row.unhealthy_threshold).expect("a threshold fits an i32");
     row.spacing
-        .min(elb::polled_spacing_ceiling(HEALTHY_THRESHOLD, unhealthy))
+        .min(elb::spacing_ceiling(HEALTHY_THRESHOLD, unhealthy))
 }
 
 /// The rows: both configurations the rule crosses — the cadence a group carries and the run its
@@ -313,9 +313,10 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
         register_workload(&engine, row.case, &group, index);
 
         // The schedule the group stored, read before anything is waited for: the checks come at
-        // the cadence this row asked for, and the first of them is owed one such spacing into the
-        // checking rather than at the instant it began (`state::health_check_interval` states what
-        // a group that asked for no cadence at all is checked at).
+        // the cadence this row asked for, and the first of them is owed one such spacing after the
+        // registration itself is in rather than at the instant it was made
+        // (`state::health_check_interval` states what a group that asked for no cadence at all is
+        // checked at).
         let (began, first_due, spacing) = scheduled(&engine, row.case, &group);
         let expected = effective_spacing(row);
         assert_eq!(
@@ -324,10 +325,11 @@ async fn an_unhealthy_verdict_waits_out_the_run_of_checks_its_group_asks_for() {
             row.case
         );
         let into = first_due.duration_since(began).unwrap_or_default();
+        let owed = elb::SETTLE_AFTER + expected;
         assert_eq!(
-            into, expected,
-            "case {:?}: expected the first check one spacing of {expected:?} into the checking, \
-             got it {into:?} in",
+            into, owed,
+            "case {:?}: expected the first check one spacing of {expected:?} past the registration \
+             span, {owed:?} in, got it {into:?} in",
             row.case
         );
         groups.push((row, group));

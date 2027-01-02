@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The TARGET HEALTH state machine of one target group: what `DescribeTargetHealth`
-//! reports for a registration, and the two spans the clock owes it.
+//! reports for a registration, and the spans the clock owes it.
 //!
 //! A registration is not born serving traffic and does not stop serving it the instant a
 //! caller asks: `TargetHealthStateEnum`
 //! (`smithy_query(query="shape",shape="TargetHealthStateEnum")`) names
-//! `initial`/`healthy`/`unhealthy`/`unused`/`draining`/`unavailable`, and
+//! `initial`/`healthy`/`unhealthy`/`unhealthy.draining`/`unused`/`draining`/`unavailable`, and
 //! `TargetHealth$State`'s own documentation gives each of them a reason
-//! (`TargetHealth$Reason`, the `TargetHealthReasonEnum` values quoted below). Two of
+//! (`TargetHealth$Reason`, the `TargetHealthReasonEnum` values quoted below). Three of
 //! those states are TRANSIENT — the clock, not a caller, is what ends them — and this
-//! module is the one place both are decided, so the read that REPORTS a target's health
+//! module is the one place each is decided, so the read that REPORTS a target's health
 //! and the data plane that decides whether a target may be sent a request cannot drift:
 //!
 //! * `initial` — "the load balancer is still sending the target the minimum number of
@@ -24,6 +24,10 @@
 //!   immediately and leaves the target group only once the deregistration delay has
 //!   passed ([`deregistration_delay`]) — the delay the attribute CARRIES, which is what a
 //!   caller wrote and otherwise the documented default a read of the group reports.
+//! * `unhealthy.draining` — the target the checks found unhealthy whose connections the load
+//!   balancer was told to KEEP rather than terminate, for the interval its group carries
+//!   ([`unhealthy_draining_interval`]); past that interval it is the plain `unhealthy` its own
+//!   checks decided ([`UNHEALTHY_DRAINING_STATE`]).
 //!
 //! Past the registration span the state is the one the CHECKS reached, never a constant:
 //! `unhealthy` once the group's `UnhealthyThresholdCount` consecutive checks failed, and the
@@ -32,20 +36,16 @@
 //! failed without reaching that threshold. `healthy` is a finding of the checks, so a
 //! registration none of them has been made of is one whose health the load balancer has not
 //! determined yet, and one whose checks are failing is never reported healthy on the way to its
-//! verdict. The first check is owed one of this group's check spacings after checking begins
-//! ([`first_check_due_at`]) and every later one comes one spacing after the last
+//! verdict. Both of those verdicts are moves only the CLOCK makes, and a move this emulator owes
+//! on its own clock is owed inside one transient span of its own ([`MAX_VERDICT_RUN`]), so the
+//! whole RUN of checks either threshold counts is paced to land inside that span whatever cadence
+//! the group carries: the first check is owed one of this group's check spacings after checking
+//! begins ([`first_check_due_at`]), every later one comes one spacing after the last
 //! ([`health_check_interval`]), and that spacing is the cadence the caller asked for — the
-//! group's own `HealthCheckIntervalSeconds`, kept at the value the request carries for as long as
-//! the whole run those checks make up is one a client polling for the verdict can reach
-//! ([`MAX_POLLED_VERDICT_RUN`]) — so the run of consecutive checks a verdict takes takes that many
-//! of those spans: a client that configured two consecutive failures ten seconds apart is told its
-//! target is unhealthy twenty seconds into the checking, and no sooner. A configuration whose run
-//! would outlast that ceiling is checked at the widest spacing that keeps the run inside it, which
-//! keeps the run's SHAPE — the checks one spacing apart, the verdict as many of them as the
-//! threshold counts — and only paces it.
-//! A group no caller wrote a cadence on settles at the emulator's own transient span instead
-//! ([`health_check_interval`] says why the two are not the same span, and [`MAX_VERDICT_RUN`]
-//! bounds that group's run alone). WHY those checks failed
+//! group's own `HealthCheckIntervalSeconds` — held to the widest one that still keeps the run
+//! inside that span ([`spacing_ceiling`]). Pacing keeps the run's SHAPE — the checks one spacing
+//! apart, the verdict as many of them as the threshold counts, the transient `initial` reported
+//! while it is being made — and only that. WHY those checks failed
 //! is reported with the verdict ([`CheckFailure`]): a check the target answered with a status
 //! its group's `Matcher` does not accept is the model's own `Target.ResponseCodeMismatch`, one
 //! that came back with an error or with an answer that is no response at all is its
@@ -87,7 +87,7 @@ use super::target_servers::INSTANCE_TARGET_TYPE;
 use super::{
     member_stated, target_group_attribute, targets_per_target_group, GuardingGroups,
     LoadBalancerFamily, RegisteredTarget, TargetGroupRecord, TargetKey, LAMBDA_TARGET_TYPE,
-    LOAD_BALANCER_TARGET_TYPE, SETTLE_AFTER,
+    LOAD_BALANCER_TARGET_TYPE, SETTLE_AFTER, UNHEALTHY_DRAINING_INTERVAL,
 };
 
 /// The target group attribute that holds how long a deregistering target drains, from
@@ -167,23 +167,23 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
 /// is no such ask — it is a default a read answers — so a group that asked for none is checked at
 /// the emulator's own transient span.
 ///
-/// KEPT at the value the request carries for as long as the whole run those checks make up is
-/// one a client POLLING for the verdict can reach ([`polled_spacing_ceiling`]): the cadence is a
-/// duration the CALLER configured, and the run of checks a verdict is counted from is that many
+/// KEPT at the value the request carries for as long as the whole run those checks make up lands
+/// inside the span this emulator owes a clock-driven move in ([`spacing_ceiling`]): the cadence is
+/// a duration the CALLER configured, and the run of checks a verdict is counted from is that many
 /// of them, so a client that sized its threshold and its grace period around that number observes
 /// that window rather than a verdict reported out of a single probe. Past that ceiling the
-/// spacing is the widest one that still keeps the whole run inside the span this emulator holds a
-/// polling client at: the verdict is a move only the CLOCK makes, and a move this emulator owes on
-/// its own clock is owed inside a span of its own choosing, whatever the minutes the real service
-/// spends on it — a run no poll loop outlasts is a state a client never reads at all, which is
-/// worse than one reached sooner than the configuration's arithmetic. What the ceiling never
-/// shortens is the SHAPE of the run: the checks still come one spacing apart and the verdict still
-/// takes as many of them as the threshold counts, so the transient `initial` and the order of the
-/// states are what the configuration asks for.
+/// spacing is the widest one that still keeps the whole run inside that span: the verdict is a
+/// move only the CLOCK makes, and a move this emulator owes on its own clock is owed inside a span
+/// of its own choosing, whatever the minutes the real service spends on it — a run no poll loop
+/// outlasts is a state a client never reads at all, which is worse than one reached sooner than
+/// the configuration's arithmetic. What the ceiling never shortens is the SHAPE of the run: the
+/// checks still come one spacing apart and the verdict still takes as many of them as the
+/// threshold counts, so the transient `initial` and the order of the states are what the
+/// configuration asks for.
 /// A group that asked for NO cadence is waiting on no such number at all: the value its create
 /// materialised is the documented default a read answers rather than a duration a client asked
 /// to wait out, so its checks come at the span this emulator owes a transition of its own in,
-/// held so the whole run its thresholds count still fits one such span ([`spacing_ceiling`]).
+/// held so the whole run its thresholds count still fits one such span the same way.
 ///
 /// Read through the member's own documented range ("the range is 5-300 seconds") for the reason
 /// the spans beside it are: the span is arithmetic on the clock, so it is held to what a target
@@ -196,38 +196,39 @@ pub fn deregistration_delay(group: &TargetGroupRecord) -> Duration {
 /// `HealthyThresholdCount` takes — each one a step the clock owes after the one before it: what
 /// this span decides is how far apart those steps are, never how many of them a verdict takes.
 pub fn health_check_interval(group: &TargetGroupRecord) -> Duration {
+    let ceiling = spacing_ceiling(
+        group.health_check.healthy_threshold,
+        group.health_check.unhealthy_threshold,
+    );
     if !group.health_check.interval_asked_for {
-        return SETTLE_AFTER.min(spacing_ceiling(
-            group.health_check.healthy_threshold,
-            group.health_check.unhealthy_threshold,
-        ));
+        return SETTLE_AFTER.min(ceiling);
     }
     let configured = group.health_check.interval_seconds.clamp(
         MIN_HEALTH_CHECK_INTERVAL_SECONDS,
         MAX_HEALTH_CHECK_INTERVAL_SECONDS,
     );
-    Duration::from_secs(configured.unsigned_abs().into()).min(polled_spacing_ceiling(
-        group.health_check.healthy_threshold,
-        group.health_check.unhealthy_threshold,
-    ))
+    Duration::from_secs(configured.unsigned_abs().into()).min(ceiling)
 }
 
-/// How long the whole RUN of checks a verdict is counted from takes for a target group NO caller
-/// asked a cadence of: the span this emulator owes a clock-owed move in, measured over the run
-/// rather than over one check of it.
+/// How long the whole RUN of checks a verdict is counted from may take: the span this emulator
+/// owes a clock-owed move in, measured over the run rather than over one check of it.
 ///
 /// A CHOSEN span, exactly as the transient spans beside it are ([`SETTLE_AFTER`]), and it bounds
-/// ONLY the group that asked for no cadence: such a group is waiting on no number of its own — the
-/// value its create materialised is the documented default a read answers — so the run its
-/// thresholds count is a move this emulator makes on its own clock, and a client polling
-/// `DescribeTargetHealth` for it has to see the verdict arrive inside one poll loop. A group that
-/// DID ask for a cadence is checked at it ([`health_check_interval`]) up to the wider ceiling a
-/// run a client polls for is held to ([`MAX_POLLED_VERDICT_RUN`]).
+/// EVERY group's run, whatever cadence that group carries. Both verdicts — the `unhealthy` a run
+/// of `UnhealthyThresholdCount` failures decides and the `healthy` a run of
+/// `HealthyThresholdCount` successes gives back — are moves only the clock makes, so each of them
+/// is a move this emulator owes inside one span of its own, and a client polling
+/// `DescribeTargetHealth` has to see the verdict arrive inside one poll loop. A group that asked
+/// for a cadence is checked at it ([`health_check_interval`]) wherever that cadence keeps the run
+/// inside this span, and at the widest spacing that does where it would not: a run no poll loop
+/// outlasts is a verdict no client ever reads — neither the condemnation of a target that stopped
+/// serving nor the return to service of one that is serving again.
 ///
-/// The run is `HealthyThresholdCount`/`UnhealthyThresholdCount` checks, each its own step, so the
-/// step this leaves is that same fraction of it ([`spacing_ceiling`]) — a few hundred milliseconds
-/// for the two to ten checks the thresholds admit, which is still long enough to be seen. What
-/// the run has to outlast is the GAP BETWEEN TWO POLLS of the client waiting on it: the first
+/// The run is `HealthyThresholdCount`/`UnhealthyThresholdCount` checks, each its own step, and the
+/// client waiting on it may arrive one step before the first of them, so the step this leaves is
+/// that fraction of it ([`spacing_ceiling`]) — a few hundred milliseconds for the two to ten
+/// checks the thresholds admit, which is still long enough to be seen. What the run has to outlast
+/// is the GAP BETWEEN TWO POLLS of the client waiting on it: the first
 /// check of a registration is owed one spacing into its checking ([`first_check_due_at`]), so a
 /// caller reading `DescribeTargetHealth` straight after the call that began the checking is
 /// answered the `initial` the verdict was reached from — the floor the crate's own
@@ -236,12 +237,17 @@ pub const MAX_VERDICT_RUN: Duration = Duration::from_secs(3);
 
 /// The longest spacing that keeps the whole run of checks a verdict takes inside
 /// [`MAX_VERDICT_RUN`] for a group carrying `healthy_threshold` and `unhealthy_threshold`: that
-/// span over the number of checks the LONGER of the two counts, since that is the run a client
-/// may be waiting on.
+/// span over the number of checks the LONGER of the two counts, plus the one more spacing the
+/// registration may still be waiting out when the condition those checks are about CHANGES.
 ///
-/// Read for the group that asked for NO cadence alone ([`health_check_interval`]), which is the
-/// only one whose run this emulator spaces out of its own clock entirely; a group that asked for
-/// one is held to the wider [`polled_spacing_ceiling`] instead.
+/// A client observes the move from the instant the thing behind the target started or stopped
+/// answering, which is up to one spacing before the first check that can see it, so the run it
+/// waits out is that wait followed by the threshold's own checks — and it is THAT whole move the
+/// span above bounds.
+///
+/// Read for every group ([`health_check_interval`]): the one whose create asked for no cadence is
+/// spaced out of this emulator's own clock entirely, and the one that asked for a cadence keeps it
+/// wherever it is no wider than this.
 ///
 /// A threshold of no checks at all counts as one, so the division is always of a run that has
 /// at least one step in it.
@@ -251,52 +257,10 @@ pub const MAX_VERDICT_RUN: Duration = Duration::from_secs(3);
 /// the handler and every check of it.
 #[must_use]
 pub fn spacing_ceiling(healthy_threshold: i32, unhealthy_threshold: i32) -> Duration {
-    let checks = healthy_threshold.max(unhealthy_threshold);
-    MAX_VERDICT_RUN / u32::try_from(checks).unwrap_or(1).max(1)
-}
-
-/// How long the whole RUN of checks a verdict is counted from may take for a target group whose
-/// create DID ask for a cadence: the longest this emulator holds a client POLLING
-/// `DescribeTargetHealth` for that verdict.
-///
-/// A CHOSEN span, as every span this emulator owes a clock-owed move in is, and a WIDER one than
-/// the run of a group that asked for nothing ([`MAX_VERDICT_RUN`]), because this run is one a
-/// caller's own configuration gave a shape to and that shape has to stay observable. Both of its
-/// bounds are about what a client can SEE:
-///
-/// * below, it has to leave the run long enough to be made one check at a time — a handful of
-///   seconds across the two to ten checks the thresholds admit, so the transient `initial` a
-///   registration is reported in while the run is being made is a state a client really reads,
-///   and a verdict is never the finding of a single probe;
-/// * above, the whole run has to end inside the wait a client driving a deployment gives it. Such
-///   a client registers its targets and then polls this one read for the verdict before it does
-///   anything else, and a run that outlasts its poll loop is a verdict it never reads at all —
-///   the state stays transient for as long as the client is willing to look, which is worse than
-///   a verdict reached sooner than the configured arithmetic says.
-///
-/// Above this ceiling a group's checks come at the widest spacing that still keeps its whole run
-/// inside it ([`polled_spacing_ceiling`]); at or below it the cadence the caller configured is the
-/// spacing, untouched. What a READ reports for `HealthCheckIntervalSeconds` is untouched either
-/// way: the ceiling paces the checks, it does not rewrite the configuration.
-pub const MAX_POLLED_VERDICT_RUN: Duration = Duration::from_secs(15);
-
-/// The longest spacing that keeps the whole run of checks a verdict takes inside
-/// [`MAX_POLLED_VERDICT_RUN`] for a group carrying `healthy_threshold` and
-/// `unhealthy_threshold`: that span over the number of checks the LONGER of the two counts, since
-/// that is the run a client may be waiting on.
-///
-/// Read for the group whose create ASKED for a cadence ([`health_check_interval`]), which keeps
-/// that cadence wherever it is no wider than this.
-///
-/// A threshold of no checks at all counts as one, so the division is always of a run that has at
-/// least one step in it.
-///
-/// `pub` for the same reason [`spacing_ceiling`] is: one statement of the arithmetic serves the
-/// handler and every suite that asserts the schedule a group carries.
-#[must_use]
-pub fn polled_spacing_ceiling(healthy_threshold: i32, unhealthy_threshold: i32) -> Duration {
-    let checks = healthy_threshold.max(unhealthy_threshold);
-    MAX_POLLED_VERDICT_RUN / u32::try_from(checks).unwrap_or(1).max(1)
+    let checks = u32::try_from(healthy_threshold.max(unhealthy_threshold))
+        .unwrap_or(1)
+        .max(1);
+    MAX_VERDICT_RUN / checks.saturating_add(1)
 }
 
 /// The shortest cadence `HealthCheckIntervalSeconds` may be written at ("the range is 5-300
@@ -306,8 +270,9 @@ pub(super) const MIN_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 5;
 /// The longest cadence that member may be written at; see [`MIN_HEALTH_CHECK_INTERVAL_SECONDS`].
 pub(super) const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 
-/// When the FIRST health check of a registration whose health checking begins at `now` comes
-/// due: one spacing of this group's checks after it ([`health_check_interval`]).
+/// When the FIRST health check of a registration made at `now` comes due: one spacing of this
+/// group's checks ([`health_check_interval`]) after the registration itself is in, which is the
+/// span this emulator settles that registration in ([`SETTLE_AFTER`]).
 ///
 /// A registration is no FINDING about itself. `UnhealthyThresholdCount` is "the number of
 /// consecutive health check failures required before considering a target unhealthy",
@@ -319,12 +284,22 @@ pub(super) const MAX_HEALTH_CHECK_INTERVAL_SECONDS: i32 = 300;
 /// put the whole run one span early and report a verdict in less time than the checks it is
 /// counted from could have been made in.
 ///
+/// And the checking itself begins once the REGISTRATION is in: `TargetHealth$Reason` gives the
+/// transient state two reasons in order — "`Elb.RegistrationInProgress` - The target is in the
+/// process of being registered with the load balancer", and then "`Elb.InitialHealthChecking` -
+/// The load balancer is still sending the target the minimum number of health checks required to
+/// determine its health status" — so a target is being registered before it is one the load
+/// balancer is still checking, and the run of checks starts from the end of that span rather than
+/// from inside it. That is what makes both reasons a state a client polling this read really
+/// reads, in the order the model lists them, rather than one run that ends before the
+/// registration does.
+///
 /// Until a check has been made the state is the `initial` the model words as the load balancer
 /// still sending "the minimum number of health checks required to determine its health status"
 /// ([`INITIAL_HEALTH_CHECKING`]), which is what a registration is reported in while that run is
 /// being made.
 pub fn first_check_due_at(group: &TargetGroupRecord, now: SystemTime) -> SystemTime {
-    due_at(now, health_check_interval(group))
+    due_at(now, SETTLE_AFTER.saturating_add(health_check_interval(group)))
 }
 
 /// How long one health check of a registration of `group` waits for an answer: the group's own
@@ -376,10 +351,27 @@ const DRAINING: (&str, &str, &str) = (
     "Target.DeregistrationInProgress",
     "Target deregistration is in progress",
 );
+/// The registration of a target group NOTHING forwards to: `TargetHealth$Reason` gives
+/// `Target.NotInUse` two causes — "the target group is not used by any load balancer **or** the
+/// target is in an Availability Zone that is not enabled for its load balancer" — and Elastic Load
+/// Balancing words a description for each of them. This one is the description of the first: the
+/// whole sentence is fixed text about the WIRING of the group, carrying no value from the request.
 const UNUSED_NOT_IN_USE: (&str, &str, &str) = (
     "unused",
     "Target.NotInUse",
     "Target group is not configured to receive traffic from the load balancer",
+);
+/// The registration of a target group a load balancer DOES forward to, in an Availability Zone
+/// that load balancer has not enabled: the second cause the same reason names, under the
+/// description Elastic Load Balancing words THAT cause with.
+///
+/// The same state and the same reason code as the cause above — only the description tells the two
+/// apart — because the two causes need opposite remedies: the group is wired to nothing, or the
+/// group is wired and the zone the target sits in is not one of the load balancer's.
+const UNUSED_ZONE_NOT_ENABLED: (&str, &str, &str) = (
+    "unused",
+    "Target.NotInUse",
+    "Target is in an Availability Zone that is not enabled for the load balancer",
 );
 const UNUSED_NOT_REGISTERED: (&str, &str, &str) = (
     "unused",
@@ -446,9 +438,19 @@ const RESPONSE_CODE_MISMATCH_REASON: &str = "Target.ResponseCodeMismatch";
 
 /// How that reason is DESCRIBED: the codes the checks were answered with, which is what the
 /// load balancer observed about the mismatch — the status the target really answered, never a
-/// constant.
-fn response_code_mismatch_description(status: u16) -> String {
-    format!("Health checks failed with these codes: [{status}]")
+/// constant — after the fixed text "Health checks failed with these codes: ".
+///
+/// HOW those codes are rendered is the publishing family's own, the way the reason itself is
+/// ([`mismatch_report`]): an Application Load Balancer publishes the observed codes as a
+/// bracketed list, and a Gateway Load Balancer publishes them bare. Recorded behaviour for both
+/// wordings, which is why the rendering is read off the family rather than fixed for all of them:
+/// a runbook matching the text of a gateway appliance's failure has to find a code there and not a
+/// list.
+fn response_code_mismatch_description(family: LoadBalancerFamily, status: u16) -> String {
+    match family {
+        LoadBalancerFamily::Gateway => format!("Health checks failed with these codes: {status}"),
+        _ => format!("Health checks failed with these codes: [{status}]"),
+    }
 }
 
 /// What one health check of a registration FOUND, as the load balancer performing it reports
@@ -558,7 +560,7 @@ fn mismatch_report(family: LoadBalancerFamily, status: u16) -> TargetHealth {
         LoadBalancerFamily::Application | LoadBalancerFamily::Gateway => TargetHealth {
             state: Some(UNHEALTHY_STATE.to_string()),
             reason: Some(RESPONSE_CODE_MISMATCH_REASON.to_string()),
-            description: Some(response_code_mismatch_description(status)),
+            description: Some(response_code_mismatch_description(family, status)),
         },
     }
 }
@@ -606,6 +608,58 @@ pub const HEALTHY_STATE: &str = "healthy";
 /// The `TargetHealthStateEnum` value of a registration whose health checks the load balancer
 /// could not get an answer to.
 pub const UNHEALTHY_STATE: &str = "unhealthy";
+
+/// The `TargetHealthStateEnum` value of a registration the checks found unhealthy whose
+/// connections the load balancer is still draining
+/// (`smithy_query(query="shape",shape="TargetHealthStateEnum")`).
+///
+/// A Network Load Balancer is the family whose target groups carry what to do with the
+/// connections held to an unhealthy target, and a group told NOT to terminate them keeps them for
+/// the interval it carries ([`unhealthy_draining_interval`]): over that interval the target is
+/// one the load balancer has found unhealthy AND still has traffic on, which is this state, and
+/// past it the target is reported as the plain `unhealthy` the verdict is. Every group but that
+/// one terminates the connections at the verdict, so its unhealthy target is never in this state
+/// at all.
+pub const UNHEALTHY_DRAINING_STATE: &str = "unhealthy.draining";
+
+/// How long an `unhealthy` registration of `group` keeps being reported as one whose connections
+/// are draining before it is reported plainly unhealthy: the value a caller WROTE for
+/// [`UNHEALTHY_DRAINING_INTERVAL`] — "the amount of time for Elastic Load Balancing to wait
+/// before changing the state of an unhealthy target from `unhealthy.draining` to `unhealthy`".
+///
+/// A DURATION the caller configured, so it keeps the value the attribute reports, the same
+/// reading [`deregistration_delay`] makes of the drain a deregistration waits out — and BOUNDED
+/// by the attribute's own documented range for the same reason: the span is arithmetic on the
+/// clock.
+///
+/// No time at all for the group the attribute does not apply to and for the group no caller wrote
+/// it on: the figure the collection reports for it is a zero, and the documented default is the
+/// attribute switched OFF ("the default value is 0 seconds"), so such a group terminates the
+/// connections at the verdict rather than holding them for a span nobody asked for. That is a
+/// different reading from the drain of a deregistration, which has a documented default that is
+/// not zero.
+fn unhealthy_draining_interval(group: &TargetGroupRecord) -> Duration {
+    let Some(spec) = target_group_attribute(UNHEALTHY_DRAINING_INTERVAL) else {
+        return Duration::ZERO;
+    };
+    if !spec.applies_to(group) {
+        return Duration::ZERO;
+    }
+    let Some(carried) = group.written_attribute(UNHEALTHY_DRAINING_INTERVAL) else {
+        return Duration::ZERO;
+    };
+    let ceiling = spec
+        .domain
+        .integer_ceiling()
+        .and_then(|ceiling| u64::try_from(ceiling).ok());
+    carried
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map_or(Duration::ZERO, |seconds| {
+            Duration::from_secs(ceiling.map_or(seconds, |ceiling| seconds.min(ceiling)))
+        })
+}
 
 /// The `TargetHealthStateEnum` value of a registration whose health the load balancer has NOT
 /// determined yet: the one it reports both while the registration is coming up and while its
@@ -662,6 +716,15 @@ pub struct TargetProbe {
     /// condition that reached it for as long as it stands; a later failing check replaces it,
     /// because the reason reported is the one the checks last found.
     failed_with: Option<CheckFailure>,
+    /// The instant the verdict these checks reached BECAME `unhealthy`, and `None` while the
+    /// verdict is anything else.
+    ///
+    /// What the load balancer does with the connections it holds to such a target is a span of
+    /// its own ([`unhealthy_draining_interval`]), measured from the instant the verdict turned —
+    /// so the instant is the checks' own fact and is kept for as long as that verdict stands: a
+    /// later failing check does not restart the span, and a verdict that moves off `unhealthy`
+    /// clears it.
+    unhealthy_since: Option<SystemTime>,
 }
 
 impl TargetProbe {
@@ -680,8 +743,8 @@ impl TargetProbe {
         }
     }
 
-    /// Fold one check's observation into the verdict: `observed` is what the check found, and
-    /// the two thresholds are the target group's own.
+    /// Fold one check's observation into the verdict: `observed` is what the check found, `now`
+    /// the instant that check was made at, and the two thresholds are the target group's own.
     ///
     /// A threshold the group reports as less than one still takes one check, so a verdict is
     /// never reached by no check at all.
@@ -690,6 +753,7 @@ impl TargetProbe {
         observed: Observed,
         healthy_threshold: i32,
         unhealthy_threshold: i32,
+        now: SystemTime,
     ) {
         self.saw(observed);
         let threshold = |configured: i32| configured.max(1).unsigned_abs();
@@ -707,6 +771,20 @@ impl TargetProbe {
                 self.verdict = Some(false);
             }
         }
+        // Since WHEN the verdict has been `unhealthy`, which is what the span the load balancer
+        // holds its connections to such a target for is measured from: the instant it turned,
+        // kept for as long as it stands ([`Self::unhealthy_since`]).
+        self.unhealthy_since = match (self.verdict, self.unhealthy_since) {
+            (Some(false), Some(since)) => Some(since),
+            (Some(false), None) => Some(now),
+            _ => None,
+        };
+    }
+
+    /// The instant the verdict these checks reached became `unhealthy`, and `None` while it is
+    /// not that verdict.
+    pub fn unhealthy_since(&self) -> Option<SystemTime> {
+        self.unhealthy_since
     }
 
     /// Whether the checks have decided this registration is unhealthy.
@@ -1091,9 +1169,12 @@ impl TargetGroupRecord {
             return;
         };
         if due {
-            target
-                .probe
-                .counted(observed, healthy_threshold, unhealthy_threshold);
+            target.probe.counted(
+                observed,
+                healthy_threshold,
+                unhealthy_threshold,
+                now,
+            );
         } else {
             target.probe.saw(observed);
         }
@@ -1379,11 +1460,13 @@ impl TargetGroupRecord {
         }
         if !self.serves_the_zone_of(target) {
             // Nothing routes to the zone this registration sits in, so no load balancer node
-            // reaches it and none health-checks it: the same `unused` the reason above words,
-            // which the model gives both readings of ("the target group is not used by any
-            // load balancer OR the target is in an Availability Zone that is not enabled for
-            // its load balancer").
-            return reported(UNUSED_NOT_IN_USE);
+            // reaches it and none health-checks it: the same `unused` and the same reason code as
+            // the group nothing forwards to, which the model gives both readings of ("the target
+            // group is not used by any load balancer OR the target is in an Availability Zone that
+            // is not enabled for its load balancer") — under the description Elastic Load Balancing
+            // words THIS reading with, because a load balancer does forward to the group and what
+            // the client has to act on is the zone ([`UNUSED_ZONE_NOT_ENABLED`]).
+            return reported(UNUSED_ZONE_NOT_ENABLED);
         }
         if !self.health_check.enabled {
             return reported(UNAVAILABLE);
@@ -1398,11 +1481,16 @@ impl TargetGroupRecord {
             // an answer the group's success criterion rejects, a check that came back with no
             // response, or a check nothing answered at all, which the family making the checks
             // of this group words as its own ([`unhealthy_report`]).
-            return unhealthy_report(
+            let report = unhealthy_report(
                 target.probe.failed_with(),
                 self.family(),
                 self.health_check_is_http(),
             );
+            // And while the group is one that keeps the connections it holds to such a target,
+            // the state is the one the model gives a target that is unhealthy with traffic still
+            // on it, until the interval the group carries has passed since the verdict turned
+            // ([`UNHEALTHY_DRAINING_STATE`]).
+            return self.draining_unhealthy(target, report, now);
         }
         if target.probe.is_undetermined() {
             // The load balancer has not determined this registration's health: no check of it
@@ -1420,6 +1508,43 @@ impl TargetGroupRecord {
             state: Some(HEALTHY_STATE.to_string()),
             reason: None,
             description: None,
+        }
+    }
+
+    /// The `unhealthy` verdict `report` words, as the state a target whose connections this
+    /// group is still DRAINING is reported in.
+    ///
+    /// The reason and the description are the verdict's own either way — they are what the checks
+    /// found — and only the state differs: a target group told to keep the connections it holds
+    /// to an unhealthy target keeps them for the interval it carries
+    /// ([`unhealthy_draining_interval`]), and over that interval the target is reported as one
+    /// that is unhealthy with traffic still on it ([`UNHEALTHY_DRAINING_STATE`]). Past the
+    /// interval, and for every group that carries none, the state is the plain `unhealthy` the
+    /// verdict is.
+    ///
+    /// The interval is measured from the instant the verdict TURNED unhealthy
+    /// ([`TargetProbe::unhealthy_since`]), which is a fact of the checks: a registration whose
+    /// checks go on failing does not restart it, and one whose checks bring it back out of the
+    /// verdict leaves the state behind with the verdict.
+    fn draining_unhealthy(
+        &self,
+        target: &RegisteredTarget,
+        report: TargetHealth,
+        now: SystemTime,
+    ) -> TargetHealth {
+        let interval = unhealthy_draining_interval(self);
+        if interval.is_zero() {
+            return report;
+        }
+        let Some(since) = target.probe.unhealthy_since() else {
+            return report;
+        };
+        if now >= due_at(since, interval) {
+            return report;
+        }
+        TargetHealth {
+            state: Some(UNHEALTHY_DRAINING_STATE.to_string()),
+            ..report
         }
     }
 
@@ -1534,13 +1659,12 @@ mod tests {
     /// `HealthCheckIntervalSeconds`, at the value the request carries — bounded by
     /// that member's published range, so a figure no write of it could have stored is checked at
     /// the shortest spacing it admits, and held to the widest spacing that still keeps the whole
-    /// run of checks either threshold counts inside the longest such run a client POLLING for the
-    /// verdict is held at ([`MAX_POLLED_VERDICT_RUN`], shared out over that run by
-    /// [`polled_spacing_ceiling`]): a run no poll loop outlasts is a verdict a client never reads.
-    /// Only a group that asked for NO cadence is checked at a span of this
-    /// emulator's own transient move — the span it settles a transition of its own in, held so the
-    /// whole run still fits one such span ([`MAX_VERDICT_RUN`]) — the default the create
-    /// materialised being a value a read answers rather than a duration a client is waiting on.
+    /// run of checks either threshold counts inside the span this emulator settles a clock-owed
+    /// move in ([`MAX_VERDICT_RUN`], shared out over that run by [`spacing_ceiling`]): a run no
+    /// poll loop outlasts is a verdict a client never reads. A group that asked for NO cadence is
+    /// waiting on no number of its own — the default the create materialised being a value a read
+    /// answers rather than a duration a client is waiting on — so it is checked at the span this
+    /// emulator settles a transition of its own in, held under that same ceiling.
     /// The FIRST of those checks is owed one such spacing into
     /// the checking and never at the instant it begins, so a caller acting straight after the
     /// call that began it still reads the transient state.
@@ -1553,85 +1677,85 @@ mod tests {
     /// how wide each of them may be.
     #[test]
     fn the_checks_are_spaced_by_the_cadence_the_caller_asked_for() {
-        /// One second of a cadence a caller asked for, as the spacing the rule gives it.
-        const SECOND: Duration = Duration::from_secs(1);
         let rows: [CadenceCase; 14] = [
-            // The rows whose configured cadence would carry the run past the ceiling are checked
-            // at the widest spacing that keeps it inside, which is that ceiling over the checks
-            // the longer threshold counts ([`polled_spacing_ceiling`]).
+            // Every row's configured cadence would carry the run past the ceiling — the shortest
+            // the member admits is already wider than the whole span a clock-owed move is settled
+            // in — so each is checked at the widest spacing that keeps the run inside it, which is
+            // that span over the checks the longer threshold counts and the one more spacing a
+            // client may arrive on ([`spacing_ceiling`]).
             (
                 "the documented default cadence at the documented default thresholds",
                 Some(30),
                 (5, 2),
-                MAX_POLLED_VERDICT_RUN / 5,
+                MAX_VERDICT_RUN / 6,
             ),
             (
                 "the documented default cadence at the fewest checks either threshold asks for",
                 Some(30),
                 (2, 2),
-                MAX_POLLED_VERDICT_RUN / 2,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "the shortest cadence the member admits, at the fewest failing checks the \
                  threshold asks for",
                 Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, 2),
-                SECOND * 5,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "the shortest cadence the member admits, at the most failing checks the \
                  threshold admits",
                 Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                MAX_POLLED_VERDICT_RUN / 10,
+                MAX_VERDICT_RUN / 11,
             ),
             (
                 "a ten-second cadence at the fewest failing checks the threshold asks for",
                 Some(10),
                 (2, 2),
-                MAX_POLLED_VERDICT_RUN / 2,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "the longest cadence the member admits",
                 Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS),
                 (2, 2),
-                MAX_POLLED_VERDICT_RUN / 2,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "one second under the shortest, held to the shortest the member admits",
                 Some(MIN_HEALTH_CHECK_INTERVAL_SECONDS - 1),
                 (2, 2),
-                SECOND * 5,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "one second over the longest, held to the longest the member admits",
                 Some(MAX_HEALTH_CHECK_INTERVAL_SECONDS + 1),
                 (5, 2),
-                MAX_POLLED_VERDICT_RUN / 5,
+                MAX_VERDICT_RUN / 6,
             ),
             (
                 "a twenty-second cadence at the most failing checks the threshold admits",
                 Some(20),
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                MAX_POLLED_VERDICT_RUN / 10,
+                MAX_VERDICT_RUN / 11,
             ),
             (
                 "a cadence of no time at all",
                 Some(0),
                 (2, 2),
-                SECOND * 5,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "a cadence no write could have stored",
                 Some(-7),
                 (2, 2),
-                SECOND * 5,
+                MAX_VERDICT_RUN / 3,
             ),
             (
                 "a threshold no write could have stored",
                 Some(30),
                 (0, -3),
-                MAX_POLLED_VERDICT_RUN,
+                MAX_VERDICT_RUN / 2,
             ),
             // The two rows no caller asked a cadence of: the value the create materialised is
             // the documented default, and the checks come at the span this emulator owes a
@@ -1646,7 +1770,7 @@ mod tests {
                 "no cadence asked for, at the most failing checks the threshold admits",
                 None,
                 (2, MAX_HEALTH_CHECK_THRESHOLD_COUNT),
-                MAX_VERDICT_RUN / 10,
+                MAX_VERDICT_RUN / 11,
             ),
         ];
         for (case, asked_for, (healthy, unhealthy), expected) in rows {
@@ -1662,18 +1786,20 @@ mod tests {
                 interval, expected,
                 "case {case:?}: expected the checks {expected:?} apart, got {interval:?}"
             );
-            // The FIRST of them is owed one spacing into the checking, and never at the instant
-            // checking begins: a caller acting straight after the call that began it still
-            // reads the transient state ([`first_check_due_at`]).
+            // The FIRST of them is owed one spacing after the registration itself is in, and
+            // never at the instant the registration was made: a caller acting straight after the
+            // call still reads the registration coming up, and the run of checks that follows is
+            // a state of its own ([`first_check_due_at`]).
             let began = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
             let first = first_check_due_at(&group, began);
             let owed = first
                 .duration_since(began)
                 .expect("the first check is owed after checking begins");
+            let into = SETTLE_AFTER + interval;
             assert_eq!(
-                owed, interval,
-                "case {case:?}: expected the first check one spacing of {interval:?} into the \
-                 checking, got {owed:?}"
+                owed, into,
+                "case {case:?}: expected the first check one spacing of {interval:?} past the \
+                 registration span, {into:?} in, got {owed:?}"
             );
         }
     }
@@ -1730,10 +1856,11 @@ mod tests {
             let key: TargetKey = ("10.0.0.9".to_string(), Some(80));
             group.targets.insert(key.clone(), registered_at(begun));
             group.begin_health_checking(begun);
-            // The run the verdict takes, and the instant the schedule puts its last check at.
+            // The run the verdict takes, and the instant the schedule puts its last check at:
+            // the registration span first, then one spacing per check ([`first_check_due_at`]).
             let spacing = health_check_interval(&group);
             let checks = unhealthy.max(1).unsigned_abs();
-            let verdict_at = due_at(begun, spacing * checks);
+            let verdict_at = due_at(begun, SETTLE_AFTER + spacing * checks);
             // Every check that run takes, folded at the instant the schedule owes it.
             let mut made = 0_u32;
             let mut at = begun;
@@ -2021,7 +2148,7 @@ mod tests {
                         family,
                         http_check,
                     );
-                    let described = response_code_mismatch_description(status);
+                    let described = response_code_mismatch_description(family, status);
                     let expected = match family {
                         LoadBalancerFamily::Network => (
                             UNHEALTHY_FAILED_CHECKS.0,
@@ -2553,9 +2680,9 @@ mod tests {
                 .checks_due_at;
             assert_eq!(
                 first,
-                due_at(begun, spacing),
-                "case {case:?}: expected the first check one spacing of {spacing:?} into the \
-                 checking, got it {:?} in",
+                due_at(begun, SETTLE_AFTER + spacing),
+                "case {case:?}: expected the first check one spacing of {spacing:?} past the \
+                 registration span, got it {:?} in",
                 first.duration_since(begun).unwrap_or_default()
             );
             // Every check the run takes, folded at the instant the schedule owes it, with a
@@ -2574,7 +2701,7 @@ mod tests {
             };
             let checks = unhealthy.max(1).unsigned_abs();
             for taken in 1..=checks {
-                let at = due_at(begun, spacing * taken);
+                let at = due_at(begun, SETTLE_AFTER + spacing * taken);
                 let between = at - spacing / 2;
                 group.observed_check(&key, Some(failed), between);
                 let target = group.targets.get(&key).expect("the registration is held");
@@ -2602,6 +2729,402 @@ mod tests {
                     pair, expected,
                     "case {case:?}: with {taken} of the {checks} checks the verdict takes in, \
                      expected {expected:?}, got {pair:?}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the description of `Target.ResponseCodeMismatch` is the fixed text Elastic Load
+    /// Balancing words that finding with — "Health checks failed with these codes: " — followed by
+    /// the status the check was really answered with, RENDERED the way the family of load balancer
+    /// making the check publishes it: an Application Load Balancer publishes the observed codes as
+    /// a bracketed list, and a Gateway Load Balancer publishes them bare. A Network Load Balancer
+    /// publishes neither the reason nor a code at all, so a check of its group that was answered
+    /// outside the criterion reads the one wording its own reference carries.
+    ///
+    /// The literal sentences are stated HERE rather than computed from the handler, so what this
+    /// holds is the wording and not the handler's own arithmetic. The rows cross every family that
+    /// can be making the checks with several statuses, including one the group's own default
+    /// matcher would have admitted, so the description is the code the target really answered.
+    #[test]
+    fn a_response_code_mismatch_is_described_as_its_family_publishes_it() {
+        /// One row: the case, the family making the checks, the status the check was answered
+        /// with, and the `(Reason, Description)` that family publishes for it.
+        type MismatchCase = (
+            &'static str,
+            LoadBalancerFamily,
+            u16,
+            (&'static str, &'static str),
+        );
+        let rows: [MismatchCase; 8] = [
+            (
+                "an Application Load Balancer, answered 404",
+                LoadBalancerFamily::Application,
+                404,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: [404]",
+                ),
+            ),
+            (
+                "an Application Load Balancer, answered 503",
+                LoadBalancerFamily::Application,
+                503,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: [503]",
+                ),
+            ),
+            (
+                "an Application Load Balancer, answered a redirect",
+                LoadBalancerFamily::Application,
+                301,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: [301]",
+                ),
+            ),
+            (
+                "a Gateway Load Balancer, answered 503",
+                LoadBalancerFamily::Gateway,
+                503,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: 503",
+                ),
+            ),
+            (
+                "a Gateway Load Balancer, answered 404",
+                LoadBalancerFamily::Gateway,
+                404,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: 404",
+                ),
+            ),
+            (
+                "a Gateway Load Balancer, answered 200",
+                LoadBalancerFamily::Gateway,
+                200,
+                (
+                    "Target.ResponseCodeMismatch",
+                    "Health checks failed with these codes: 200",
+                ),
+            ),
+            (
+                "a Network Load Balancer, answered 503",
+                LoadBalancerFamily::Network,
+                503,
+                ("Target.FailedHealthChecks", "Health checks failed"),
+            ),
+            (
+                "a Network Load Balancer, answered 404",
+                LoadBalancerFamily::Network,
+                404,
+                ("Target.FailedHealthChecks", "Health checks failed"),
+            ),
+        ];
+        for (case, family, status, (reason, description)) in rows {
+            for http_check in [true, false] {
+                let report =
+                    unhealthy_report(Some(CheckFailure::ResponseCode(status)), family, http_check);
+                let expected = (UNHEALTHY_STATE, reason, description);
+                assert_eq!(
+                    members(&report),
+                    expected,
+                    "case {case:?} over {} probe: expected {expected:?}, got {:?}",
+                    if http_check { "an HTTP" } else { "a connection" },
+                    members(&report)
+                );
+            }
+        }
+    }
+
+    /// RULE: `TargetHealth$Reason` gives `Target.NotInUse` two causes — "the target group is not
+    /// used by any load balancer **or** the target is in an Availability Zone that is not enabled
+    /// for its load balancer" — and Elastic Load Balancing words a DESCRIPTION for each of them:
+    /// the group that nothing forwards to is described as a group configured to receive no traffic,
+    /// and the target of a group a load balancer DOES forward to that sits outside the zones that
+    /// load balancer enabled is described as the zone that is not enabled. The state and the reason
+    /// code are the same in both; only the description tells the causes apart, and each sentence is
+    /// fixed text carrying nothing from the request.
+    ///
+    /// The rows span what the rule generalises over: whether a load balancer forwards to the group
+    /// at all, whether the registration's zone is one of the enabled set, which end of the set it
+    /// is, a registration naming no zone of its own and one naming every zone at once — and a
+    /// group whose enabled set this store holds nothing of, which names no zone to hold the
+    /// registration against.
+    #[test]
+    fn a_target_nothing_routes_to_is_described_by_the_cause_that_holds() {
+        /// One row: the case, whether a load balancer forwards to the group, the zones its load
+        /// balancers are attached to, the zone the registration carries, and the
+        /// `(State, Reason, Description)` expected — `None` where the registration is not reported
+        /// out of use at all and reads what its own checks found.
+        type UnusedCase = (
+            &'static str,
+            bool,
+            &'static [&'static str],
+            Option<&'static str>,
+            Option<(&'static str, &'static str, &'static str)>,
+        );
+        let rows: [UnusedCase; 7] = [
+            (
+                "a group no load balancer forwards to",
+                false,
+                &[],
+                Some("us-west-2a"),
+                Some(UNUSED_NOT_IN_USE),
+            ),
+            (
+                "a group nothing forwards to, whose target names no zone",
+                false,
+                &[],
+                None,
+                Some(UNUSED_NOT_IN_USE),
+            ),
+            (
+                "a forwarded-to group, the target in the one enabled zone",
+                true,
+                &["us-west-2a"],
+                Some("us-west-2a"),
+                None,
+            ),
+            (
+                "a forwarded-to group, the target outside the enabled zone",
+                true,
+                &["us-west-2a"],
+                Some("us-west-2b"),
+                Some(UNUSED_ZONE_NOT_ENABLED),
+            ),
+            (
+                "a forwarded-to group, the target outside the other end of the enabled set",
+                true,
+                &["us-west-2b", "us-west-2c"],
+                Some("us-west-2a"),
+                Some(UNUSED_ZONE_NOT_ENABLED),
+            ),
+            (
+                "a forwarded-to group whose target names every enabled zone at once",
+                true,
+                &["us-west-2a"],
+                Some(ALL_AVAILABILITY_ZONES),
+                None,
+            ),
+            (
+                "a forwarded-to group whose enabled set this store holds nothing of",
+                true,
+                &[],
+                Some("us-west-2b"),
+                None,
+            ),
+        ];
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (case, forwarded, serving, zone, expected) in rows {
+            let mut group = group_with(None);
+            group.health_check.enabled = true;
+            if !forwarded {
+                group.load_balancer_arns.clear();
+            }
+            group.serving_zones = serving.iter().map(|zone| (*zone).to_string()).collect();
+            let mut target = registered_at(now);
+            target.availability_zone = zone.map(str::to_string);
+            let reported = group.health_of(&target, now);
+            match expected {
+                Some(expected) => assert_eq!(
+                    members(&reported),
+                    expected,
+                    "case {case:?}: expected {expected:?}, got {:?}",
+                    members(&reported)
+                ),
+                None => assert_ne!(
+                    members(&reported).0,
+                    UNUSED_NOT_IN_USE.0,
+                    "case {case:?}: expected a registration nothing holds out of use to read what \
+                     its own checks found, got {:?}",
+                    members(&reported)
+                ),
+            }
+        }
+    }
+
+    /// RULE: a target group told NOT to terminate the connections it holds to a target its checks
+    /// found unhealthy keeps them for the interval it carries
+    /// (`target_health_state.unhealthy.draining_interval_seconds`, "the amount of time for Elastic
+    /// Load Balancing to wait before changing the state of an unhealthy target from
+    /// `unhealthy.draining` to `unhealthy`"), so over that interval the registration is reported in
+    /// the `TargetHealthStateEnum` value for a target that is unhealthy with traffic still on it,
+    /// and past it as the plain `unhealthy` its checks decided. The reason and the description are
+    /// the verdict's own throughout — only the state differs — and a group carrying no such
+    /// interval, at the zero the attribute defaults to, is never in that state at all.
+    ///
+    /// The rows span what the rule generalises over: no interval written, the zero the attribute
+    /// admits, a short one, a long one, one past the documented ceiling, and a group of a family
+    /// the attribute does not apply to at all.
+    #[test]
+    fn an_unhealthy_target_whose_connections_are_kept_is_reported_draining_for_its_interval() {
+        /// The longest interval the attribute admits ("the range is 0-360000 seconds"), which is
+        /// the ceiling a value past it is held to.
+        const MAX_DRAINING_INTERVAL_SECONDS: u64 = 360_000;
+        /// One row: the case, the protocol the group carries (which decides the family the
+        /// attribute applies to), the interval written on it, and how long the registration is
+        /// reported draining for.
+        type DrainingCase = (&'static str, &'static str, Option<&'static str>, Duration);
+        let rows: [DrainingCase; 6] = [
+            ("no interval written at all", "TCP", None, Duration::ZERO),
+            (
+                "the zero the attribute defaults to",
+                "TCP",
+                Some("0"),
+                Duration::ZERO,
+            ),
+            (
+                "a minute of kept connections",
+                "TCP",
+                Some("60"),
+                Duration::from_secs(60),
+            ),
+            (
+                "an hour of kept connections",
+                "TCP",
+                Some("3600"),
+                Duration::from_secs(3600),
+            ),
+            (
+                "an interval past the ceiling the attribute publishes",
+                "TCP",
+                Some("999999999"),
+                Duration::from_secs(MAX_DRAINING_INTERVAL_SECONDS),
+            ),
+            (
+                "a family the attribute does not apply to",
+                "HTTP",
+                Some("3600"),
+                Duration::ZERO,
+            ),
+        ];
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        for (case, protocol, written, draining_for) in rows {
+            let mut group = group_with(None);
+            group.protocol = Some(protocol.to_string());
+            group.target_type = "ip".to_string();
+            group.health_check.enabled = true;
+            group.health_check.healthy_threshold = 2;
+            group.health_check.unhealthy_threshold = 1;
+            if let Some(written) = written {
+                group.attributes.insert(
+                    UNHEALTHY_DRAINING_INTERVAL.to_string(),
+                    written.to_string(),
+                );
+                // The pair is one policy: an interval at all is only admitted on a group told not
+                // to terminate those connections, which is what the collection carries here.
+                group.attributes.insert(
+                    super::super::UNHEALTHY_CONNECTION_TERMINATION.to_string(),
+                    "false".to_string(),
+                );
+            }
+            let key: TargetKey = ("10.0.0.9".to_string(), Some(80));
+            group.targets.insert(key.clone(), registered_at(now));
+            // One failing check, which is the whole run this group's threshold counts: the verdict
+            // is `unhealthy` from this instant on.
+            group.observed_check(&key, Some(Observed::Failed(CheckFailure::Unanswered)), now);
+            let target = group.targets.get(&key).expect("the registration is held");
+            let verdict = unhealthy_report(
+                Some(CheckFailure::Unanswered),
+                group.family(),
+                group.health_check_is_http(),
+            );
+            let settled = members(&verdict);
+            let draining = (UNHEALTHY_DRAINING_STATE, settled.1, settled.2);
+            // Straight after the verdict, and a moment before the interval runs out: the state is
+            // the one for a target with traffic still on it wherever the group carries an interval.
+            let before = draining_for
+                .checked_sub(Duration::from_millis(1))
+                .map(|held| due_at(now, held));
+            for when in std::iter::once(now).chain(before) {
+                let reported = group.health_of(target, when);
+                let expected = if draining_for.is_zero() {
+                    settled
+                } else {
+                    draining
+                };
+                assert_eq!(
+                    members(&reported),
+                    expected,
+                    "case {case:?}: {:?} into the verdict, expected {expected:?}, got {:?}",
+                    when.duration_since(now).unwrap_or_default(),
+                    members(&reported)
+                );
+            }
+            // And at the instant the interval is over, and past it, the verdict itself.
+            for when in [
+                due_at(now, draining_for),
+                due_at(now, draining_for + Duration::from_secs(1)),
+            ] {
+                let reported = group.health_of(target, when);
+                assert_eq!(
+                    members(&reported),
+                    settled,
+                    "case {case:?}: {:?} into the verdict, expected {settled:?}, got {:?}",
+                    when.duration_since(now).unwrap_or_default(),
+                    members(&reported)
+                );
+            }
+        }
+    }
+
+    /// RULE: both verdicts a registration's checks decide — the `unhealthy` a run of
+    /// `UnhealthyThresholdCount` consecutive failures decides and the `healthy` a run of
+    /// `HealthyThresholdCount` consecutive successes gives back — are moves only the CLOCK makes,
+    /// so the whole run of checks either of them takes is owed inside the one span this emulator
+    /// settles such a move in ([`MAX_VERDICT_RUN`]), whatever cadence the target group carries.
+    /// The move a client waits out begins when the thing behind the target started or stopped
+    /// answering, which is up to one spacing before the first check that can see it, so that step
+    /// is inside the span too.
+    ///
+    /// The rows span what the rule generalises over: every cadence a group can carry (both
+    /// published bounds of the member, the documented default, a figure no write could have stored,
+    /// and none asked for at all) crossed with the runs its thresholds can count (both published
+    /// bounds of the threshold range, the documented defaults, and a count no write could have
+    /// stored).
+    #[test]
+    fn every_verdict_run_is_owed_inside_one_clock_span() {
+        let cadences: [(&str, Option<i32>); 6] = [
+            ("the shortest cadence the member admits", Some(5)),
+            ("the documented default cadence", Some(30)),
+            ("the longest cadence the member admits", Some(300)),
+            ("a cadence past the longest the member admits", Some(4_000)),
+            ("a cadence no write could have stored", Some(-7)),
+            ("no cadence asked for at all", None),
+        ];
+        let thresholds: [(&str, (i32, i32)); 5] = [
+            ("the documented default thresholds", (5, 2)),
+            ("the fewest checks either threshold admits", (2, 2)),
+            ("the most checks either threshold admits", (10, 10)),
+            ("a long healthy run at the fewest failures", (10, 2)),
+            ("thresholds no write could have stored", (0, -3)),
+        ];
+        for (cadence_case, asked_for) in cadences {
+            for (threshold_case, (healthy, unhealthy)) in thresholds {
+                let mut group = group_with(None);
+                group.health_check.interval_seconds = asked_for.unwrap_or(30);
+                group.health_check.interval_asked_for = asked_for.is_some();
+                group.health_check.healthy_threshold = healthy;
+                group.health_check.unhealthy_threshold = unhealthy;
+                let spacing = health_check_interval(&group);
+                let case = format!("{cadence_case} at {threshold_case}");
+                assert!(
+                    !spacing.is_zero(),
+                    "case {case:?}: expected the checks of a run to be spaced at all, got \
+                     {spacing:?}"
+                );
+                // Every run either threshold counts, and the one step before it a client waiting on
+                // the move may arrive on.
+                let steps = healthy.max(unhealthy).max(1).unsigned_abs() + 1;
+                let run = spacing * steps;
+                assert!(
+                    run <= MAX_VERDICT_RUN,
+                    "case {case:?}: expected the {steps} steps the move takes, {spacing:?} apart, \
+                     to be owed inside {MAX_VERDICT_RUN:?}, got {run:?}"
                 );
             }
         }

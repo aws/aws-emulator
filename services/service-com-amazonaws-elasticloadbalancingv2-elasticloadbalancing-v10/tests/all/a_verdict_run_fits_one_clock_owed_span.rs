@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! That the run of health checks a registration's verdict is counted from is owed inside ONE span
-//! this emulator owes a clock-owed move for the target group that asked for NO cadence — and is
-//! the run its own cadence asks for, up to the longest run a polling client is held at, for the
-//! group that asked for one.
+//! this emulator settles a clock-owed move in, whatever cadence its target group was created with
+//! — keeping the shape that cadence and the group's thresholds give it.
 //!
 //! RULE under test: **the checks of a registration come one `HealthCheckIntervalSeconds` apart
 //! ("the approximate amount of time, in seconds, between health checks of an individual target",
-//! range 5-300) at exactly the value the create carries, so the run of
+//! range 5-300) at the value the create carries, so the run of
 //! `HealthyThresholdCount`/`UnhealthyThresholdCount` consecutive checks the verdict is counted
-//! from takes that many of them end to end — the window the client that configured those two
-//! members is waiting on — for as long as that whole run is one a client POLLING for the verdict
-//! can reach. Past that, the run is paced to the span such a client is held at, keeping its shape:
-//! as many checks as the threshold counts, at the widest spacing that fits. A group whose create
-//! asked for NO cadence is waiting on no such number at all: the figure its create materialised is
-//! the documented default a READ answers, so the run its thresholds count is a move this emulator
-//! makes on its own clock and is owed inside one span of its own, whatever those thresholds are.**
+//! from takes that many of them end to end — and the WHOLE of that run is owed inside the one span
+//! this emulator settles a clock-owed move in, whatever cadence the group carries. Past that span
+//! the run is paced into it, keeping its shape: as many checks as the threshold counts, at the
+//! widest spacing that fits, plus the one step before them a client waiting on the move may arrive
+//! on. A group whose create asked for NO cadence is waiting on no such number at all — the figure
+//! its create materialised is the documented default a READ answers — so its checks come at the
+//! span this emulator settles a transition of its own in, held under that same ceiling.**
 //!
 //! Why it matters: `DescribeTargetHealth` is the one signal a deployment gate has for whether the
 //! load balancer will route to a target. A client that asked to be checked every few seconds and
@@ -54,14 +53,9 @@ use crate::provisioning_loop::{action, call, emulator, first_text, health_block,
 
 /// The span a move this emulator owes on its own clock is owed in, stated HERE rather than read
 /// back from the handler so the bound below is the rule's and not a restatement of the code's.
-/// The whole run of checks a verdict is counted from has to fit inside it for the group that asked
-/// for no cadence of its own.
+/// The whole run of checks a verdict is counted from has to fit inside it, whatever cadence the
+/// group carries.
 const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
-
-/// The longest run of checks a client POLLING for the verdict is held at, stated here for the same
-/// reason: the run a group that DID ask for a cadence makes is its own arithmetic up to this, and
-/// paced to it past it.
-const POLLED_RUN: Duration = Duration::from_secs(15);
 
 /// How long a verdict is waited for, and how often it is looked for. Many times the longest run
 /// any row below is polled on, because the deadline is only here so a run that never reaches its
@@ -147,13 +141,16 @@ impl Row {
             })
     }
 
-    /// The whole run this row's own configuration asks for, held to the longest run a polling
-    /// client is kept at — and, for a row that asked for no cadence, the run this emulator owes on
-    /// its own clock.
+    /// The whole run this row's own configuration asks for, paced into the span a clock-owed move
+    /// is settled in: as many of its spacings as the threshold counts, each spacing the cadence its
+    /// create asked for or the widest one that keeps the run — and the one step before it a client
+    /// waiting on the move may arrive on — inside that span.
     fn run(&self) -> Duration {
-        self.asked_for().map_or(CLOCK_OWED_SPAN, |cadence| {
-            (cadence * self.checks()).min(POLLED_RUN)
-        })
+        let ceiling = CLOCK_OWED_SPAN / (self.checks() + 1);
+        let spacing = self
+            .asked_for()
+            .map_or(ceiling, |cadence| cadence.min(ceiling));
+        spacing * self.checks()
     }
 
     /// Whether that run is owed well inside [`DEADLINE`], which is what decides whether the
@@ -272,26 +269,26 @@ async fn a_verdict_is_owed_inside_one_clock_owed_span_at_any_schedule() {
             elb::health_check_interval(held)
         };
         let run = spacing * row.checks();
-        match row.asked_for() {
-            Some(cadence) => assert_eq!(
+        if let Some(cadence) = row.asked_for() {
+            assert_eq!(
                 run,
                 row.run(),
                 "case {case:?}: expected the run of {} checks the verdict counts to be {:?} — {} of \
-                 the {cadence:?} cadence its create asked for, held to {POLLED_RUN:?} — got {} \
-                 checks {spacing:?} apart, which is {run:?}",
+                 the {cadence:?} cadence its create asked for, paced into {CLOCK_OWED_SPAN:?} — got \
+                 {} checks {spacing:?} apart, which is {run:?}",
                 row.checks(),
                 row.run(),
                 row.checks(),
                 row.checks()
-            ),
-            None => assert!(
-                run <= CLOCK_OWED_SPAN,
-                "case {case:?}: expected the run of {} checks the verdict counts to be owed \
-                 inside {CLOCK_OWED_SPAN:?}, got {} checks {spacing:?} apart, which is {run:?}",
-                row.checks(),
-                row.checks()
-            ),
+            );
         }
+        assert!(
+            run <= CLOCK_OWED_SPAN,
+            "case {case:?}: expected the run of {} checks the verdict counts to be owed \
+             inside {CLOCK_OWED_SPAN:?}, got {} checks {spacing:?} apart, which is {run:?}",
+            row.checks(),
+            row.checks()
+        );
 
         // THE CONDITION: the verdict those checks reach is really reached, on every row whose run
         // the clock owes inside the deadline — and on every other row the registration is still

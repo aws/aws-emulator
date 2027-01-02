@@ -11,9 +11,9 @@
 //! ("the number of consecutive health check failures required before considering a target
 //! unhealthy", range 2-10), each one `HealthCheckIntervalSeconds` after the one before it ("the
 //! approximate amount of time, in seconds, between health checks of an individual target", range
-//! 5-300), the first of them one such spacing into the checking — and the whole of that run ends
-//! inside the span a client polling this read is held at, at the widest spacing that fits where
-//! the configured cadence would carry it further. What a READ reports for the cadence is
+//! 5-300), the first of them one such spacing after the registration itself is in — and the whole
+//! of that run ends inside the span a clock-owed move is settled in, at the widest spacing that
+//! fits where the configured cadence would carry it further. What a READ reports for the cadence is
 //! untouched by that pacing, and a registration a deregistration put in `draining` and a
 //! re-registration returned to service is the SAME registration, so it keeps the verdict its
 //! checks reached rather than starting a fresh run.**
@@ -56,11 +56,9 @@ use crate::provisioning_loop::{action, call, emulator, first_text, health_block,
 const DEADLINE: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(50);
 
-/// The longest run of checks a client POLLING for the verdict is held at, and the span this
-/// emulator owes a move of its own clock in — both stated HERE rather than read back from the
-/// handler, so what the rows are held to is the rule's arithmetic and not a restatement of the
+/// The span this emulator owes a move of its own clock in — stated HERE rather than read back from
+/// the handler, so what the rows are held to is the rule's arithmetic and not a restatement of the
 /// code's.
-const POLLED_RUN: Duration = Duration::from_secs(15);
 const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
 
 /// The `TargetHealthStateEnum` values this suite polls for and reads on the way
@@ -146,13 +144,21 @@ impl Row {
         })
     }
 
-    /// The whole run this row's verdict is counted from where its create asked for a cadence: the
-    /// longest run a polling client is held at, or the run that cadence asks for where it is
-    /// shorter. `None` for a row that asked for no cadence at all, whose run is a move this
-    /// emulator makes on its own clock and is only bounded ([`CLOCK_OWED_SPAN`]).
-    fn run(&self) -> Option<Duration> {
+    /// The spacing this row's checks come at where its create asked for a cadence: that cadence,
+    /// held to the widest spacing that keeps the whole run — the checks the threshold counts and
+    /// the one more step a client waiting on the move may arrive on — inside the span a clock-owed
+    /// move is settled in. `None` for a row that asked for no cadence at all.
+    fn asked_spacing(&self) -> Option<Duration> {
         self.asked_for()
-            .map(|cadence| (cadence * self.checks()).min(POLLED_RUN))
+            .map(|cadence| cadence.min(CLOCK_OWED_SPAN / (self.checks() + 1)))
+    }
+
+    /// The whole run this row's verdict is counted from where its create asked for a cadence: as
+    /// many of those spacings as the threshold counts. `None` for a row that asked for no cadence
+    /// at all, whose run is a move this emulator makes on its own clock and is only bounded
+    /// ([`CLOCK_OWED_SPAN`]).
+    fn run(&self) -> Option<Duration> {
+        self.asked_spacing().map(|spacing| spacing * self.checks())
     }
 }
 
@@ -342,16 +348,17 @@ async fn a_polled_verdict_arrives_at_every_configured_cadence() {
         }
 
         // THE SHAPE of the run, read off the stored schedule: its checks come one spacing apart
-        // and the FIRST of them is one spacing into the checking rather than at the instant it
-        // began — so the verdict is the finding of a run of checks and never of a single probe,
-        // and a caller acting straight after the call that began the checking still reads the
-        // transient state.
+        // and the FIRST of them is one spacing after the registration itself is in rather than at
+        // the instant it was made — so the verdict is the finding of a run of checks and never of
+        // a single probe, and a caller acting straight after the call still reads the transient
+        // state.
         let (registered_at, first_due, spacing) = scheduled(&engine, case, group);
         let into = first_due.duration_since(registered_at).unwrap_or_default();
+        let owed = elb::SETTLE_AFTER + spacing;
         assert_eq!(
-            into, spacing,
-            "case {case:?}: expected the first check one spacing of {spacing:?} into the \
-             checking, got it {into:?} in"
+            into, owed,
+            "case {case:?}: expected the first check one spacing of {spacing:?} past the \
+             registration span, {owed:?} in, got it {into:?} in"
         );
         assert!(
             !spacing.is_zero(),
@@ -359,11 +366,11 @@ async fn a_polled_verdict_arrives_at_every_configured_cadence() {
         );
 
         // THE RUN: as many of those spacings as the threshold counts, which is the cadence the
-        // create asked for wherever a poll loop reaches it and the pace that keeps the run inside
-        // the span such a loop is held at past that.
+        // create asked for wherever the whole run fits the span a clock-owed move is settled in,
+        // and the pace that keeps it inside that span past it.
         let run = spacing * row.checks();
-        match (row.asked_for(), row.run()) {
-            (Some(cadence), Some(owed)) => {
+        match (row.asked_spacing(), row.run()) {
+            (Some(asked), Some(owed)) => {
                 assert_eq!(
                     run, owed,
                     "case {case:?}: expected the run of {} checks the verdict counts to be \
@@ -372,10 +379,9 @@ async fn a_polled_verdict_arrives_at_every_configured_cadence() {
                     row.checks()
                 );
                 assert_eq!(
-                    spacing,
-                    cadence.min(POLLED_RUN / row.checks()),
-                    "case {case:?}: expected the checks the {cadence:?} its create asked for \
-                     apart, held to the pace that keeps the whole run inside {POLLED_RUN:?}, got \
+                    spacing, asked,
+                    "case {case:?}: expected the checks the cadence its create asked for apart, \
+                     held to the pace that keeps the whole run inside {CLOCK_OWED_SPAN:?}, got \
                      {spacing:?}"
                 );
             }

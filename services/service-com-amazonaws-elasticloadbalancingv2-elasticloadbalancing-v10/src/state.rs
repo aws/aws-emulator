@@ -155,10 +155,9 @@ pub mod target_health;
 pub use target_health::{
     administrative_override, anomaly_detection, check_registered_availability_zone,
     deregistration_delay, first_check_due_at, health_check_interval, health_check_timeout,
-    polled_spacing_ceiling, registered_availability_zone, spacing_ceiling, IncludedBlocks,
-    SchedulerRegistration, ServedPorts, TargetProbe, ALL_AVAILABILITY_ZONES,
-    DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL, INCLUDE_ANOMALY_DETECTION,
-    MAX_POLLED_VERDICT_RUN, MAX_VERDICT_RUN,
+    registered_availability_zone, spacing_ceiling, IncludedBlocks, SchedulerRegistration,
+    ServedPorts, TargetProbe, ALL_AVAILABILITY_ZONES, DEREGISTRATION_DELAY_ATTRIBUTE, INCLUDE_ALL,
+    INCLUDE_ANOMALY_DETECTION, MAX_VERDICT_RUN,
 };
 
 /// Whether the security groups of a target's own network interface let a health check of it

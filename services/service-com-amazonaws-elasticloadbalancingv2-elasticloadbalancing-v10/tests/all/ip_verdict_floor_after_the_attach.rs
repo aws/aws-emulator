@@ -148,8 +148,8 @@ struct Row {
 
 /// The spacing one row's checks really come at: the cadence it asked for, at the value its create
 /// carries, held to the widest spacing that still keeps the whole run of checks the verdict is
-/// counted from inside the longest run a client POLLING for that verdict is kept at
-/// (`elb::polled_spacing_ceiling`, read from the crate rather than re-derived) — so a row states
+/// counted from inside the span this emulator settles a clock-owed move in
+/// (`elb::spacing_ceiling`, read from the crate rather than re-derived) — so a row states
 /// its CONFIGURATION and the floor is that configuration's own arithmetic, at the pace the run is
 /// really made at.
 fn effective_spacing(row: &Row) -> Duration {
@@ -157,8 +157,7 @@ fn effective_spacing(row: &Row) -> Duration {
         .parse::<i32>()
         .expect("the suite states a healthy threshold");
     let unhealthy = i32::try_from(row.unhealthy_threshold).expect("a threshold fits an i32");
-    row.spacing
-        .min(elb::polled_spacing_ceiling(healthy, unhealthy))
+    row.spacing.min(elb::spacing_ceiling(healthy, unhealthy))
 }
 
 /// The rows: the two configurations the rule crosses — the cadence a group carries and the run

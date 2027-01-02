@@ -477,10 +477,12 @@ async fn an_unhealthy_verdict_takes_the_run_of_consecutive_failing_checks_its_gr
             row.case, found.spacing
         );
         assert_eq!(
-            into, found.spacing,
-            "case {:?}: expected the first check one spacing of {:?} into the checking, got it \
-             {into:?} in",
-            row.case, found.spacing
+            into,
+            elb::SETTLE_AFTER + found.spacing,
+            "case {:?}: expected the first check one spacing of {:?} past the registration span, \
+             got it {into:?} in",
+            row.case,
+            found.spacing
         );
 
         // And what a client reads straight after the registration is a target whose health the load

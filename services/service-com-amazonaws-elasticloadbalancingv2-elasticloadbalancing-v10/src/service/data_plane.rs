@@ -2980,8 +2980,8 @@ mod tests {
         match condition {
             // One check of the run either verdict takes, counted at the group's own thresholds
             // below: the verdict is in once as many consecutive checks agree.
-            Condition::Healthy => probe.counted(observed(false), 1, 1),
-            Condition::Unhealthy => probe.counted(observed(true), 1, 1),
+            Condition::Healthy => probe.counted(observed(false), 1, 1, now),
+            Condition::Unhealthy => probe.counted(observed(true), 1, 1, now),
             Condition::Undetermined | Condition::Draining => {}
         }
         RegisteredTarget {

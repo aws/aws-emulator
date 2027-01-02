@@ -6,7 +6,8 @@
 //! The rule asserted here: **a registration sits in the Availability Zone it was registered in,
 //! and a zone no load balancer forwarding to its target group is attached to has no load
 //! balancer node to reach it from — so such a registration is not health-checked at all and
-//! reports the WIRING: `unused` / `Target.NotInUse`, with that reason's own description. A
+//! reports the WIRING: `unused` / `Target.NotInUse`, described as the zone that is not enabled —
+//! the one of that reason's two descriptions Elastic Load Balancing words THAT cause with. A
 //! registration in a zone one of them IS attached to reports the finding of its own checks, and
 //! a registration naming no zone of its own is never held against the enabled set.**
 //!
@@ -58,11 +59,16 @@ const SUBNETS: [(&str, &str); 2] = [
 /// the account, so a zone that IS enabled reports the finding of checks nothing answers.
 const ADDRESSES: [&str; 2] = ["10.75.0.40", "10.75.1.40"];
 
-/// What a registration nothing routes to reports, as `TargetHealth$Reason` words it.
+/// What a registration in a zone its load balancer has not ENABLED reports, as Elastic Load
+/// Balancing words that cause of `Target.NotInUse`. The reason gives two causes — "the target group
+/// is not used by any load balancer **or** the target is in an Availability Zone that is not
+/// enabled for its load balancer" — and the description is the one of the group that IS forwarded
+/// to, because every row below attaches a load balancer to the group: what the client has to act
+/// on is the zone, not the wiring.
 const NOT_IN_USE: (&str, &str, &str) = (
     "unused",
     "Target.NotInUse",
-    "Target group is not configured to receive traffic from the load balancer",
+    "Target is in an Availability Zone that is not enabled for the load balancer",
 );
 
 /// One row: which subnet of the pair the load balancer is attached to, which registration is

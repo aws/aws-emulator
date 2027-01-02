@@ -7,8 +7,8 @@
 //! RULE under test: **the spacing a registration's health checks are MADE at is the cadence the
 //! CALLER asked for, `HealthCheckIntervalSeconds` ("the approximate amount of time, in seconds,
 //! between health checks of an individual target"), held to the widest spacing that still keeps
-//! the whole run of checks a verdict is counted from inside the longest such run a client POLLING
-//! for the verdict is held at; and for a target group whose create named no
+//! the whole run of checks a verdict is counted from inside the span this emulator settles a
+//! clock-owed move in; and for a target group whose create named no
 //! cadence at all it is the span this emulator owes a transition of its own in — the documented
 //! default such a create materialised being a value a read ANSWERS rather than a duration a
 //! client is waiting on. The verdict `HealthyThresholdCount` ("the number of consecutive health
@@ -105,12 +105,11 @@ const ROWS: [Row; 5] = [
 impl Row {
     /// The spacing this row's own configuration asks its checks to come at — stated from the
     /// row: the cadence its create asked for, at the value it carries, held to the widest spacing
-    /// that keeps the whole run of checks its thresholds count inside the longest run a polling
-    /// client is kept at (`elb::polled_spacing_ceiling`, read from the crate rather than
+    /// that keeps the whole run of checks its thresholds count inside the span this emulator
+    /// settles a clock-owed move in (`elb::spacing_ceiling`, read from the crate rather than
     /// re-derived). A row that asked for NO cadence is checked at the span this emulator owes a
-    /// transition of its own in, held so that whole run falls inside one such span
-    /// (`elb::spacing_ceiling`) — so the wait below is the rule's arithmetic rather than a
-    /// restatement of the handler's.
+    /// transition of its own in, held under that same ceiling — so the wait below is the rule's
+    /// arithmetic rather than a restatement of the handler's.
     fn spacing(&self) -> Duration {
         let threshold = self
             .threshold
@@ -118,11 +117,10 @@ impl Row {
             .expect("the row states a threshold");
         // Both thresholds are written from this one value ([`target_group`]).
         let ceiling = elb::spacing_ceiling(threshold, threshold);
-        let polled = elb::polled_spacing_ceiling(threshold, threshold);
         self.interval
             .map_or(elb::SETTLE_AFTER.min(ceiling), |interval| {
                 Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
-                    .min(polled)
+                    .min(ceiling)
             })
     }
 
@@ -226,10 +224,10 @@ async fn a_registration_reaches_its_verdict_inside_this_emulators_own_span() {
                 "case {case:?}: expected the group to report the cadence its create asked for"
             );
         }
-        // And the spacing its checks are MADE at is that same cadence, held to the longest run a
-        // polling client is kept at — the crate's own reading of it, so nothing here restates the
-        // handler's arithmetic — and this emulator's own transient span for the group that asked
-        // for none.
+        // And the spacing its checks are MADE at is that same cadence, held to the span a
+        // clock-owed move is settled in — the crate's own reading of it, so nothing here restates
+        // the handler's arithmetic — and this emulator's own transient span for the group that
+        // asked for none.
         let spacing = {
             let state =
                 elb::service_state(&*engine).expect("the shared engine holds the ELBv2 store");

@@ -23,9 +23,8 @@
 //!   emulator owes a transition of its own in, held so the whole run falls inside one such span
 //!   (`elb::MAX_VERDICT_RUN`), and `DescribeTargetHealth` reaches a settled verdict inside one
 //!   poll loop. A group that asked for a cadence is reported in the transient `initial` until
-//!   the run its own configuration asks for is in — that run being paced into the longest one a
-//!   polling client is held at (`elb::MAX_POLLED_VERDICT_RUN`) where its own cadence would carry
-//!   it beyond every such loop;
+//!   the run its own configuration asks for is in — that run being paced into that same span
+//!   where its own cadence would carry it beyond every such loop;
 //! * the DRAIN a deregistration waits out. A caller that WROTE
 //!   `deregistration_delay.timeout_seconds` is waiting out exactly the value it wrote, down to
 //!   the zero the attribute admits; a group no caller wrote it on is waiting on no span of its
@@ -155,20 +154,17 @@ impl Verdict {
 
     /// The spacing this row's checks really come at: the cadence it asked for, at the value its
     /// create carries, held to the widest spacing that still keeps the whole run of checks inside
-    /// the longest such run a polling client is kept at ([`elb::polled_spacing_ceiling`]). A row
+    /// the span this emulator settles a clock-owed move in ([`elb::spacing_ceiling`]). A row
     /// that asked for no cadence is checked at the span this emulator owes a transition of its own
-    /// in, held to the crate's own ceiling on the whole run ([`elb::spacing_ceiling`]) — both read
-    /// from the crate rather than re-derived, so a row states its CONFIGURATION and the rule's
-    /// arithmetic stays the rule's.
+    /// in, held to that same ceiling — read from the crate rather than re-derived, so a row states
+    /// its CONFIGURATION and the rule's arithmetic stays the rule's.
     fn spacing(&self) -> Duration {
         let count = |text: &str| text.parse::<i32>().expect("the row states a threshold");
         let ceiling = elb::spacing_ceiling(count(self.thresholds.0), count(self.thresholds.1));
-        let polled =
-            elb::polled_spacing_ceiling(count(self.thresholds.0), count(self.thresholds.1));
         self.interval
             .map_or(elb::SETTLE_AFTER.min(ceiling), |interval| {
                 Duration::from_secs(interval.parse::<u64>().expect("the row states a cadence"))
-                    .min(polled)
+                    .min(ceiling)
             })
     }
 

@@ -6,30 +6,29 @@
 //! polling for that verdict can wait, read over the wire and out of the one store the handlers
 //! write.
 //!
-//! RULE under test: **the cadence a create asked for is a duration the CALLER configured, so the
-//! checks of a registration are made exactly that far apart —
-//! `HealthCheckIntervalSeconds` is "the approximate amount of time, in seconds, between health
-//! checks of an individual target" (range 5-300) — and the verdict a run of consecutive checks
-//! decides (`UnhealthyThresholdCount`, "the number of consecutive health check failures required
+//! RULE under test: **the verdict a run of consecutive checks decides
+//! (`UnhealthyThresholdCount`, "the number of consecutive health check failures required
 //! before considering a target unhealthy", range 2-10, and the successes `HealthyThresholdCount`
-//! counts) is therefore reached no sooner than that many of those cadences after checking on the
-//! registration began — for as long as the whole run is one a client POLLING for that verdict can
-//! reach. A configuration whose run would outlast the span this emulator holds such a client at is
-//! paced to it: the checks still come one spacing apart and the verdict still takes as many of
-//! them as the threshold counts, at the widest spacing that keeps the whole run inside that span.
-//! A group whose create asked for NO cadence is checked at the span this emulator owes a move of
-//! its own clock in: the figure such a create materialised is the documented default a READ
-//! answers rather than a duration a client is waiting out.**
+//! counts) keeps the SHAPE the caller's own configuration gives it: as many checks as the
+//! threshold counts, each one spacing after the one before it, the first of them one spacing
+//! after the registration itself is in — and that spacing is the cadence the create asked for,
+//! `HealthCheckIntervalSeconds` ("the approximate amount of time, in seconds, between health
+//! checks of an individual target", range 5-300), held to the widest spacing that keeps the WHOLE
+//! run inside the span this emulator settles a move of its own clock in. The verdict is a move
+//! only the clock makes, so it is owed inside that span whatever cadence the group carries; what a
+//! READ reports for the cadence is untouched by the pacing, and a group whose create asked for NO
+//! cadence is checked at the span this emulator settles a transition of its own in, held under the
+//! same ceiling.**
 //!
-//! Why it matters: those two members exist so a client can decide how fast this one signal may
-//! move — how long a target that answers 404 on the checked path stays in service, how much
-//! flapping is tolerated, how long a deployment gate waits. A verdict shortened to a span of the
-//! emulator's own answers `unhealthy` to a client polling for it before the load balancer could
-//! have found the target failing as many times as that client's own threshold asks for, so code
-//! that measures time-to-unhealthy, or that expects the `initial` window in which the target is
-//! still in service, behaves differently here than against the real service.
+//! Why it matters: `DescribeTargetHealth` is the one signal a deployment, a diagnosis or a
+//! rollback gate has for whether the load balancer will route to a target, and every such client
+//! is a poll loop — it registers or repairs a target, waits for the verdict, and only then does
+//! anything else. A verdict reached out of a SINGLE probe would condemn a target the real service
+//! would have re-probed, and one held to the minutes the real service spends on the run never ends
+//! inside any such loop: the client cannot tell "still checking" from "will never finish". The
+//! shape is the client's; the pace is this emulator's.
 //!
-//! The rows differ along what the rule generalises over: the cadence the create asks for (both
+//! The rows differ along what the rule generalises over: the cadence a create carries (both
 //! published bounds of the member, the value one past each of them, the documented default, one
 //! in between that no recording of this emulator cites, and none at all) crossed with the run its
 //! thresholds count (both published bounds of the threshold range and one between them).
@@ -55,14 +54,9 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 
 /// The span this emulator owes a move of its own clock in, stated here rather than read back from
-/// the handler: the run a group that asked for no cadence makes fits inside it.
+/// the handler: the whole run of checks a verdict is counted from fits inside it, whatever cadence
+/// the group carries.
 const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
-
-/// The longest run of checks a client POLLING for the verdict is held at, stated here for the same
-/// reason: a group that DID ask for a cadence is checked at it, up to the point where the run its
-/// own arithmetic asks for would outlast this — past which the run is paced to it rather than left
-/// beyond every poll loop a client runs.
-const POLLED_RUN: Duration = Duration::from_secs(15);
 
 /// The `TargetHealthStateEnum` values this suite reads: the transient state a registration is
 /// reported in while the run deciding its verdict is being made, and the verdict these checks
@@ -162,27 +156,27 @@ impl Row {
         })
     }
 
-    /// The whole run this row's configuration asks for, held to the longest run a polling client
-    /// is kept at — and, for a row that asked for no cadence, the span this emulator owes a move
-    /// of its own clock in.
-    fn run(&self) -> Duration {
-        self.asked_for().map_or(CLOCK_OWED_SPAN, |cadence| {
-            (cadence * self.checks()).min(POLLED_RUN)
-        })
+    /// The whole run this row's verdict is counted from where its create asked for a cadence: as
+    /// many of its spacings as the threshold counts. `None` for a row that asked for none, whose
+    /// run is a move this emulator makes on its own clock and is only bounded
+    /// ([`CLOCK_OWED_SPAN`]).
+    fn run(&self) -> Option<Duration> {
+        self.spacing().map(|spacing| spacing * self.checks())
     }
 
-    /// The spacing this row's checks really come at: the cadence its create asked for, and the
-    /// widest spacing that still keeps the whole run inside [`POLLED_RUN`] where that cadence
-    /// would carry the run past it.
+    /// The spacing this row's checks really come at: the cadence its create asked for, held to the
+    /// widest spacing that still keeps the whole run — the checks the threshold counts and the one
+    /// more step a client waiting on the move may arrive on — inside [`CLOCK_OWED_SPAN`]. `None`
+    /// for a row that asked for no cadence at all.
     fn spacing(&self) -> Option<Duration> {
         self.asked_for()
-            .map(|cadence| cadence.min(POLLED_RUN / self.checks()))
+            .map(|cadence| cadence.min(CLOCK_OWED_SPAN / (self.checks() + 1)))
     }
 
     /// Whether that run is owed well inside [`DEADLINE`], which is what decides whether this row's
     /// verdict is polled for or only the schedule behind it read.
     fn verdict_is_waited_for(&self) -> bool {
-        self.run() * 3 <= DEADLINE
+        self.run().unwrap_or(CLOCK_OWED_SPAN) * 3 <= DEADLINE
     }
 }
 
@@ -293,9 +287,10 @@ async fn the_run_a_verdict_takes_is_the_cadence_and_threshold_the_create_asked_f
         let case = row.case;
         let (registered_at, first_due, spacing) = scheduled(&engine, case, group);
 
-        // THE SPACING: the cadence the create asked for wherever the run it makes is one a poll
-        // loop reaches, the widest spacing that keeps that run inside [`POLLED_RUN`] past it, and a
-        // span of this emulator's own where the create asked for no cadence at all.
+        // THE SPACING: the cadence the create asked for wherever the whole run it makes fits the
+        // span a clock-owed move is settled in, the widest spacing that keeps that run inside
+        // [`CLOCK_OWED_SPAN`] past it, and a span of this emulator's own where the create asked for
+        // no cadence at all.
         match row.spacing() {
             Some(expected) => assert_eq!(
                 spacing, expected,
@@ -308,44 +303,39 @@ async fn the_run_a_verdict_takes_is_the_cadence_and_threshold_the_create_asked_f
             ),
         }
 
-        // THE FIRST CHECK is one spacing into the checking rather than at the instant it began, so
-        // a caller acting straight after the call that began it still reads the transient state.
+        // THE FIRST CHECK is one spacing after the registration itself is in rather than at the
+        // instant it was made, so a caller acting straight after the call still reads the
+        // registration coming up and the run of checks that follows is a state of its own.
         let into = first_due.duration_since(registered_at).unwrap_or_default();
+        let owed = elb::SETTLE_AFTER + spacing;
         assert_eq!(
-            into, spacing,
-            "case {case:?}: expected the first check one spacing of {spacing:?} into the \
-             checking, got it {into:?} in"
+            into, owed,
+            "case {case:?}: expected the first check one spacing of {spacing:?} past the \
+             registration span, {owed:?} in, got it {into:?} in"
         );
 
-        // THE RUN: that many checks of that spacing, which is the client's own arithmetic wherever
-        // a poll loop reaches it — and, past that, a run paced to the span such a loop is held at
-        // rather than one shortened to a single probe or to a move of this emulator's own clock.
+        // THE RUN: that many checks of that spacing, which is the client's own SHAPE — never a
+        // single probe — paced into the span this emulator settles a move of its own clock in.
         let run = spacing * row.checks();
-        match row.asked_for() {
-            Some(cadence) => {
-                assert_eq!(
-                    run,
-                    row.run(),
-                    "case {case:?}: expected the run of {} checks the verdict counts to be {:?}, \
-                     got {} checks {spacing:?} apart, which is {run:?}",
-                    row.checks(),
-                    row.run(),
-                    row.checks()
-                );
-                let asked = cadence * row.checks();
-                assert!(
-                    asked <= CLOCK_OWED_SPAN || run > CLOCK_OWED_SPAN,
-                    "case {case:?}: expected a run its own configuration asks {asked:?} for to \
-                     outlast {CLOCK_OWED_SPAN:?}, got {run:?}"
-                );
-            }
-            None => assert!(
-                run <= CLOCK_OWED_SPAN,
-                "case {case:?}: expected the run of {} checks of a group that asked for no \
-                 cadence to be owed inside {CLOCK_OWED_SPAN:?}, got {run:?}",
+        if let Some(expected) = row.run() {
+            assert_eq!(
+                run, expected,
+                "case {case:?}: expected the run of {} checks the verdict counts to be \
+                 {expected:?}, got {} checks {spacing:?} apart, which is {run:?}",
+                row.checks(),
                 row.checks()
-            ),
+            );
         }
+        assert!(
+            run <= CLOCK_OWED_SPAN,
+            "case {case:?}: expected the run of {} checks to be owed inside {CLOCK_OWED_SPAN:?}, \
+             got {run:?}",
+            row.checks()
+        );
+        assert!(
+            !spacing.is_zero(),
+            "case {case:?}: expected the checks of the run to be spaced at all, got {spacing:?}"
+        );
     }
 
     for (row, group) in &groups {
