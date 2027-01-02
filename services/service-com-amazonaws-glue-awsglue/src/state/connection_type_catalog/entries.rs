@@ -1113,23 +1113,30 @@ const CATALOGUED_CONNECTORS: &[ConnectionTypeEntry] = &[
         SPARK,
     ),
     entry(
+        // Recorded: the engine is published BOTH as a Spark connector and as one a federated
+        // catalog can query, exactly as the other engines this service ships both a driver and a
+        // federated connector for are (`MYSQL`'s row).
         "SQLSERVER",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
+        // Recorded beside `SQLSERVER`'s row and published the same way: the engine of the same
+        // vendor this service ships both a runtime driver and a federated-catalog connector for.
         "SYNAPSE",
         ConnectionFamily::Relational,
         CONNECTOR_VENDOR_SELF,
         DATABASE,
         BASIC_ONLY,
         READ_AND_WRITE,
-        SPARK,
-    ),
+        SPARK_AND_ATHENA,
+    )
+    .federated(),
     entry(
         "TERADATA",
         ConnectionFamily::Relational,

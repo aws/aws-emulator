@@ -575,7 +575,8 @@ const FEDERATION_ROWS: &[(&str, bool)] = &[
     ("ORACLE", true),
     ("SNOWFLAKE", true),
     ("MYSQL", true),
-    ("SQLSERVER", false),
+    ("SQLSERVER", true),
+    ("AZURESQL", false),
     ("TERADATA", false),
 ];
 

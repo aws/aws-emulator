@@ -607,7 +607,7 @@ const RUNTIME_KEY_ROWS: &[RuntimeKeyRow] = &[
     },
     RuntimeKeyRow {
         case: "a relational engine whose driver names its encryption setting",
-        connection_type: "SQLSERVER",
+        connection_type: "AZURESQL",
         renamed: &[("JDBC_ENFORCE_SSL", "ssl")],
     },
     RuntimeKeyRow {

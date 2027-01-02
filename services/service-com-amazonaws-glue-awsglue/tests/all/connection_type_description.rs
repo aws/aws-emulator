@@ -54,6 +54,13 @@ const NOT_AVAILABLE: &str = "The connection type is not available.";
 /// under, which the catalog publishes rather than the modelled create enum.
 const BASE_ADDRESS: &str = "URL";
 
+/// The modelled `AuthenticationType` values in the order the MODEL declares them
+/// (`smithy_query(query="shape", shape="AuthenticationType")` answers BASIC, OAUTH2, CUSTOM,
+/// IAM) — the generated `AUTHENTICATION_TYPE_VALUES` carries the same values sorted, so the
+/// declaration order is restated here, and it is the order a compute environment's
+/// configuration publishes the types it supports in.
+const DECLARED_AUTHENTICATION_TYPES: &[&str] = &["BASIC", "OAUTH2", "CUSTOM", "IAM"];
+
 /// The keys of a response's map member, or an empty set when the member is absent — an
 /// awsJson map with nothing in it and an absent map say the same thing.
 ///
@@ -291,13 +298,22 @@ fn assert_description(connection_type: &str, body: &Value) {
         // recorded per connector and per environment — a driver that reaches the source one way
         // alone admits the one type that way takes — and is always a set of the ones the TYPE
         // itself is published with. Which set each connector records is pinned per connector
-        // ([`crate::connection_type_federated_query_parameters`]).
-        let supported_there = connector_profile(connection_type)
+        // ([`crate::connection_type_federated_query_parameters`]). A configuration publishes that
+        // set in the order the MODEL declares the `AuthenticationType` values
+        // (`smithy_query(query="shape", shape="AuthenticationType")` answers BASIC, OAUTH2,
+        // CUSTOM, IAM) rather than in the order the type's own catalog row lists them.
+        let mut supported_there = connector_profile(connection_type)
             .and_then(|profile| profile.environment_profile(environment))
             .map_or_else(
                 || authentication_types.clone(),
                 |published| published.reported_authentication_types(&authentication_types),
             );
+        supported_there.sort_by_key(|kind| {
+            DECLARED_AUTHENTICATION_TYPES
+                .iter()
+                .position(|declared| declared == kind)
+                .unwrap_or(DECLARED_AUTHENTICATION_TYPES.len())
+        });
         assert_eq!(
             list_of(configuration, "SupportedAuthenticationTypes"),
             supported_there,

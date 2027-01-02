@@ -148,7 +148,7 @@ const PROPERTY_ROWS: &[PropertyRow] = &[
     },
     PropertyRow {
         case: "an engine the catalog records no create properties of its own for",
-        connection_type: "SQLSERVER",
+        connection_type: "AZURESQL",
         published: &[],
         absent: &["ENFORCE_SSL", "JDBC_PARAMS", "CATALOG_CASING_FILTER"],
     },

@@ -385,7 +385,7 @@ async fn a_compute_environment_row_is_that_connectors_own() {
         "case \"an engine whose driver names the database itself\": got {addressed}"
     );
 
-    let recorded_nothing = describe(&router, "SQLSERVER").await;
+    let recorded_nothing = describe(&router, "AZURESQL").await;
     assert!(
         recorded_nothing
             .get("AthenaConnectionProperties")

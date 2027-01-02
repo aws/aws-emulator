@@ -3119,9 +3119,17 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
         .labelling_authentication(&[(AUTHENTICATION_TYPE_BASIC, ACCOUNT_AUTHENTICATION_LABEL)])
         .matching_the_secret(SECRET_ARN_PATTERN, ARN_VALIDATION_DESCRIPTION)
         .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
-    profile("SQLSERVER").listening_on("1433"),
+    profile("SQLSERVER")
+        .properties(FEDERATED_JDBC_PROPERTIES)
+        .replacing(&[ENFORCE_SSL_PROPERTY])
+        .listening_on("1433")
+        .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
     profile("AZURESQL").listening_on("1433"),
-    profile("SYNAPSE").listening_on("1433"),
+    profile("SYNAPSE")
+        .properties(FEDERATED_JDBC_PROPERTIES)
+        .replacing(&[ENFORCE_SSL_PROPERTY])
+        .listening_on("1433")
+        .in_environments(FEDERATED_JDBC_ENVIRONMENTS),
     // The engines of the same vendor this service ships both a runtime driver and a
     // FEDERATED-CATALOG connector for, configured the way every such engine is
     // ([`FEDERATED_JDBC_PROPERTIES`], [`FEDERATED_JDBC_ENVIRONMENTS`]).

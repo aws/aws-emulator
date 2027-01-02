@@ -68,6 +68,39 @@ pub use published_rest_connectors::*;
 /// the three the connection tests already name ([`AUTHENTICATION_TYPE_BASIC`]).
 pub const AUTHENTICATION_TYPE_IAM: &str = "IAM";
 
+/// The modelled `AuthenticationType` values in the order the MODEL declares them
+/// (`smithy_query(query="shape", shape="AuthenticationType")` answers `BASIC`, `OAUTH2`,
+/// `CUSTOM`, `IAM`), which is the order a COMPUTE ENVIRONMENT's configuration publishes the
+/// types a connection reached from it may be created with in
+/// ([`published_authentication_order`]).
+const DECLARED_AUTHENTICATION_TYPES: &[&str] = &[
+    AUTHENTICATION_TYPE_BASIC,
+    AUTHENTICATION_TYPE_OAUTH2,
+    AUTHENTICATION_TYPE_CUSTOM,
+    AUTHENTICATION_TYPE_IAM,
+];
+
+/// `supported` as a compute environment's configuration publishes it: the same authentication
+/// types, ordered as the model declares the `AuthenticationType` values
+/// ([`DECLARED_AUTHENTICATION_TYPES`]).
+///
+/// A configuration publishes the types its own driver admits as a SET of modelled values, so the
+/// order is the model's and not the order the TYPE's own catalog row lists them in — that order
+/// is the one the `AuthenticationType` descriptor's allowed values and the capabilities follow,
+/// which is why a connector whose row publishes the mechanism its provider authenticates an
+/// account by first still reports the modelled order in each of its environments. A value the
+/// model does not declare keeps its place after the declared ones, so nothing is dropped.
+fn published_authentication_order(supported: Vec<String>) -> Vec<String> {
+    let mut ordered = supported;
+    ordered.sort_by_key(|kind| {
+        DECLARED_AUTHENTICATION_TYPES
+            .iter()
+            .position(|declared| *declared == kind)
+            .unwrap_or(DECLARED_AUTHENTICATION_TYPES.len())
+    });
+    ordered
+}
+
 /// The `__type` tag the connection-type catalog writes onto a nested `Property`, i.e. that
 /// structure's own Smithy shape name, unqualified — the same rule the Data Catalog's own
 /// tags follow ([`crate::state::PRINCIPAL_PERMISSIONS_TYPE_TAG`]), so a client that
@@ -1240,16 +1273,18 @@ impl ConnectionFamily {
                         name: display_label(environment),
                         description: compute_environment_description(environment).to_string(),
                         compute_environment: environment.clone(),
-                        supported_authentication_types: match published {
-                            // The authentication a connection reached from one environment is
-                            // created with is recorded per connector and per environment: a
-                            // driver that reaches the source one way alone admits the one type
-                            // that way takes ([`EnvironmentProfile::supported_authentication_types`]).
-                            Some(published) => published.reported_authentication_types(
-                                &capabilities.supported_authentication_types,
-                            ),
-                            None => capabilities.supported_authentication_types.clone(),
-                        },
+                        supported_authentication_types: published_authentication_order(
+                            match published {
+                                // The authentication a connection reached from one environment is
+                                // created with is recorded per connector and per environment: a
+                                // driver that reaches the source one way alone admits the one type
+                                // that way takes ([`EnvironmentProfile::supported_authentication_types`]).
+                                Some(published) => published.reported_authentication_types(
+                                    &capabilities.supported_authentication_types,
+                                ),
+                                None => capabilities.supported_authentication_types.clone(),
+                            },
+                        ),
                         connection_options: at_published_positions(options),
                         connection_property_name_overrides: reported_name_overrides(
                             &environment_property_name_overrides(self, published, environment),
