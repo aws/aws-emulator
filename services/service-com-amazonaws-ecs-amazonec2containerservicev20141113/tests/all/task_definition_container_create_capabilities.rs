@@ -9,10 +9,12 @@
 //! The rules under test:
 //!
 //! > 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//! >    your task") carries one entry per capability a FEATURE the revision declares needs,
-//! >    and NOTHING else: a container-runtime API version is required only where a field
+//! >    your task") carries the container-runtime API version the task's containers are
+//! >    CREATED at, then one entry per capability a FEATURE the revision declares
+//! >    needs, and NOTHING else: a container-runtime API version beyond the create version
+//! >    is required only where a field
 //! >    the runtime's create call carries from that version on is declared (the namespaced
-//! >    kernel parameters a container sets, a container's own host entries), and nothing at
+//! >    kernel parameters a container sets), and nothing at
 //! >    all is required of a revision for the CAPACITY it may be placed on,
 //! >    whatever its network mode.
 //! > 2. A container the agent PROBES (`ContainerDefinition$healthCheck` "maps to
@@ -196,47 +198,47 @@ const ROWS: &[Row] = &[
     Row {
         case: "bridge, with no feature declared",
         request: plain_bridge,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "no networkMode member at all",
         request: plain_default_mode,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "host, whose task uses the instance's own network stack",
         request: plain_host,
-        expected: &[DOCKER_1_18],
+        expected: &[DOCKER_1_21, DOCKER_1_18],
     },
     Row {
         case: "none, whose task has no external connectivity",
         request: plain_none,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "awsvpc pinned to Fargate, whose task has an interface of its own",
         request: plain_awsvpc_fargate,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "three containers declaring nothing require the create version once",
         request: three_plain_containers,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "a soft memory limit, a create-call member needing no capability of its own",
         request: memory_reservation,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "a namespaced kernel parameter, which needs its own version of the API",
         request: system_control,
-        expected: &[DOCKER_1_24],
+        expected: &[DOCKER_1_21, DOCKER_1_24],
     },
     Row {
         case: "a container the agent may restart in place",
         request: restart_policy,
-        expected: &[CONTAINER_RESTART_POLICY],
+        expected: &[DOCKER_1_21, CONTAINER_RESTART_POLICY],
     },
 ];
 
@@ -345,27 +347,28 @@ const PROBE_ROWS: &[ProbeRow] = &[
     ProbeRow {
         case: "a container that is neither probed nor waited on",
         containers: unprobed,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     ProbeRow {
         case: "a probed container",
         containers: probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
+        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probe that also carries its grace period",
         containers: probed_with_start_period,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
+        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "two probed containers report the version once",
         containers: two_probed,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
+        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ProbeRow {
         case: "a probed container and one that waits for it to pass",
         containers: probed_and_waiting,
         expected: &[
+            DOCKER_1_21,
             CONTAINER_HEALTH_CHECK,
             CONTAINER_ORDERING,
             DOCKER_1_29,
@@ -373,18 +376,15 @@ const PROBE_ROWS: &[ProbeRow] = &[
     },
 ];
 
-/// One row of the no-feature table: a registration body, whether its containers declare a
-/// feature of their own (a row that declares none requires its network stack's attributes
-/// ALONE), and whether any field of it needs the container-runtime API version 1.21 — a
-/// container's own host entries or the fault-injection endpoint, which no row here declares.
+/// One row of the no-feature table: a registration body, and whether its containers declare a
+/// feature of their own (a row that declares none requires the version its containers are
+/// CREATED at and its network stack's attributes ALONE).
 struct BaseRow {
     case: &'static str,
     /// The registration body, without `family`.
     request: fn() -> Value,
     /// Whether any container of the revision declares a feature with a capability of its own.
     declares_a_feature: bool,
-    /// Whether a field of the revision needs the runtime API version 1.21.
-    needs_the_create_version: bool,
 }
 
 /// A revision pinned to the launch type the caller's own capacity serves.
@@ -474,97 +474,81 @@ const BASE_ROWS: &[BaseRow] = &[
         case: "bridge, declaring nothing",
         request: plain_bridge,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "no networkMode member at all",
         request: plain_default_mode,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "none, whose task has no external connectivity",
         request: plain_none,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "host, on the instance's own network stack",
         request: plain_host,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "awsvpc pinned to Fargate",
         request: plain_awsvpc_fargate,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "awsvpc pinned to Fargate beside the caller's own capacity",
         request: pinned_to_fargate_and_ec2,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "pinned to the EC2 launch type",
         request: pinned_to_ec2,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "pinned to the external launch type",
         request: pinned_to_external,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "sized at the task level",
         request: task_sized_awsvpc,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "three containers declaring nothing",
         request: three_plain_containers,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "one container the agent may restart in place",
         request: restart_policy,
         declares_a_feature: true,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "one container reserving a soft memory limit",
         request: memory_reservation,
         declares_a_feature: false,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "one probed container",
         request: probed_bridge,
         declares_a_feature: true,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "a probed container pinned to Fargate alone",
         request: fargate_probed,
         declares_a_feature: true,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "a log driver and nothing else",
         request: log_driver_only,
         declares_a_feature: true,
-        needs_the_create_version: false,
     },
     BaseRow {
         case: "several features across two containers",
         request: several_features,
         declares_a_feature: true,
-        needs_the_create_version: false,
     },
 ];
 
@@ -574,9 +558,10 @@ fn probed_bridge() -> Value {
 }
 
 /// RULE 1, from the other side: NO attribute is required of a revision for the capacity it may
-/// be placed on — the container-runtime API version 1.21 is required by the fields served at
-/// that version alone, which no row here declares — so a revision that declares no feature of
-/// its own requires the attributes its network stack asks for and nothing else,
+/// be placed on — every revision requires the container-runtime API version its containers are
+/// CREATED at, ONCE and first — so a revision that declares no feature of
+/// its own requires that version and the attributes its network stack asks for and nothing
+/// else,
 /// whichever network mode its task runs in, whichever launch type the registration pins and
 /// however many containers it declares.
 #[tokio::test]
@@ -591,19 +576,19 @@ async fn a_revision_requires_no_attribute_its_fields_do_not_need() {
         {
             let actual = required_attributes(&definition, case);
             assert_no_repeats(&actual, case, source, &definition);
-            let carries_create_version = actual.iter().any(|name| name == DOCKER_1_21);
             assert_eq!(
-                carries_create_version, row.needs_the_create_version,
+                actual.first().map(String::as_str),
+                Some(DOCKER_1_21),
                 "case {case:?}: {source} expected the runtime API version \
-                 {DOCKER_1_21} to be required: {}, got {actual:?} in {definition}",
-                row.needs_the_create_version
+                 {DOCKER_1_21} its containers are created at first, got {actual:?} in \
+                 {definition}",
             );
             if !row.declares_a_feature {
                 assert_eq!(
                     actual,
                     required_without_features(&actual),
                     "case {case:?}: {source} expected a revision declaring no feature to \
-                     require its network stack's \
+                     require the create version and its network stack's \
                      attributes alone, got {actual:?} in {definition}"
                 );
             }
@@ -611,12 +596,13 @@ async fn a_revision_requires_no_attribute_its_fields_do_not_need() {
     }
 }
 
-/// What a revision declaring no feature of its own may require: the attributes the network
+/// What a revision declaring no feature of its own may require: the version its containers are
+/// CREATED at and the attributes the network
 /// stack its containers are created on asks for — nothing else.
 fn required_without_features(actual: &[String]) -> Vec<String> {
     actual
         .iter()
-        .filter(|name| [DOCKER_1_18, TASK_ENI].contains(&name.as_str()))
+        .filter(|name| [DOCKER_1_21, DOCKER_1_18, TASK_ENI].contains(&name.as_str()))
         .cloned()
         .collect()
 }

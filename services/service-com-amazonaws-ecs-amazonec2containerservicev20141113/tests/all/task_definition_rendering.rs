@@ -332,6 +332,9 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
     const SSM_SECRET: &str = "arn:aws:ssm:us-west-2:000000000000:parameter/prod/db";
     const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
     const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
+    /// The version a revision's containers are CREATED at, which every revision requires and
+    /// reports first, whatever else it declares.
+    const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
     const TASK_ENI: &str = "ecs.capability.task-eni";
     const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
     const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -625,8 +628,10 @@ async fn requires_attributes_are_derived_from_the_features_the_revision_declares
             // The capabilities a row's features need, beside the container-create version every
             // revision a container instance can run requires and what the network stack its
             // containers are created on needs,
-            // are the WHOLE list — each row names them in the place the derivation reports them.
-            let expected: Vec<&str> = row.expected.clone();
+            // are the WHOLE list — each row names them in the place the derivation reports them,
+            // behind that create version.
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            expected.extend(row.expected.iter().copied());
             let actual: Vec<String> = list(&definition, "requiresAttributes", case)
                 .iter()
                 .map(|attribute| {

@@ -9,20 +9,20 @@
 //! The rule under test:
 //!
 //! > `TaskDefinition$requiresAttributes` is "the container instance attributes required by
-//! > your task", so every entry stands for something the revision DECLARES: nothing is
+//! > your task", so every entry beyond the container-runtime API version the task's
+//! > containers are CREATED at stands for something the revision DECLARES: nothing is
 //! > required of it for the CAPACITY it may be placed on. A revision whose fields need no
-//! > capability requires none, whichever launch types it is validated against, and the
-//! > runtime API version `1.21` is required by the fields served at that version — a
-//! > container's own host entries (`ContainerDefinition$extraHosts`, which "maps to
-//! > `ExtraHosts` in the docker container create command") and the fault-injection endpoint a
-//! > revision's containers may be sent requests at — and by nothing else.
+//! > capability requires the create version alone, whichever launch types it is validated
+//! > against, and that version is required ONCE however many of its fields are carried by
+//! > it — a container's own host entries (`ContainerDefinition$extraHosts`, which "maps to
+//! > `ExtraHosts` in the docker container create command") among them.
 //!
 //! The rows span what the rule generalises over: pinning
 //! nothing, pinning each launch type that places on instances
 //! (`smithy_query(query="shape", shape="com.amazonaws.ecs#Compatibility")` -> `EC2`,
 //! `FARGATE`, `EXTERNAL`, `MANAGED_INSTANCES`), pinning Fargate alone, and pinning Fargate
 //! BESIDE the caller's own capacity — crossed with the network mode the task runs in and with
-//! the features its containers declare, the two that DO need that version among them, so the
+//! the features its containers declare, so the
 //! POSITION each attribute is reported at is read
 //! too.
 //!
@@ -219,42 +219,42 @@ const ROWS: &[Row] = &[
     Row {
         case: "no launch type pinned, in the documented default mode",
         request: pinned_to_nothing,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "no launch type pinned, with one privileged container",
         request: bridge_with_a_feature,
-        expected: &[PRIVILEGED_CONTAINER],
+        expected: &[DOCKER_1_21, PRIVILEGED_CONTAINER],
     },
     Row {
         case: "pinned to the EC2 launch type, with a probed container on the host stack",
         request: pinned_to_ec2,
-        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_18, DOCKER_1_29],
+        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_18, DOCKER_1_29],
     },
     Row {
         case: "pinned to the external launch type",
         request: pinned_to_external,
-        expected: &[],
+        expected: &[DOCKER_1_21],
     },
     Row {
         case: "pinned to the capacity Amazon ECS operates for a cluster",
         request: pinned_to_managed_instances,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone",
         request: pinned_to_fargate,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate beside the caller's own capacity",
         request: pinned_to_fargate_and_ec2,
-        expected: &[DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone, with one privileged container",
         request: pinned_to_fargate_with_a_feature,
-        expected: &[PRIVILEGED_CONTAINER, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_21, PRIVILEGED_CONTAINER, DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "a container created with host entries of its own",
@@ -268,9 +268,9 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULE: every attribute a revision requires stands for a field it DECLARES — so the runtime
-/// API version 1.21 is required by the fields served at that version and by no revision for the
-/// capacity it may be placed on, and it is required once.
+/// RULE: every attribute a revision requires beyond the version its containers are CREATED at
+/// stands for a field it DECLARES — so no revision requires an API version for the capacity it
+/// may be placed on, and the create version is required once, whatever else needs it.
 #[tokio::test]
 async fn the_required_api_versions_follow_the_fields_the_revision_declares() {
     let router = service();

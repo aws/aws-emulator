@@ -9,14 +9,15 @@
 //! The rule under test:
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
-//! > task") carries one container-agent capability per FEATURE the revision declares that
+//! > task") carries the container-runtime API version the task's containers are CREATED at,
+//! > one container-agent capability per FEATURE the revision declares that
 //! > only an instance publishing that capability can serve, and nothing a revision does not
 //! > declare. The one further thing the network
 //! > MODE
 //! > contributes is the stack its containers are created on: `host` and `awsvpc` attach the
 //! > task to the EC2 network stack ("The `host` and `awsvpc` network modes ... use the EC2
 //! > network stack instead of the virtualized network stack provided by the `bridge` mode")
-//! > — the API floor both need and
+//! > — the API version both need and
 //! > the agent capability that allocates an `awsvpc` task "an
 //! > elastic network interface" of its own — while `bridge`, the documented default a
 //! > revision declaring no mode runs under, and `none` ask for nothing further.
@@ -243,11 +244,17 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
             if let Some(declared) = mode.declared {
                 request["networkMode"] = json!(declared);
             }
-            // The WHOLE list: what the container's feature needs, then what the
+            // The WHOLE list: the version the revision's containers are CREATED at, then what
+            // the container's feature needs, then what the
             // task's own network stack needs, and
             // last the version a probe is carried by — one entry per capability, in that order.
-            let mut expected: Vec<&str> = feature.attributes.to_vec();
-            for name in mode.networking.iter().chain(feature.trailing) {
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            for name in feature
+                .attributes
+                .iter()
+                .chain(mode.networking)
+                .chain(feature.trailing)
+            {
                 if !expected.contains(name) {
                     expected.push(name);
                 }
@@ -267,12 +274,13 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
 }
 
 /// RULE, from the other side: a member the container runtime's CREATE call carries for a
-/// container is what decides which API version the revision requires — the hosts-file
+/// container asks for no API version beyond the one that container is CREATED at — neither the
+/// hosts-file
 /// entries one container is created with (`ContainerDefinition$extraHosts` "maps to
-/// `ExtraHosts` in the docker container create command") need the version that carries that
-/// option, reported ONCE whichever mode the revision runs in, while the soft memory limit it
-/// is reserved (`$memoryReservation` "maps to `MemoryReservation`" in the same command), which
-/// no instance publishes a capability for, contributes none.
+/// `ExtraHosts` in the docker container create command") nor the soft memory limit it
+/// is reserved (`$memoryReservation` "maps to `MemoryReservation`" in the same command), for
+/// which no instance publishes a capability at all — so the list is the same under every mode
+/// but for the stack that mode attaches the task to.
 #[tokio::test]
 async fn create_call_members_contribute_only_the_api_version_they_need() {
     let router = service();
@@ -302,7 +310,12 @@ async fn create_call_members_contribute_only_the_api_version_they_need() {
                 "networkMode": mode,
                 "containerDefinitions": [container(declares)],
             });
-            let mut expected: Vec<&str> = feature_attributes.to_vec();
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            for name in feature_attributes.iter() {
+                if !expected.contains(name) {
+                    expected.push(name);
+                }
+            }
             // Beside it, only what the task's own network stack needs.
             for name in MODES
                 .iter()

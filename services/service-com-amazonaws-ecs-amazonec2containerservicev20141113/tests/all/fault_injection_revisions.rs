@@ -219,11 +219,11 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
         for (column, suffix, member, expect_capability) in columns {
             let case = &format!("{} with enableFaultInjection {column}", row.case);
             let family = format!("faultinj{index}{suffix}");
-            let mut expected: Vec<&str> = Vec::new();
+            // The version the revision's containers are created at comes first, whatever
+            // else the revision declares.
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
             if expect_capability {
-                // The runtime API version that endpoint is served at comes first, the
-                // capability the agent publishes for it next.
-                expected.push(DOCKER_1_21);
+                // The capability the agent publishes for serving that endpoint comes next.
                 expected.push(FAULT_INJECTION);
             }
             // One attribute per capability, at the position the first feature that needed it
@@ -305,7 +305,8 @@ async fn a_mode_that_does_not_serve_fault_injection_refuses_to_enable_it() {
                  revision, got {definition}"
             );
             let actual = required_attributes(&definition, case);
-            let expected: Vec<&str> = row.required.to_vec();
+            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            expected.extend_from_slice(row.required);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \

@@ -4,17 +4,19 @@
 //! the stored revision and reported through `TaskDefinition$requiresAttributes` ("The
 //! container instance attributes required by your task").
 //!
-//! Every feature a revision declares that only a container instance publishing a
-//! capability can serve contributes that capability's attribute, and NOTHING a revision
-//! does not declare contributes one: a revision whose fields declare no such feature
-//! requires no attribute at all, nothing being required of it for the CAPACITY it may be
-//! placed on. Every
+//! EVERY revision requires the container-runtime API version its containers are CREATED
+//! at, which is reported FIRST ([`container_create_api_version`]); beside it, every feature
+//! a revision declares that only a container instance publishing a capability can serve
+//! contributes that capability's attribute, and NOTHING a revision does not declare
+//! contributes one — nothing is required of a revision for the CAPACITY it may be placed
+//! on. Every other
 //! `docker-remote-api.<version>` entry is derived from a field that the container runtime's
 //! create call carries only from that version on. The
 //! list is reported
-//! in the order Amazon ECS derives it: the capabilities each CONTAINER's own features need
-//! first, container by container and feature by feature, then the ones the revision
-//! as a whole needs — the task
+//! in the order Amazon ECS derives it: the create version first, then the capabilities each
+//! CONTAINER's own features need,
+//! container by container and feature by feature, then the ones the revision
+//! as a whole needs — its volumes', the namespaces its containers share, the task
 //! role's, fault injection, the execution role's image pull, the
 //! network stack its containers are created on and the Docker
 //! remote-API version a container's probe and the startup-ordering feature are
@@ -65,27 +67,60 @@ pub const ATTRIBUTE_DOCKER_REMOTE_API_1_19: &str =
 /// container create command and the `--sysctl` option to docker run". A container setting
 /// any needs an instance speaking it, which is the version recorded revisions pair the
 /// member with.
+///
+/// The same version carries the PROCESS namespace a whole task's containers are created to
+/// share (`TaskDefinition$pidMode` "maps to `PidMode` in the docker container create
+/// command"), so it is the version the containers of such a revision are CREATED at
+/// ([`container_create_api_version`]) rather than an entry beside the create version — the
+/// recorded pairing for that member.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_24: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.24";
 
-/// The Docker remote-API version a container instance needs to create a container with
-/// HOST ENTRIES of its own, as the agent publishes its API versions
-/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`).
+/// The Docker remote-API version that carries the IPC namespace a whole task's containers
+/// are created to share: `TaskDefinition$ipcMode` "maps to `IpcMode` in the docker container
+/// create command", whose modes — the namespace confined to the task, the instance's own, and
+/// the private namespace `none` names — that runtime's create call serves only from this
+/// version on, later than the process namespace of [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`]. So a
+/// revision setting one has its containers CREATED at this version
+/// ([`container_create_api_version`]), the RECORDED pairing for the member: a revision that
+/// sets the process namespace alone is created at the earlier version, and one that sets
+/// neither at the earlier one still.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_32: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.32";
+
+/// The Docker remote-API version a container instance needs to CREATE a task's containers
+/// at all, as the agent publishes its API versions
+/// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`) — the version every
+/// recorded revision requires of the instance it is placed on, reported as the first entry
+/// of its list ([`container_create_api_version`]).
 ///
-/// `ContainerDefinition$extraHosts` is "a list of hostnames and IP address mappings to
-/// append to the `/etc/hosts` file on the container" and "maps to `ExtraHosts` in the docker
-/// container create command", an option the container runtime's create call carries only
-/// from this version on, so a container declaring any needs an instance speaking it. The
-/// same version serves the fault-injection endpoint a revision's containers may be sent
-/// requests at ([`ATTRIBUTE_FAULT_INJECTION`]), which recorded revisions pair with this
-/// version.
-///
-/// It is derived from those FIELDS alone and never from the capacity a revision may be placed
-/// on: `TaskDefinition$requiresAttributes` names "the container instance attributes
-/// required by your task", so every entry stands for something the revision DECLARES, and a
-/// revision declaring neither carries no entry for this version however it is placed.
+/// The same version carries the create-call options a container's own host entries and a
+/// task's driver-backed volumes are created with: `ContainerDefinition$extraHosts` "maps to
+/// `ExtraHosts` in the docker container create command" and
+/// `DockerVolumeConfiguration$driver` "maps to `Driver` in the docker container create
+/// command", so neither asks for a version beyond the one its container is created at.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_21: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.21";
+
+/// The capability a container instance publishes when its agent can create a task's
+/// containers in a SHARED process or IPC namespace (`ecs.capability.pid-ipc-namespace-
+/// sharing`) — what `TaskDefinition$pidMode` ("The process namespace to use for the
+/// containers in the task") and `TaskDefinition$ipcMode` ("The IPC resource namespace to
+/// use for the containers in the task") ask for. Only an instance whose agent arranges
+/// those namespaces can run such a revision, so either member contributes this capability,
+/// beside the runtime API version the namespaces are set at
+/// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_24`], the version recorded revisions pair the two
+/// members with).
+pub const ATTRIBUTE_PID_IPC_NAMESPACE_SHARING: &str = "ecs.capability.pid-ipc-namespace-sharing";
+
+/// The prefix of the capability a container instance publishes for ONE Docker volume
+/// PLUGIN its agent can create volumes through, completed by the driver's own name
+/// (`ecs.capability.docker-plugin.<driver>`): `DockerVolumeConfiguration$driver` is "the
+/// Docker volume driver to use", whose value "must match the driver name provided by Docker
+/// because it is used for TASK PLACEMENT" — which is this list's whole purpose, so a
+/// revision declaring such a volume can only be placed on an instance publishing that
+/// driver's capability.
+pub const ATTRIBUTE_DOCKER_PLUGIN_PREFIX: &str = "ecs.capability.docker-plugin.";
 
 /// The capability a container instance publishes when its agent can RESTART a container of a
 /// task in place rather than replacing the task (`ecs.capability.container-restart-policy`) —
@@ -166,6 +201,12 @@ pub const ATTRIBUTE_EFS_AUTH: &str = "ecs.capability.efsAuth";
 /// (`com.amazonaws.ecs.capability.docker-remote-api.<version>`). RECORDED pairing: a revision
 /// declaring an `efsVolumeConfiguration` volume carries this version, and one declaring none
 /// carries it for no other reason.
+///
+/// A Docker volume the agent provisions for the task is created through the same runtime's
+/// VOLUME API (`DockerVolumeConfiguration$driverOpts` "maps to `DriverOpts` in the docker
+/// create-volume command", `$labels` to "the `xxlabel` option to docker volume create"), which
+/// that API grew in this version too, so a revision declaring a `dockerVolumeConfiguration`
+/// volume carries it as well.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_25: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.25";
 
@@ -233,6 +274,35 @@ fn require(out: &mut Vec<String>, name: String) {
     }
 }
 
+/// The container-runtime API version the containers of `definition` are CREATED at: the
+/// version `TaskDefinition$requiresAttributes` reports FIRST for every revision, since no
+/// instance whose agent speaks an earlier API can create the task's containers at all.
+///
+/// [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`] for a revision that leaves the namespaces its
+/// containers are created in to the instance's runtime, and the version the namespace it
+/// DOES set is carried by for one that sets them itself: the IPC namespace of
+/// [`ATTRIBUTE_DOCKER_REMOTE_API_1_32`] (`TaskDefinition$ipcMode`) over the process
+/// namespace of [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`] (`$pidMode`), those being create-call
+/// options the runtime's API carries only from those versions on — so such a revision is
+/// created at that version rather than requiring the earlier one beside it. A member left
+/// out or left BLANK sets no
+/// namespace ("If no value is specified, then the IPC resource namespace sharing depends on
+/// the Docker daemon setting on the container instance"), the reading every other member a
+/// feature is derived from is given.
+///
+/// This is the ONE entry a revision requires without declaring a feature of its own; every
+/// other entry stands for something the revision DECLARES, never for the CAPACITY it may be
+/// placed on.
+pub(super) fn container_create_api_version(definition: &TaskDefinitionRecord) -> &'static str {
+    if stated(&definition.ipc_mode).is_some() {
+        ATTRIBUTE_DOCKER_REMOTE_API_1_32
+    } else if stated(&definition.pid_mode).is_some() {
+        ATTRIBUTE_DOCKER_REMOTE_API_1_24
+    } else {
+        ATTRIBUTE_DOCKER_REMOTE_API_1_21
+    }
+}
+
 /// The container-instance attributes ONE container of a revision requires, appended to
 /// `out`. `has_execution_role` is whether the REVISION carries an `executionRoleArn`,
 /// which some container features need beside themselves. See
@@ -286,16 +356,9 @@ pub(super) fn container_required_attributes(
     if declares_startup_ordering(container) {
         require(out, ATTRIBUTE_CONTAINER_ORDERING.to_string());
     }
-    // A container created with host entries of its own needs an instance whose runtime API
-    // carries that option ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]). An EMPTY list appends
-    // nothing, the same reading every other list a feature is derived from is given.
-    if container
-        .extra_hosts
-        .as_ref()
-        .is_some_and(|hosts| !hosts.is_empty())
-    {
-        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
-    }
+    // A container created with host entries of its own is created with an option the same
+    // API version carries ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), so it needs no version
+    // beyond the one its container is created at.
     // A container the agent may RESTART in place needs the capability that feature is served
     // by ([`ATTRIBUTE_CONTAINER_RESTART_POLICY`]). The policy's PRESENCE is what asks for it:
     // a stored revision carries the policy's values whether or not `enabled` turns the
@@ -397,7 +460,9 @@ impl TaskDefinitionRecord {
     /// `TaskDefinition$requiresAttributes`: "The container instance attributes required
     /// by your task."
     ///
-    /// DERIVED from the stored revision: every feature it declares that only a container
+    /// DERIVED from the stored revision: the container-runtime API version its containers
+    /// are CREATED at comes first ([`container_create_api_version`]), and beside it every
+    /// feature the revision declares that only a container
     /// instance publishing a capability can serve contributes that capability's
     /// attribute — a container's `logConfiguration` needs the Docker remote-API version
     /// that carries one, the attribute of the driver it names, the version that carries
@@ -415,7 +480,12 @@ impl TaskDefinitionRecord {
     /// EFS file system needs [`ATTRIBUTE_EFS`], the runtime API version such a mount is made at
     /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_25`]) and, where the agent has to set that mount up as
     /// more than a plain NFS mount ([`super::efs_mount_needs_authorization_support`]),
-    /// [`ATTRIBUTE_EFS_AUTH`]; a `proxyConfiguration`
+    /// [`ATTRIBUTE_EFS_AUTH`]; a DOCKER volume needs the runtime API version the agent
+    /// creates one through ([`ATTRIBUTE_DOCKER_REMOTE_API_1_25`]) and, where it names a
+    /// driver, that plugin's own capability ([`ATTRIBUTE_DOCKER_PLUGIN_PREFIX`]); a
+    /// `pidMode` or an `ipcMode` needs
+    /// [`ATTRIBUTE_PID_IPC_NAMESPACE_SHARING`], those namespaces being set at the version
+    /// such a revision's containers are created at; a `proxyConfiguration`
     /// needs [`ATTRIBUTE_APP_MESH`] and the runtime API version the proxy's own user is set at;
     /// a
     /// `linuxParameters` that mounts a `tmpfs` or sizes the container's `/dev/shm` needs
@@ -428,17 +498,15 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_CONTAINER_ORDERING`] and the same version that feature is
     /// served by; a revision whose containers accept
     /// fault-injection requests (`enableFaultInjection`) needs
-    /// [`ATTRIBUTE_FAULT_INJECTION`] and the runtime API version that endpoint is served at
-    /// ([`ATTRIBUTE_DOCKER_REMOTE_API_1_21`]), the version a container's own `extraHosts`
-    /// needs too; such an image TOGETHER with an
+    /// [`ATTRIBUTE_FAULT_INJECTION`]; such an image TOGETHER with an
     /// `executionRoleArn` needs [`ATTRIBUTE_EXECUTION_ROLE_ECR_PULL`], the pull made as
     /// that role; and a task on the EC2 network stack (`awsvpc`
-    /// or `host`) needs the Docker
-    /// remote-API floor [`ATTRIBUTE_DOCKER_REMOTE_API_1_18`] names, with
+    /// or `host`) needs the runtime API version that stack is
+    /// served at ([`ATTRIBUTE_DOCKER_REMOTE_API_1_18`]), with
     /// [`ATTRIBUTE_TASK_ENI`] beside it where the task is allocated an interface of its own.
-    /// EVERY entry stands for something the revision DECLARES: nothing is required of it for
-    /// the CAPACITY it may be placed on, so a revision whose fields need no capability reads
-    /// back with the empty list however it is placed. Every
+    /// EVERY other entry stands for something the revision DECLARES: nothing is required of it
+    /// for the CAPACITY it may be placed on, so a revision whose fields need no capability
+    /// reads back with the create version alone however it is placed. Every other
     /// container-runtime API version is derived only from a FIELD the runtime's
     /// create call carries at that version (the kernel parameters of
     /// [`ATTRIBUTE_DOCKER_REMOTE_API_1_24`], the mounts of
@@ -455,6 +523,10 @@ impl TaskDefinitionRecord {
     /// remote-API entry per API VERSION a feature of it needs.
     pub fn requires_attributes(&self) -> Option<Vec<Attribute>> {
         let mut names = Vec::new();
+        // The version the revision's containers are CREATED at comes first: no instance whose
+        // agent speaks an earlier API can create them at all
+        // ([`container_create_api_version`]).
+        require(&mut names, container_create_api_version(self).to_string());
         let has_execution_role = self.execution_role_arn.is_some();
         for container in &self.container_definitions {
             container_required_attributes(container, has_execution_role, &mut names);
@@ -469,13 +541,42 @@ impl TaskDefinitionRecord {
         // the container created over such a volume needs an
         // instance speaking the runtime API version that mount is made at
         // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_25`]) — in the order a recorded revision carries
-        // them. A volume of any other kind asks the agent for nothing of the sort.
-        for configuration in efs_volume_configurations(&self.volumes) {
-            if efs_mount_needs_authorization_support(configuration) {
-                require(&mut names, ATTRIBUTE_EFS_AUTH.to_string());
+        // them. Volume by volume, in the order the revision declares them, so a revision
+        // mounting more than one kind requires what each of them needs. A volume that is a
+        // plain bind mount of a host path, or one configured at launch, asks the agent for
+        // nothing of the sort.
+        for volume in &self.volumes {
+            if let Some(configuration) = volume.efs_volume_configuration.as_ref() {
+                if efs_mount_needs_authorization_support(configuration) {
+                    require(&mut names, ATTRIBUTE_EFS_AUTH.to_string());
+                }
+                require(&mut names, ATTRIBUTE_EFS.to_string());
+                require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_25.to_string());
             }
-            require(&mut names, ATTRIBUTE_EFS.to_string());
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_25.to_string());
+            // A DOCKER volume is provisioned for the task by the agent through the container
+            // runtime's own volume API: the DRIVER it is created through is a create-call
+            // option of the version [`ATTRIBUTE_DOCKER_REMOTE_API_1_21`] names, the driver
+            // itself is a PLUGIN only an instance publishing that plugin's capability can
+            // create a volume through ([`ATTRIBUTE_DOCKER_PLUGIN_PREFIX`]), and the volume
+            // API the agent creates it with is served from
+            // [`ATTRIBUTE_DOCKER_REMOTE_API_1_25`] on. A volume naming NO driver is created
+            // through no plugin, so it needs neither the driver option nor a plugin's
+            // capability.
+            if let Some(configuration) = volume.docker_volume_configuration.as_ref() {
+                if let Some(driver) = stated(&configuration.driver) {
+                    require(&mut names, format!("{ATTRIBUTE_DOCKER_PLUGIN_PREFIX}{driver}"));
+                }
+                require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_25.to_string());
+            }
+        }
+        // The process and IPC namespaces a task's containers are created in are arranged by
+        // the agent, which is a capability of its own beside the API version those namespaces
+        // are set at (the version such a revision's containers are created at,
+        // [`container_create_api_version`]): a revision that names either mode needs it, and
+        // one that names neither leaves each container in the namespace the instance's
+        // runtime gives it by default, which asks for nothing.
+        if stated(&self.pid_mode).is_some() || stated(&self.ipc_mode).is_some() {
+            require(&mut names, ATTRIBUTE_PID_IPC_NAMESPACE_SHARING.to_string());
         }
         // A revision that names a TASK role has the agent serve that role's credentials to
         // its containers, which is its own capability ([`ATTRIBUTE_TASK_IAM_ROLE`]) — so a
@@ -484,11 +585,9 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_TASK_IAM_ROLE.to_string());
         }
         // A revision whose containers may be sent fault-injection requests needs the agent
-        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]), behind the runtime API
-        // version that endpoint is served at. A revision that
+        // capability that serves them ([`ATTRIBUTE_FAULT_INJECTION`]). A revision that
         // leaves the feature off needs nothing of the kind ("The default value is `false`").
         if self.enable_fault_injection == Some(true) {
-            require(&mut names, ATTRIBUTE_DOCKER_REMOTE_API_1_21.to_string());
             require(&mut names, ATTRIBUTE_FAULT_INJECTION.to_string());
         }
         // The pull of such an image is made AS the execution role where the revision names
@@ -497,7 +596,7 @@ impl TaskDefinitionRecord {
             require(&mut names, ATTRIBUTE_EXECUTION_ROLE_ECR_PULL.to_string());
         }
         // The network stack a task's containers are created on is the one feature of the
-        // MODE itself: a task on the EC2 network stack needs the API floor that stack is
+        // MODE itself: a task on the EC2 network stack needs the API version that stack is
         // served at, and one allocated an interface of its OWN needs the agent capability
         // that attaches it too — in that order, as a recorded list carries them. The
         // virtualized stack the other modes give a task asks for nothing beyond the
