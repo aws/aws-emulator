@@ -37,8 +37,8 @@
 //! A call this emulator has not implemented answers 501 and is NOT recorded: event history is
 //! the record of the calls an account's APIs actually served. Neither is a request refused
 //! BEFORE it was dispatched — a member outside a modelled constraint, a body that does not
-//! deserialize — which is answered without the typed call a record is built from ever
-//! happening.
+//! deserialize, a caller the IAM policies in force do not permit ([`super::authorization`]) —
+//! which is answered without the typed call a record is built from ever happening.
 //!
 //! # What bounds the recording
 //!
@@ -67,7 +67,10 @@ pub const EVENT_SOURCE: &str = "workspaces.amazonaws.com";
 
 /// The Region a record names when the request carries no SigV4 credential scope to read one
 /// off (an anonymous or host-routed request).
-const DEFAULT_REGION: &str = "us-east-1";
+///
+/// The authorization leg reads it too ([`super::authorization`]): the Region a call was signed
+/// for is the Region of the resources it addresses, so one reading serves both.
+pub(crate) const DEFAULT_REGION: &str = "us-east-1";
 
 /// The request members this service's records carry the redaction literal for instead of the
 /// value the caller sent: every member whose target this model marks `@sensitive`.
@@ -192,23 +195,43 @@ macro_rules! call_kind {
     };
 }
 
-/// Serve one operation of this service audited, as a call of the stated kind.
+/// Serve one operation of this service audited, as a call of the stated kind, behind the
+/// AUTHORIZATION gate ([`super::authorization::Authorized`]).
+///
+/// The gate is OUTSIDE the audited call, because IAM decides a call before the service looks at
+/// what the request named: a call it refuses reaches neither the operation nor the record the
+/// audited wrapper writes, exactly as every other request this service refuses before dispatch.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
     ) => {{
         $(
-            $table.serve(
-                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                call_kind!($kind),
-            );
+            {
+                let for_iam = ::std::sync::Arc::clone($engine);
+                $table.serve_behind(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                    call_kind!($kind),
+                    move |audited, _envelope| {
+                        super::authorization::Authorized::new(
+                            stringify!($operation),
+                            super::authorization::read_document::<
+                                crate::ops::$module::$operation<Eng>,
+                            >,
+                            for_iam,
+                            ::std::boxed::Box::new(audited)
+                                as ::std::boxed::Box<dyn ::smithy_server_runtime::ErasedOperation>,
+                        )
+                    },
+                );
+            }
         )*
     }};
 }
 
 /// Serve one account-link operation audited, with the audited call served INSIDE that API's
-/// own refusal wording ([`super::AccountLinkRefusal`]).
+/// own refusal wording ([`super::AccountLinkRefusal`]), and both behind the AUTHORIZATION gate
+/// ([`super::authorization::Authorized`]).
 ///
 /// The wrapper stays OUTSIDE the audited call for the reason it exists: it answers a request
 /// that breaks a modelled constraint before the operation runs, and such a request reached no
@@ -221,11 +244,28 @@ macro_rules! wire_account_link {
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
     ) => {{
         $(
-            $table.serve_behind(
-                crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
-                call_kind!($kind),
-                |audited, _envelope| super::AccountLinkRefusal::new(audited),
-            );
+            {
+                let for_iam = ::std::sync::Arc::clone($engine);
+                $table.serve_behind(
+                    crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
+                    call_kind!($kind),
+                    move |audited, _envelope| {
+                        // The AUTHORIZATION gate is outermost for these rows too: IAM decides a
+                        // call before the service reads the request at all, so a caller the
+                        // policies in force do not permit is told that rather than which member
+                        // of its request breaks a modelled constraint.
+                        super::authorization::Authorized::new(
+                            stringify!($operation),
+                            super::authorization::read_document::<
+                                crate::ops::$module::$operation<Eng>,
+                            >,
+                            for_iam,
+                            ::std::boxed::Box::new(super::AccountLinkRefusal::new(audited))
+                                as ::std::boxed::Box<dyn ::smithy_server_runtime::ErasedOperation>,
+                        )
+                    },
+                );
+            }
         )*
     }};
 }

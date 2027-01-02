@@ -24,6 +24,10 @@
 //!   `ResourceNotFoundException` by all three operations, worded for the resource class
 //!   the identifier places it in, with the requested id reported in the error's own
 //!   `ResourceId` member.
+//! * A tag call is authorized against the ARN of the resource its `ResourceId` names, so a
+//!   grant scoped to one resource's ARN covers the tag calls on that resource and no
+//!   sibling's, a grant conditioned on a tag is decided from the tags the request carries and
+//!   the tags the resource holds, and a refused call leaves the tag set it named untouched.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +38,10 @@ use service_com_amazonaws_workspaces_workspacesservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::account_links::error_code;
-use crate::workspace_lifecycle::{call, emulator_with_engine};
+use crate::workspace_lifecycle::{
+    allow, call, call_as, emulator_with_engine, given_role_policy, given_session, refusal_of,
+    session_arn, SESSION_KEY_ID,
+};
 
 /// The directory every WorkSpace below is created in, and one taggable resource in its
 /// own right (`DirectoryId` is `^(d-[0-9a-f]{8,63}$)|(wsd-[0-9a-z]{8,63}$)$`).
@@ -670,4 +677,418 @@ async fn a_deleted_resource_holds_no_tag_set() {
     let (status, body) =
         create_tags(&router, &group, &json!([{ "Key": "owner", "Value": "platform" }])).await;
     assert_not_found("CreateTags on a deleted group", &group, status, &body);
+}
+
+// --- who may address a resource's tag set ------------------------------------------------
+//
+// A tag call names the resource it acts on by the kind-agnostic `ResourceId`, and IAM
+// authorizes it against the ARN that resource has: a grant scoped to one resource's ARN
+// covers the tag calls on that resource and on no other, and the refused call leaves the tag
+// set it named untouched.
+
+/// The error shape an authorization refusal carries, and the status it carries it at.
+const ACCESS_DENIED: &str = "AccessDeniedException";
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The resource type a WorkSpaces ARN names each taggable kind by, keyed by the identifier
+/// form the model fixes for that kind (longest form first, so `wsipg-` is not read as `ws-`).
+///
+/// The identifier forms are the model's own — `smithy_query(query="shape",
+/// shape="IpGroupId,ConnectionAliasId,WorkspaceId,DirectoryId")` gives `^wsipg-`, `^wsca-`,
+/// `^ws-` and `^((d-)|(wsd-))` — and the resource types are the ones the WorkSpaces entry of
+/// the service-authorization reference lists for those kinds.
+const ARN_RESOURCE_TYPES: &[(&str, &str)] = &[
+    ("wsipg-", "workspaceipgroup"),
+    ("wsca-", "connectionalias"),
+    ("wsd-", "directory"),
+    ("ws-", "workspace"),
+    ("d-", "directory"),
+];
+
+/// The ARN of the resource `resource_id` names, in the Region the harness signs for.
+fn arn_of(resource_id: &str) -> String {
+    let resource_type = ARN_RESOURCE_TYPES
+        .iter()
+        .find(|(prefix, _)| resource_id.starts_with(prefix))
+        .map(|(_, resource_type)| *resource_type)
+        .unwrap_or_else(|| panic!("{resource_id} names a kind this suite creates"));
+    format!(
+        "arn:aws:workspaces:us-east-1:{}:{resource_type}/{resource_id}",
+        engine::emulator_account_id()
+    )
+}
+
+/// A well-formed identifier of the same kind as `resource_id` that names no resource this
+/// emulator holds: the SIBLING a grant may be scoped to instead.
+fn sibling_of(resource_id: &str) -> String {
+    let (prefix, _) = ARN_RESOURCE_TYPES
+        .iter()
+        .find(|(prefix, _)| resource_id.starts_with(prefix))
+        .unwrap_or_else(|| panic!("{resource_id} names a kind this suite creates"));
+    format!("{prefix}00000000")
+}
+
+/// The request one tag operation addresses `resource_id` with.
+fn tag_request(operation: &str, resource_id: &str) -> Value {
+    match operation {
+        "CreateTags" => json!({
+            "ResourceId": resource_id,
+            "Tags": [{ "Key": "owner", "Value": "platform" }],
+        }),
+        "DeleteTags" => json!({ "ResourceId": resource_id, "TagKeys": ["owner"] }),
+        _ => json!({ "ResourceId": resource_id }),
+    }
+}
+
+/// What a row expects of the answer: the call reaching the operation, or IAM's refusal with
+/// the closing clause the row names.
+#[derive(Debug, Clone)]
+enum Expected {
+    Allowed,
+    Refused(&'static str),
+}
+
+/// The clause IAM closes the refusal of `action` with when no statement allows it.
+fn no_policy_allows(action: &str) -> String {
+    format!("because no identity-based policy allows the {action} action")
+}
+
+/// The sentence IAM refuses a request with: who, which action, the resource it addressed and
+/// which of IAM's rules withheld the grant.
+fn not_authorized(principal: &str, action: &str, resource: &str, reason: &str) -> String {
+    format!("User: {principal} is not authorized to perform: {action} on resource: {resource} {reason}")
+}
+
+/// Assert `(status, body)` is IAM's refusal carrying `message`.
+fn assert_refused(case: &str, status: u16, body: &Value, message: &str) {
+    let (code, stated) = refusal_of(body);
+    assert_eq!(
+        (status, code.as_str()),
+        (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+        "case {case}: expected HTTP {ACCESS_DENIED_STATUS} {ACCESS_DENIED}, got {status} with \
+         {body}"
+    );
+    assert_eq!(
+        stated, message,
+        "case {case}: expected IAM's wording, got {stated:?}"
+    );
+}
+
+/// Assert `(status, body)` is NOT an authorization refusal: whatever the operation answers for
+/// the request, the request reached it.
+fn assert_not_refused(case: &str, status: u16, body: &Value) {
+    assert_ne!(
+        status, ACCESS_DENIED_STATUS,
+        "case {case}: an allowed call must reach the operation, got {status} with {body}"
+    );
+    assert_ne!(
+        refusal_of(body).0,
+        ACCESS_DENIED,
+        "case {case}: an allowed call must reach the operation, got {body}"
+    );
+}
+
+/// RULE: a tag call is authorized against the ARN of the resource its `ResourceId` names, so a
+/// grant scoped to one resource's ARN covers the tag calls on that resource and refuses them
+/// on every other resource of the same kind; a grant covering every resource covers them all,
+/// and an explicit `Deny` scoped to the resource wins over an allow of everything.
+///
+/// The rows span what the rule generalises over: the KIND of resource the tag set belongs to
+/// (every kind this emulator holds one for), the OPERATION addressing it (all three of the tag
+/// family, a read among them), and the resource element the grant is scoped to (exactly that
+/// resource, a sibling of the same kind, every resource, and a deny of that resource beside an
+/// allow of everything).
+#[tokio::test]
+async fn a_grant_scoped_to_one_resources_arn_covers_that_resource_alone() {
+    let (router, engine) = emulator_with_engine();
+    given_session(&engine);
+    let resources = taggable_resources(&router, &json!([{ "Key": "owner", "Value": "platform" }]))
+        .await;
+    let principal = session_arn();
+
+    for (kind, resource_id) in &resources {
+        let arn = arn_of(resource_id);
+        let sibling = arn_of(&sibling_of(resource_id));
+        // (how the grant is scoped, the document in force, what the call must answer)
+        let scopes: Vec<(&str, Value, Expected)> = vec![
+            (
+                "scoped to this resource's own ARN",
+                allow(json!("workspaces:*"), json!(arn.clone())),
+                Expected::Allowed,
+            ),
+            (
+                "scoped to every resource",
+                allow(json!("workspaces:*"), json!("*")),
+                Expected::Allowed,
+            ),
+            (
+                "scoped to a sibling of the same kind",
+                allow(json!("workspaces:*"), json!(sibling.clone())),
+                Expected::Refused("no statement allows it"),
+            ),
+            (
+                "scoped to the account's WorkSpaces resources by pattern",
+                allow(
+                    json!("workspaces:*"),
+                    json!(format!(
+                        "arn:aws:workspaces:us-east-1:{}:workspaceipgroup/*",
+                        engine::emulator_account_id()
+                    )),
+                ),
+                if resource_id.starts_with("wsipg-") {
+                    Expected::Allowed
+                } else {
+                    Expected::Refused("no statement allows it")
+                },
+            ),
+            (
+                "allowing everything beside a deny of this resource",
+                json!({
+                    "Version": "2012-10-17",
+                    "Statement": [
+                        { "Effect": "Allow", "Action": "workspaces:*", "Resource": "*" },
+                        { "Effect": "Deny", "Action": "workspaces:*", "Resource": arn.clone() },
+                    ],
+                }),
+                Expected::Refused("an explicit deny"),
+            ),
+        ];
+
+        for (scope, document, expected) in scopes {
+            given_role_policy(&engine, &document);
+            for operation in ["CreateTags", "DescribeTags", "DeleteTags"] {
+                let case = format!("{kind} under a grant {scope}, calling {operation}");
+                let (status, body) = call_as(
+                    &router,
+                    SESSION_KEY_ID,
+                    operation,
+                    &tag_request(operation, resource_id),
+                )
+                .await;
+                match expected {
+                    Expected::Allowed => assert_not_refused(&case, status, &body),
+                    Expected::Refused(rule) => {
+                        let action = format!("workspaces:{operation}");
+                        let reason = if rule == "an explicit deny" {
+                            "with an explicit deny in an identity-based policy".to_string()
+                        } else {
+                            no_policy_allows(&action)
+                        };
+                        assert_refused(
+                            &case,
+                            status,
+                            &body,
+                            &not_authorized(&principal, &action, &arn, &reason),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// RULE: a tag write IAM refuses leaves the tag set it named exactly as it was — the decision
+/// is taken before the handler reads or writes anything.
+#[tokio::test]
+async fn a_refused_tag_call_leaves_the_tag_set_untouched() {
+    let (router, engine) = emulator_with_engine();
+    given_session(&engine);
+    let created = json!([{ "Key": "owner", "Value": "platform" }]);
+    let group = ip_group(&router, "confined-group", &created).await;
+    // The grant names ANOTHER group of the same kind, so no statement covers this one.
+    given_role_policy(
+        &engine,
+        &allow(json!("workspaces:*"), json!(arn_of(&sibling_of(&group)))),
+    );
+
+    for operation in ["CreateTags", "DeleteTags"] {
+        let (status, body) = call_as(
+            &router,
+            SESSION_KEY_ID,
+            operation,
+            &tag_request(operation, &group),
+        )
+        .await;
+        assert_eq!(
+            status, ACCESS_DENIED_STATUS,
+            "case {operation} outside the grant: expected HTTP {ACCESS_DENIED_STATUS}, got \
+             {status} with {body}"
+        );
+    }
+
+    let (status, body) = describe_tags(&router, &group).await;
+    assert_eq!(
+        status, 200,
+        "DescribeTags must answer 200, got {status} with {body}"
+    );
+    assert_eq!(
+        reported_tags("after a refused tag call", &body),
+        expected_tags(&created),
+        "case a refused tag call: the group still holds the tags its create wrote, got {body}"
+    );
+}
+
+/// RULE: the decision is taken on the request as the protocol it ARRIVED in carries it, so the
+/// resource a grant is scoped to decides a call over `rpcv2Cbor` exactly as it decides the same
+/// call over `awsJson1_1` — this service answers the same operations over both.
+///
+/// The rows span the grant's resource element (this group's own ARN, a sibling of the same kind)
+/// crossed with both CBOR container framings a client of that protocol may send.
+#[tokio::test]
+async fn the_decision_is_taken_on_the_request_whichever_protocol_carried_it() {
+    use crate::workspace_properties_local_members::{cbor_call_as, Lengths};
+
+    let (router, engine) = emulator_with_engine();
+    given_session(&engine);
+    let group = ip_group(&router, "cbor-group", &json!([{ "Key": "owner", "Value": "platform" }]))
+        .await;
+    let arn = arn_of(&group);
+    let principal = session_arn();
+    let action = "workspaces:CreateTags";
+
+    for lengths in [Lengths::Declared, Lengths::Indefinite] {
+        // (case, the resource the grant is scoped to, whether the call is allowed)
+        let scopes: Vec<(&str, String, bool)> = vec![
+            ("this group's own ARN", arn.clone(), true),
+            (
+                "a sibling of the same kind",
+                arn_of(&sibling_of(&group)),
+                false,
+            ),
+        ];
+        for (scope, resource, allowed) in scopes {
+            given_role_policy(&engine, &allow(json!(action), json!(resource)));
+            let case = format!(
+                "CreateTags over rpcv2Cbor with {} under a grant on {scope}",
+                lengths.case()
+            );
+            let answer = cbor_call_as(
+                &router,
+                SESSION_KEY_ID,
+                lengths,
+                "CreateTags",
+                &json!({ "ResourceId": &group, "Tags": [{ "Key": "owner", "Value": "platform" }] }),
+            )
+            .await;
+            if allowed {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: an allowed call must reach the operation, got {answer:?}"
+                );
+                continue;
+            }
+            assert_refused(
+                &case,
+                answer.status,
+                &answer.body,
+                &not_authorized(&principal, action, &arn, &no_policy_allows(action)),
+            );
+        }
+    }
+
+    // And the tag set the refused CBOR call named is untouched.
+    let (status, body) = describe_tags(&router, &group).await;
+    assert_eq!(
+        status, 200,
+        "DescribeTags must answer 200, got {status} with {body}"
+    );
+    assert_eq!(
+        reported_tags("after a refused CBOR tag call", &body),
+        expected_tags(&json!([{ "Key": "owner", "Value": "platform" }])),
+        "case a refused CBOR tag call: the group still holds the tags its create wrote, got {body}"
+    );
+}
+
+/// RULE: a grant conditioned on a tag is decided from the tags the REQUEST carries
+/// (`aws:RequestTag/<key>`, `aws:TagKeys`) and the tags the ADDRESSED resource holds
+/// (`aws:ResourceTag/<key>`), so a call whose tags the condition admits is allowed and one
+/// whose tags it does not is refused.
+#[tokio::test]
+async fn a_grant_conditioned_on_a_tag_is_decided_from_the_request_and_the_resource() {
+    let (router, engine) = emulator_with_engine();
+    given_session(&engine);
+    let group = ip_group(&router, "blue-group", &json!([{ "Key": "team", "Value": "blue" }])).await;
+    let arn = arn_of(&group);
+    let principal = session_arn();
+    let action = "workspaces:CreateTags";
+
+    // (case, the document in force, the tags the request attaches, what it must answer)
+    let rows: Vec<(&str, Value, Value, Expected)> = vec![
+        (
+            "a request tag the condition admits",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "workspaces:CreateTags",
+                    "Resource": arn.clone(),
+                    "Condition": { "StringEquals": { "aws:RequestTag/stage": "beta" } },
+                }],
+            }),
+            json!([{ "Key": "stage", "Value": "beta" }]),
+            Expected::Allowed,
+        ),
+        (
+            "a request tag the condition excludes",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "workspaces:CreateTags",
+                    "Resource": arn.clone(),
+                    "Condition": { "StringEquals": { "aws:RequestTag/stage": "beta" } },
+                }],
+            }),
+            json!([{ "Key": "stage", "Value": "prod" }]),
+            Expected::Refused("no statement allows it"),
+        ),
+        (
+            "a resource tag the condition admits",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "workspaces:CreateTags",
+                    "Resource": arn.clone(),
+                    "Condition": { "StringEquals": { "aws:ResourceTag/team": "blue" } },
+                }],
+            }),
+            json!([{ "Key": "stage", "Value": "prod" }]),
+            Expected::Allowed,
+        ),
+        (
+            "a resource tag the condition excludes",
+            json!({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "workspaces:CreateTags",
+                    "Resource": arn.clone(),
+                    "Condition": { "StringEquals": { "aws:ResourceTag/team": "red" } },
+                }],
+            }),
+            json!([{ "Key": "stage", "Value": "prod" }]),
+            Expected::Refused("no statement allows it"),
+        ),
+    ];
+
+    for (case, document, request_tags, expected) in rows {
+        given_role_policy(&engine, &document);
+        let (status, body) = call_as(
+            &router,
+            SESSION_KEY_ID,
+            "CreateTags",
+            &json!({ "ResourceId": &group, "Tags": request_tags }),
+        )
+        .await;
+        match expected {
+            Expected::Allowed => assert_not_refused(case, status, &body),
+            Expected::Refused(_) => assert_refused(
+                case,
+                status,
+                &body,
+                &not_authorized(&principal, action, &arn, &no_policy_allows(action)),
+            ),
+        }
+    }
 }

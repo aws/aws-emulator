@@ -26,6 +26,15 @@ tracing = { workspace = true }
 # this service serves is written into the shared event-history log CloudTrail's
 # `LookupEvents` reads, so the recording is the shared wrapper's rather than per handler.
 service-common = { path = "../common" }
+# The account's IDENTITY-BASED POLICY documents and permissions boundaries: the authorization
+# decision every request to this service is judged by (`src/service/authorization.rs`) reads
+# them through IAM's own accessors, so a document `iam:PutRolePolicy` wrote decides the next
+# call. No cycle: that crate depends on no service crate.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The session registry in that same shared engine, which is where `sts:GetCallerIdentity`
+# answers from: that decision resolves the principal a request's credential speaks for through
+# STS's OWN resolution rather than guessing it. No cycle: that crate does not depend on this one.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

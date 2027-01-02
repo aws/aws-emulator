@@ -17,6 +17,9 @@
 //!   block is left beyond it; resuming with that token continues strictly after the
 //!   last block reported.
 //! * Reporting changes nothing a later caller sees.
+//! * The action authorizes against NO resource, so only a grant whose `Resource` element
+//!   covers every resource allows it: a grant naming an ARN pattern matches nothing, and the
+//!   refusal states no resource clause.
 //!
 //! The suite reuses `workspace_lifecycle`'s harness (`emulator_with_engine` + `call`),
 //! so every assertion is about what a client would see: the request is serialized,
@@ -24,7 +27,10 @@
 
 use serde_json::{json, Value};
 
-use crate::workspace_lifecycle::{call, emulator_with_engine};
+use crate::workspace_lifecycle::{
+    allow, call, call_as, emulator_with_engine, given_role_policy, given_session, refusal_of,
+    session_arn, SESSION_KEY_ID,
+};
 
 /// The `ManagementCidrRanges` a response reports, as owned strings.
 fn reported_ranges(body: &Value) -> Vec<String> {
@@ -501,4 +507,113 @@ async fn a_token_past_the_end_of_the_search_range_reports_no_blocks() {
 /// (`service_com_amazonaws_workspaces_workspacesservice::state::encode_page_token`).
 fn token_for_block(index: u64) -> String {
     service_com_amazonaws_workspaces_workspacesservice::state::encode_page_token(index)
+}
+
+// --- an action that authorizes against no resource ---------------------------------------
+
+/// The error shape an authorization refusal carries, and the status it carries it at.
+const ACCESS_DENIED: &str = "AccessDeniedException";
+const ACCESS_DENIED_STATUS: u16 = 403;
+
+/// The account-level operations of this service, each with a request its modelled constraints
+/// admit, so a refused row is refused by the authorization gate rather than by the request
+/// layer.
+///
+/// Every one of them takes an input naming no resource of this service
+/// (`smithy_query(query="operation",
+/// operation="ListAvailableManagementCidrRanges,DescribeAccount,DescribeAccountModifications,ModifyAccount")`),
+/// which is why the WorkSpaces entry of the service-authorization reference lists them with no
+/// resource type.
+fn account_level_calls() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "ListAvailableManagementCidrRanges",
+            json!({ "ManagementCidrRangeConstraint": "10.0.0.0/16", "MaxResults": 5 }),
+        ),
+        ("DescribeAccount", json!({})),
+        ("DescribeAccountModifications", json!({})),
+        (
+            "ModifyAccount",
+            json!({ "DedicatedTenancySupport": "ENABLED" }),
+        ),
+    ]
+}
+
+/// RULE: an action that authorizes against no resource is granted only by a statement whose
+/// `Resource` element covers every resource; a statement scoped to an ARN — however wide the
+/// pattern — matches nothing and the call is refused, with a sentence that names no resource
+/// because there is none to name.
+///
+/// The rows span what the rule generalises over: the OPERATION (every account-level action of
+/// this service, reads and the write among them) and the resource element the grant is scoped
+/// to (every resource, the account's WorkSpaces resources by pattern, one resource type's
+/// collection, and one resource's own ARN).
+#[tokio::test]
+async fn an_action_with_no_resource_is_granted_only_by_a_statement_covering_every_resource() {
+    let (router, engine) = emulator_with_engine();
+    given_session(&engine);
+    let principal = session_arn();
+    let account = engine::emulator_account_id();
+
+    for (operation, request) in account_level_calls() {
+        let action = format!("workspaces:{operation}");
+        // (how the grant is scoped, the resource element, whether the call is allowed)
+        let scopes: Vec<(&str, Value, bool)> = vec![
+            ("every resource", json!("*"), true),
+            (
+                "the account's WorkSpaces resources by pattern",
+                json!(format!("arn:aws:workspaces:us-east-1:{account}:*")),
+                false,
+            ),
+            (
+                "one resource type's collection",
+                json!(format!(
+                    "arn:aws:workspaces:us-east-1:{account}:workspaceipgroup/*"
+                )),
+                false,
+            ),
+            (
+                "one resource's own ARN",
+                json!(format!(
+                    "arn:aws:workspaces:us-east-1:{account}:workspaceipgroup/wsipg-00000000"
+                )),
+                false,
+            ),
+        ];
+
+        for (scope, resource, allowed) in scopes {
+            given_role_policy(&engine, &allow(json!(action.clone()), resource));
+            let case = format!("{operation} under a grant on {scope}");
+            let (status, body) = call_as(&router, SESSION_KEY_ID, operation, &request).await;
+            if allowed {
+                assert_ne!(
+                    status, ACCESS_DENIED_STATUS,
+                    "case {case}: an allowed call must reach the operation, got {status} with \
+                     {body}"
+                );
+                continue;
+            }
+            let (code, message) = refusal_of(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (ACCESS_DENIED_STATUS, ACCESS_DENIED),
+                "case {case}: expected HTTP {ACCESS_DENIED_STATUS} {ACCESS_DENIED}, got {status} \
+                 with {body}"
+            );
+            assert_eq!(
+                message,
+                format!(
+                    "User: {principal} is not authorized to perform: {action} because no \
+                     identity-based policy allows the {action} action"
+                ),
+                "case {case}: expected IAM's wording for an action with no resource, got \
+                 {message:?}"
+            );
+            assert!(
+                !message.contains("on resource:"),
+                "case {case}: an action that authorizes against no resource names none, got \
+                 {message:?}"
+            );
+        }
+    }
 }

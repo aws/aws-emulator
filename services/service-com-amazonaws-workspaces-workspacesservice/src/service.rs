@@ -82,6 +82,10 @@ pub mod types_local;
 /// as, and the routing tables that record them.
 pub mod management_events;
 
+/// This front door's AUTHORIZATION leg: whether IAM lets the calling principal perform
+/// the action a request asks for, decided ahead of every operation it serves.
+pub mod authorization;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::{constraints, ProtocolError};

@@ -630,8 +630,11 @@ const CBOR_MEDIA_TYPE: &str = "application/cbor";
 
 /// How a CBOR request writes its container headers. Both forms are CBOR and both are what
 /// some client sends, so every call below is made in each.
+///
+/// `pub(crate)`: the suites beside this one reach this protocol through [`cbor_call_as`] rather
+/// than building a second CBOR encoder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Lengths {
+pub(crate) enum Lengths {
     /// Every map and array declares its entry count up front.
     Declared,
     /// Every map and array is opened and closed by a break, as the framework's own serializer
@@ -644,7 +647,7 @@ impl Lengths {
     const BOTH: [Self; 2] = [Self::Declared, Self::Indefinite];
 
     /// How a case names this framing.
-    fn case(self) -> &'static str {
+    pub(crate) fn case(self) -> &'static str {
         match self {
             Self::Declared => "declared lengths",
             Self::Indefinite => "indefinite lengths",
@@ -654,12 +657,14 @@ impl Lengths {
 
 /// One answer a CBOR call earns: the status, the framing markers the response carries, and
 /// its decoded body.
+///
+/// `pub(crate)`: see [`Lengths`].
 #[derive(Debug, Clone, PartialEq)]
-struct Answer {
-    status: u16,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
     content_type: String,
     smithy_protocol: String,
-    body: Value,
+    pub(crate) body: Value,
 }
 
 /// `value` as the CBOR item carrying the same members, with container lengths written as
@@ -833,6 +838,27 @@ async fn cbor_call(
     operation: &str,
     body: &Value,
 ) -> Answer {
+    cbor_call_as(
+        router,
+        crate::workspace_lifecycle::DEFAULT_ACCESS_KEY_ID,
+        lengths,
+        operation,
+        body,
+    )
+    .await
+}
+
+/// [`cbor_call`] signed with the credential `access_key_id` names, which is what the serving side
+/// resolves the calling principal — and so the IAM policies in force on it — from.
+///
+/// `pub(crate)`: see [`Lengths`].
+pub(crate) async fn cbor_call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    lengths: Lengths,
+    operation: &str,
+    body: &Value,
+) -> Answer {
     // The SigV4 credential scope is the routing signal that names this service's signing
     // name, in either protocol.
     let request = smithy_server_runtime::http::Request::builder()
@@ -844,7 +870,10 @@ async fn cbor_call(
         .header("accept", CBOR_MEDIA_TYPE)
         .header(
             "authorization",
-            "AWS4-HMAC-SHA256 Credential=AKIAEMULATOREXAMPLE/20260101/us-east-1/workspaces/aws4_request, SignedHeaders=host, Signature=00",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/us-east-1/workspaces/\
+                 aws4_request, SignedHeaders=host, Signature=00"
+            ),
         )
         .body(bytes::Bytes::from(cbor_bytes(body, lengths)))
         .expect("a well-formed rpc-v2-cbor request");

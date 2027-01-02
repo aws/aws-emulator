@@ -80,6 +80,12 @@ pub(crate) async fn register_directory(router: &MultiServiceRouter, directory_id
     );
 }
 
+/// The access key id every call below signs with unless a case names another: the emulator's
+/// own published credential, which no IAM policy bounds.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) const DEFAULT_ACCESS_KEY_ID: &str = "AKIAEMULATOREXAMPLE";
+
 /// Call one operation on `router` and return `(status, body)`.
 ///
 /// The `Authorization` credential scope is what routes the request: it names the signing
@@ -96,6 +102,22 @@ pub(crate) async fn call(
     (status, parsed)
 }
 
+/// [`call`] signed with the credential `access_key_id` names, which is what the serving side
+/// resolves the calling principal — and so the IAM policies in force on it — from.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) async fn call_as(
+    router: &MultiServiceRouter,
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let response = router
+        .dispatch(signed_request(access_key_id, operation, body))
+        .await;
+    (response.status().as_u16(), parsed_body(&response))
+}
+
 /// [`call`], reporting the response HEADERS beside the status and the body.
 ///
 /// The id a response names its request by is a header (`x-amzn-RequestId`) and no member of
@@ -108,7 +130,22 @@ pub(crate) async fn call_reported(
     operation: &str,
     body: &Value,
 ) -> (u16, ::http::HeaderMap, Value) {
-    let request = smithy_server_runtime::http::Request::builder()
+    let response = router
+        .dispatch(signed_request(DEFAULT_ACCESS_KEY_ID, operation, body))
+        .await;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    (status, headers, parsed_body(&response))
+}
+
+/// The wire request ONE call is made as: this service's awsJson1_1 envelope, signed under
+/// `access_key_id` in the credential scope that routes it.
+fn signed_request(
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> smithy_server_runtime::http::Request<bytes::Bytes> {
+    smithy_server_runtime::http::Request::builder()
         .method("POST")
         .uri("/")
         .header("host", "workspaces.us-east-1.amazonaws.com")
@@ -116,21 +153,163 @@ pub(crate) async fn call_reported(
         .header("x-amz-target", format!("WorkspacesService.{operation}"))
         .header(
             "authorization",
-            "AWS4-HMAC-SHA256 Credential=AKIAEMULATOREXAMPLE/20260101/us-east-1/workspaces/aws4_request, SignedHeaders=host, Signature=00",
+            format!(
+                "AWS4-HMAC-SHA256 Credential={access_key_id}/20260101/us-east-1/workspaces/\
+                 aws4_request, SignedHeaders=host, Signature=00"
+            ),
         )
         .body(bytes::Bytes::from(
             serde_json::to_vec(body).expect("serialize the request body"),
         ))
-        .expect("build the request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let parsed = if response.body().is_empty() {
+        .expect("build the request")
+}
+
+/// The body of one answer as a document, `Value::Null` for an answer that carries none.
+fn parsed_body(response: &smithy_server_runtime::http::Response<bytes::Bytes>) -> Value {
+    if response.body().is_empty() {
         Value::Null
     } else {
         serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    }
+}
+
+// --- the calling principal of an authorization case -------------------------------------
+//
+// The role, its inline policy and the session live in the IAM and STS stores of the SAME
+// shared engine — the stores those services' own handlers write — so the documents a case
+// puts in force are the ones `iam:PutRolePolicy` stores and the principal a refusal blames is
+// the one `sts:GetCallerIdentity` answers for the key the request signed with. The suites
+// beside this one share this harness rather than copying it ([`emulator_with_engine`]).
+
+/// The access key id an authorization case signs with, the role its session was assumed from
+/// and the session's own name.
+pub(crate) const SESSION_KEY_ID: &str = "ASIAEXAMPLEWORKSPACES";
+const ROLE: &str = "workspaces-operator";
+const SESSION: &str = "operator-session";
+
+/// The name of the inline policy the role carries.
+const POLICY_NAME: &str = "inline";
+
+/// How long a seeded session lasts: an hour, STS's own default.
+const SESSION_SECONDS: i32 = 3_600;
+
+/// The principal ARN the seeded session speaks for — what a refusal of its calls must name.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) fn session_arn() -> String {
+    format!(
+        "arn:aws:sts::{}:assumed-role/{ROLE}/{SESSION}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// The ARN the account holds the role under — the identity whose policies a call of the
+/// seeded session is judged on.
+fn role_arn() -> String {
+    format!(
+        "arn:aws:iam::{}:role/{ROLE}",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// Record the role and the assumed-role session [`SESSION_KEY_ID`] speaks for, as
+/// `iam:CreateRole` and `sts:AssumeRole` record them. NO policy is attached: a case puts one
+/// in force with [`given_role_policy`].
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) fn given_session(engine: &Arc<engine::InMemoryEngine>) {
+    use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+    use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
+
+    let role_arn = role_arn();
+    let iam_store = iam::service_state(&**engine).expect("the IAM store");
+    iam_store.lock().roles.insert(
+        iam::name_key(ROLE),
+        ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
+            path: "/".to_string(),
+            role_name: ROLE.to_string(),
+            role_id: "AROAEXAMPLEWORKSPACES".to_string(),
+            arn: role_arn.clone(),
+            create_date: ::aws_smithy_types::DateTime::from_secs(0),
+            assume_role_policy_document: None,
+            description: None,
+            max_session_duration: None,
+            max_signin_session_duration: None,
+            permissions_boundary: None,
+            tags: None,
+            role_last_used: None,
+            source_role_template: None,
+        },
+    );
+    let vend = sts::NewSession {
+        role_arn: Some(role_arn.clone()),
+        ..sts::NewSession::new(
+            sts::Identity {
+                user_id: sts::role_id(&role_arn),
+                account: ::engine::emulator_account_id().to_string(),
+                arn: session_arn(),
+            },
+            sts::SessionKind::AssumedRole,
+            SESSION_SECONDS,
+        )
     };
-    (status, headers, parsed)
+    let sts_store = sts::service_state(&**engine).expect("the STS store");
+    sts_store
+        .lock()
+        .insert(vend.into_session(SESSION_KEY_ID, std::time::SystemTime::now()))
+        .expect("the session is recorded");
+}
+
+/// Put `document` in force on the role the seeded session is of, replacing whatever it
+/// carried — as `iam:PutRolePolicy` does.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) fn given_role_policy(engine: &Arc<engine::InMemoryEngine>, document: &Value) {
+    use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
+
+    let store = iam::service_state(&**engine).expect("the IAM store");
+    let mut store = store.lock();
+    store.role_inline_policies.insert(
+        iam::name_key(ROLE),
+        std::collections::BTreeMap::from([(
+            iam::name_key(POLICY_NAME),
+            iam::InlinePolicy {
+                policy_name: POLICY_NAME.to_string(),
+                policy_document: document.to_string(),
+            },
+        )]),
+    );
+}
+
+/// A policy allowing `actions` on `resource` and nothing else, as a role's inline policy
+/// holds one.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) fn allow(actions: Value, resource: Value) -> Value {
+    json!({
+        "Version": "2012-10-17",
+        "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": resource }],
+    })
+}
+
+/// The error code and message one refused answer carries, as this service's awsJson1_1
+/// envelope states them: the shape in `__type` and the sentence in `message`.
+///
+/// `pub(crate)`: see [`emulator_with_engine`].
+pub(crate) fn refusal_of(body: &Value) -> (String, String) {
+    let code = body["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit('#')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let message = body["message"]
+        .as_str()
+        .or_else(|| body["Message"].as_str())
+        .unwrap_or_default()
+        .to_string();
+    (code, message)
 }
 
 /// Materialise the lifecycle transitions the clock owes, by naming the instant to
