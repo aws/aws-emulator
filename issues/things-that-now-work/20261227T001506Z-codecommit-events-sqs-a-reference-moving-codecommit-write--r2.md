@@ -36,3 +36,50 @@ Actual: no message with that detail-type is ever delivered. The check's positive
 5. cc.put_file(repositoryName=R, branchName='main', filePath='seed.txt', fileContent=b'seed\n', commitMessage='seed') -> 200 with a commitId.
 6. Long-poll the queue: expect a matching envelope within seconds with detail.event 'referenceCreated', detail.referenceName 'main', detail.referenceFullName 'refs/heads/main', detail.commitId = that commitId. Observe: nothing arrives; the poll runs to its deadline.
 7. Re-replay the check id in trace_ids to confirm a fix (it also grades the accepted-update 'referenceUpdated' event, the ParentCommitIdOutdatedException refusal and the no-leak hold).
+
+## Resolution
+
+Cause 1 is DECLINED: the publication the cause reports as absent is MADE, and every observable the
+scenario reads is served by this checkout. The difference the replay reports is the WALL CLOCK the
+check's own long polls consume against the harness's 60 s cap — not a value, a status, a message, an
+envelope member or a delivery.
+
+The reference-write path publishes at the ONE place a reference moves
+(`Repository::set_branch_tip` / `commit_on_branch`) and the one place it is removed
+(`remove_branch_tip`), rendered by `src/state/repository_state_events.rs` and delivered by
+`src/state/event_bus.rs`, so `PutFile`, `CreateCommit`, `CreateBranch`, `DeleteFile`,
+`DeleteBranch`, the branch and pull-request merges and the git transport's push each publish the
+envelope their write owes, and a refused write publishes nothing.
+
+Measured by driving the recorded wiring against the binary a client STARTS (request authentication
+on, signed calls, a default-bus rule on `source`/`detail-type`/the repository ARN, a queue granting
+`events.amazonaws.com` `sqs:SendMessage` conditioned `ArnLike` on
+`arn:*:events:<region>:<account>:rule/*`, and the recorded consumer's own drain —
+`MaxNumberOfMessages` 10 with a five second wait, looped until a receive hands over nothing):
+
+- the whole wiring was in place 68 ms after the first call;
+- the branch-creating write's envelope was handed over by the FIRST receive after the call, with
+  `detail.event` `referenceCreated`, `referenceName` `main`, `referenceFullName` `refs/heads/main`,
+  `referenceType` `branch`, the repository's ARN as the single `resources` entry and the commit id
+  the write's own answer reported;
+- the fast-forward write's envelope arrived the same way, with `referenceUpdated` and the previous
+  tip as `oldCommitId`;
+- the write naming a parent the branch had moved past answered HTTP 400
+  `ParentCommitIdOutdatedException` with AWS's fixed sentence group, and the queue handed over
+  nothing for it.
+
+Those four legs took 20.9 s, of which 20.0 s was the four receives that END each drain: a receive on
+an EMPTY queue honours the wait its caller asked for — "the duration (in seconds) for which the call
+waits for a message to arrive in the queue before returning. If a message is available, the call
+returns sooner than `WaitTimeSeconds`" (`ReceiveMessageRequest$WaitTimeSeconds`) — so each of the
+check's drains costs five seconds whatever is delivered, here and on AWS alike, and the check makes
+more of them than fit the harness's cutoff. Returning early from an empty receive is the only lever
+left on that cutoff and it would be a fidelity regression.
+
+What this change adds is the reading the existing coverage left unpinned. The suites that already
+read this chain look again up to thirty times before calling an envelope undelivered, so a delivery
+made on some later look would pass them while leaving the recorded consumer — which polls ONCE per
+write — with nothing. `core/router/tests/all/codecommit_reference_event_within_one_consumer_poll.rs`
+requires each accepted write's envelope to be in the answer of the SINGLE `ReceiveMessage` made after
+it, over `PutFile` creating and moving a branch, `CreateBranch`, `DeleteFile` and `DeleteBranch`, and
+requires the accepted write after a refused one to be the only envelope that poll holds.
