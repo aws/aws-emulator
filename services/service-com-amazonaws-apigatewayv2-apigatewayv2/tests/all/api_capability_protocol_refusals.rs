@@ -209,7 +209,10 @@ async fn a_create_asking_for_an_absent_capability_is_refused_and_mints_nothing()
                     "case {case:?}: an accepted create mints the api"
                 );
                 // What the api reports for the member is what a later read reports, so the
-                // value is the record's and not the answer's alone.
+                // value is the record's and not the answer's alone. `DisableSchemaValidation`
+                // is reported by NEITHER — it is a member every write takes and no read
+                // answers (`api_schema_validation_is_input_only`) — so the comparison holds
+                // for it as two absences.
                 let api_id = as_str(&answered, "apiId");
                 let read = stored(&emulator, case, &api_id).await;
                 for member in ["disableSchemaValidation", "apiKeySelectionExpression"] {
@@ -344,6 +347,16 @@ async fn a_patch_asking_for_an_absent_capability_applies_nothing() {
                 );
                 let after = stored(&emulator, case, &api_id).await;
                 for (member, value) in row.patch.as_object().expect("the patch is an object") {
+                    // A member no read answers is asserted by the suite that owns that rule
+                    // (`api_schema_validation_is_input_only`); here it is simply absent.
+                    if member == "disableSchemaValidation" {
+                        assert_eq!(
+                            after.get(member),
+                            None,
+                            "case {case:?}: no read reports {member:?}, got {after}"
+                        );
+                        continue;
+                    }
                     assert_eq!(
                         after.get(member),
                         Some(value),

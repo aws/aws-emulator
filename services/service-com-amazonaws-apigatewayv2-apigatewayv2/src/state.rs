@@ -1722,7 +1722,15 @@ impl Api {
             cors_configuration: self.cors_configuration.clone(),
             created_date: Some(to_timestamp(self.created_date)),
             description: self.description.clone(),
-            disable_schema_validation: Some(self.disable_schema_validation),
+            // "Avoid validating models when creating a deployment. Supported only for
+            // WebSocket APIs" (`Api$DisableSchemaValidation`) — a member a WRITE takes and no
+            // READ answers: recorded behavior serialises no `disableSchemaValidation` key at
+            // all, for an api of either protocol and whatever value the record holds, so an
+            // SDK reads it as unset wherever an api is reported. The record keeps the flag
+            // ([`Api::disable_schema_validation`]), which is what the writes weigh a request
+            // against; only this projection leaves it out, so a caller that round-trips an
+            // api description writes back no member AWS never sent.
+            disable_schema_validation: None,
             disable_execute_api_endpoint: Some(self.disable_execute_api_endpoint),
             // `ImportInfo`/`Warnings` report on an OpenAPI import. Nothing was
             // imported into this record, so there is nothing to report.

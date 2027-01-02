@@ -95,6 +95,9 @@ async fn update_api(
 fn patched_record(created: &Value, patch: &Value) -> Value {
     let mut expected = created.clone();
     for (member, value) in patch.as_object().expect("the patch is a JSON object") {
+        if NOT_REPORTED.contains(&member.as_str()) {
+            continue;
+        }
         if CLEARED_BY_EMPTY.contains(&member.as_str()) && value.as_str() == Some("") {
             expected
                 .as_object_mut()
@@ -125,6 +128,11 @@ const CORS_MEMBER: &str = "corsConfiguration";
 /// value. `Name` is not one of them — every api reports one, so an empty `Name` falls outside
 /// the member's own window and the patch is refused.
 const CLEARED_BY_EMPTY: &[&str] = &["description", "version"];
+
+/// The members a write TAKES and no read ANSWERS, so patching one changes nothing a reader
+/// reports: `DisableSchemaValidation` is absent from every `Api` view
+/// (`api_schema_validation_is_input_only`, which owns that rule).
+const NOT_REPORTED: &[&str] = &["disableSchemaValidation"];
 
 /// One patch row: the request body sent to `UpdateApi`.
 struct PatchRow {
