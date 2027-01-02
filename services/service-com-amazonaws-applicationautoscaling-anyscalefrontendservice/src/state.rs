@@ -2337,33 +2337,23 @@ impl AlarmKind {
     }
 }
 
-/// How the service that OWNS a scaled resource mints the pair of alarms that watch that
-/// resource's provisioned capacity: what each is called, and whether a scaling direction
-/// that cannot act withholds its one.
+/// What the service that OWNS a scaled resource calls the pair of alarms that watch that
+/// resource's provisioned capacity.
 #[derive(Debug, Clone, Copy)]
 struct CapacityAlarmRules {
     /// The name segment of the alarm that watches the capacity moving UP.
     high: &'static str,
     /// The one that watches it moving DOWN.
     low: &'static str,
-    /// Whether the alarm of a direction goes with that direction when it is disabled or
-    /// suspended, rather than being minted regardless.
-    follows_direction: bool,
 }
 
-/// The capacity-alarm rules of one namespace.
+/// The capacity-alarm names of one namespace.
 ///
 /// A catalog with one row per namespace that HAS such alarms — the two whose tracked
 /// metric counts capacity units consumed, which is the only case where the utilisation
 /// thresholds depend on the resource's provisioned capacity — each row recorded from that
-/// service's own auto scaling integration:
-///
-/// * DynamoDB's are the bare `ProvisionedCapacity*`, each minted beside the tracked
-///   metric's alarm for the same direction, so a direction that cannot act has neither;
-/// * Amazon Keyspaces' carry that service's prefix and are minted as a pair, whatever
-///   `DisableScaleIn` or a suspension says about scaling in, because they report a
-///   threshold computed from a capacity the resource no longer has rather than drive a
-///   direction.
+/// service's own auto scaling integration: Amazon Keyspaces' carry that service's prefix,
+/// and DynamoDB's are the bare `ProvisionedCapacity*`.
 ///
 /// Any other namespace mints no capacity alarm at all, so its row is never reached; the
 /// DynamoDB spelling is the fallback the service's own naming started from.
@@ -2372,12 +2362,10 @@ fn capacity_alarm_rules(service_namespace: &str) -> CapacityAlarmRules {
         "cassandra" => CapacityAlarmRules {
             high: "CassandraProvisionedCapacityHigh",
             low: "CassandraProvisionedCapacityLow",
-            follows_direction: false,
         },
         _ => CapacityAlarmRules {
             high: "ProvisionedCapacityHigh",
             low: "ProvisionedCapacityLow",
-            follows_direction: true,
         },
     }
 }
@@ -3392,11 +3380,15 @@ fn tracked_series(
 /// the target value.
 ///
 /// Which alarms are wanted is what `DisableScaleIn` decides: scale-in is then "disabled and
-/// the target tracking scaling policy won't remove capacity", so that direction has no alarm
-/// to trigger it. A SUSPENDED direction keeps its alarm — a suspension withholds the scaling
-/// activity a breach would perform, not the watching of the metric, so a suspended target
-/// reports the same alarms as an unsuspended one and the direction moves capacity again on the
-/// first invocation raised after the suspension is lifted ([`policy_execution`]).
+/// the target tracking scaling policy won't remove capacity", so that direction has no alarm on
+/// the TRACKED metric to trigger it. The pair that watches the resource's provisioned capacity
+/// is minted whole whatever the directions can do, in every namespace that mints one: such an
+/// alarm reports that the utilisation thresholds were computed from a capacity the resource may
+/// no longer have, which is a measurement rather than a scaling direction. A SUSPENDED direction
+/// keeps its alarm too — a suspension withholds the scaling activity a breach would perform, not
+/// the watching of the metric, so a suspended target reports the same alarms as an unsuspended
+/// one and the direction moves capacity again on the first invocation raised after the
+/// suspension is lifted ([`policy_execution`]).
 pub fn target_tracking_alarms(
     key: &PolicyKey,
     record: &ScalingPolicyRecord,
@@ -3424,7 +3416,6 @@ pub fn target_tracking_alarms(
 
     let scale_in_disabled = config.disable_scale_in.unwrap_or(false);
 
-    let capacity_rules = capacity_alarm_rules(&key.target.service_namespace);
     let tracked_rules = tracked_alarm_rules(consumed_units);
     // The threshold of the tracked metric's alarm for one direction: the target utilisation
     // that direction watches ([`direction_target_value`]), expressed in what the metric
@@ -3442,12 +3433,11 @@ pub fn target_tracking_alarms(
 
     let mut alarms = Vec::new();
     for kind in AlarmKind::ALL {
-        // A direction that cannot act has no alarm to trigger it. Whether that takes the
-        // capacity alarm of the same direction with it is the owning service's own
-        // mechanics ([`capacity_alarm_rules`]), since that alarm reports a stale
-        // threshold rather than drive a scaling direction.
-        let follows_direction = !kind.watches_capacity() || capacity_rules.follows_direction;
-        if follows_direction && !kind.scales_out() && scale_in_disabled {
+        // A direction that cannot act has no alarm on the tracked metric to trigger it. The
+        // capacity pair is not a direction's: it reports a threshold computed from a capacity
+        // the resource may no longer have, so it is minted whole beside whichever directions
+        // can still act.
+        if !kind.watches_capacity() && !kind.scales_out() && scale_in_disabled {
             continue;
         }
         // The provisioned-capacity pair exists only where the thresholds depend on the

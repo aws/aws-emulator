@@ -12,8 +12,9 @@
 //!
 //! Asserted over a table rather than over one request: every operation of this service that
 //! takes a `ServiceNamespace`, each with several values outside the type, and over the service's
-//! OTHER enumerated type as well, so the rule is the member's and the type's rather than one
-//! operation's.
+//! OTHER enumerated types as well, so the rule is the member's and the type's rather than one
+//! operation's. The set a refusal names is the one the SERVICE states for the type, which for a
+//! type the shipped model has fallen behind holds more values than the model declares.
 
 use serde_json::{json, Value};
 
@@ -258,6 +259,88 @@ async fn a_dimension_outside_the_type_is_refused_listing_that_type_s_set() {
         held, declared,
         "case \"the listed set\": expected the declared value set listed once each, got \
          {listed:?}"
+    );
+}
+
+/// The `PolicyType` set as a refusal states it.
+///
+/// Three of the VALUES are the model's own
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#PolicyType")`); the
+/// fourth and the ORDER are the SERVICE's — it names a right-sizing type the shipped model does
+/// not declare, and states the set in the values' own text order rather than in the one the
+/// validator's tables are walked in (`crate::state::enum_value_sets`, which pins both halves).
+/// Stated here rather than computed, so this suite pins the listing a caller reads.
+const STATED_POLICY_TYPES: &str =
+    "PredictiveScaling, RightSizing, StepScaling, TargetTrackingScaling";
+
+/// RULE, over a member whose set the service states for itself: a `PolicyType` outside the type
+/// is refused with the same counted constraint clause, echoing the submitted value and naming
+/// the four policy types the service states — for every way the value is wrong.
+#[tokio::test]
+async fn a_policy_type_outside_the_type_is_refused_with_the_stated_value_set() {
+    let emulator = Emulator::empty();
+    // Values outside the type, one per way a caller gets a policy type wrong: another service's
+    // policy type, a legal value's casing, a plural, a prefix of a legal value, and a spelling
+    // with the scaling suffix dropped.
+    for (how, policy_type) in [
+        ("another service's policy type", "SimpleScaling"),
+        ("the console's casing", "targetTrackingScaling"),
+        ("a plural", "StepScalings"),
+        ("a prefix of a legal value", "Step"),
+        ("the suffix dropped", "TargetTracking"),
+    ] {
+        let mut request = json!({
+            "ServiceNamespace": "ecs",
+            "ResourceId": LEGAL_RESOURCE_ID,
+            "ScalableDimension": LEGAL_DIMENSION,
+            "PolicyName": "scale-out",
+        });
+        request["PolicyType"] = json!(policy_type);
+        let case = format!("PutScalingPolicy with {how} ({policy_type:?})");
+        let (status, body) = emulator.call("PutScalingPolicy", request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected a ValidationException, got {body:?}"
+        );
+        let stated = error_message(&body);
+        let expected = expected_message(policy_type, "policyType", STATED_POLICY_TYPES);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
+
+    // And the value the SERVICE states beyond the shipped model: stating it does not ADMIT it —
+    // what a member accepts is the enumerated type it targets, which this model declares without
+    // it — so a request carrying it is refused by the same clause until the model catches up.
+    let (status, body) = emulator
+        .call(
+            "PutScalingPolicy",
+            json!({
+                "ServiceNamespace": "ecs",
+                "ResourceId": LEGAL_RESOURCE_ID,
+                "ScalableDimension": LEGAL_DIMENSION,
+                "PolicyName": "scale-out",
+                "PolicyType": "RightSizing",
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"the value the service states beyond the model\": expected HTTP 400, got {status} \
+         {body:?}"
+    );
+    let stated = error_message(&body);
+    let expected = expected_message("RightSizing", "policyType", STATED_POLICY_TYPES);
+    assert_eq!(
+        stated, expected,
+        "case \"the value the service states beyond the model\": expected {expected:?}, got \
+         {stated:?}"
     );
 }
 

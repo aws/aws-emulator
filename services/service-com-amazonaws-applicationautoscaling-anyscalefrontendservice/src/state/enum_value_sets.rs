@@ -21,6 +21,15 @@
 //! type is listed alike, and a type the model gains is listed by the same derivation without a
 //! row anywhere. Nothing is added to or dropped from the set — only its order moves.
 //!
+//! A type whose set the SERVICE states for itself carries a row of its own
+//! ([`STATED_VALUE_SETS`]), holding both halves the walk cannot supply: the values the service
+//! names, which for a type the shipped model has fallen behind are more than the model declares,
+//! and the order it names them in, where that order is not the one the walk computes. A row is
+//! matched on the value set the model declares, so it belongs to the TYPE exactly as the walk's
+//! order does — every member targeting that type, of any operation and at any depth, states the
+//! one set — and stating a value the model does not declare never ADMITS it, since what a member
+//! accepts is the enumerated type it targets.
+//!
 //! Nothing about the SENTENCE is this module's: the counted envelope, the clause, the member
 //! path and the requirement each constraint class states stay with the framework and the shared
 //! home for boundary-refusal wording ([`::service_common::validation_message`]), so this service
@@ -29,26 +38,86 @@
 //! service renders before any handler runs ([`crate::service`]) and the one a handler reaches
 //! for a value the validating walk did not judge ([`crate::state::check_enum`]).
 
-use ::aws_smithy_schema_server::constraints::Violation;
+use ::aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+use ::service_common::validation_message::{
+    in_stated_enum_order, in_tabled_enum_order_by_value, stated_enum_value_set,
+    tabled_enum_order_by_value, StatedEnumValueSets,
+};
 
-/// `values` as a clause states them between its brackets: listed in the table's order,
-/// comma-separated.
-#[must_use]
-pub fn listed(values: &[&str]) -> String {
-    ::service_common::validation_message::tabled_enum_order_by_value(values).join(", ")
+/// The values the shipped model declares for the type a scaling policy names its KIND from
+/// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#PolicyType")`).
+///
+/// This half of the row is what a clause is MATCHED on, and the halves are matched as sets, so
+/// it is written as the model declares the values.
+const POLICY_TYPE_DECLARED: &[&str] = &["StepScaling", "TargetTrackingScaling", "PredictiveScaling"];
+
+/// The policy types this service STATES for that type, in the order it states them.
+///
+/// SOURCE: the service's own refusal of a value outside the set, which lists FOUR values — the
+/// three the shipped model declares plus the right-sizing one the live service also names — in
+/// the values' own text order. Both halves of that are the service's rather than the model's:
+/// the set is what the service tells a caller it accepts, so a caller is not told that a value
+/// the service names is unknown to it, and this type's listing is one the table walk above does
+/// not compute, so the order is carried here rather than derived.
+///
+/// Stating a value the shipped model does not declare does not ADMIT it: which values a member
+/// accepts is the enumerated type the member targets, checked by the framework's own constraint
+/// walk, so a request carrying the right-sizing type is still refused. That gap is the shipped
+/// model's staleness against the live service, and closing it is a change to the model rather
+/// than to how a refusal is worded; what this row fixes is the refusal that told a caller the
+/// type does not exist at all.
+const POLICY_TYPE_STATED: &[&str] = &[
+    "PredictiveScaling",
+    "RightSizing",
+    "StepScaling",
+    "TargetTrackingScaling",
+];
+
+/// One row per enumerated type whose listing is the SERVICE's own rather than the one the table
+/// walk computes from the values. A type with no row here is listed by that walk, which is what
+/// this service's other enumerated types are recorded listing their sets in.
+const STATED_VALUE_SETS: &StatedEnumValueSets<'static> =
+    &[(POLICY_TYPE_DECLARED, POLICY_TYPE_STATED)];
+
+/// The values this service states for the type whose admissible set is `values`, or `None` for
+/// a type it states no set of.
+fn stated(values: &[&str]) -> Option<&'static [&'static str]> {
+    let declared: Vec<String> = values.iter().map(|value| (*value).to_string()).collect();
+    stated_enum_value_set(&declared, STATED_VALUE_SETS)
 }
 
-/// `violation` with an enumerated type's value set listed in the table's order, and any other
+/// `values` as a clause states them between its brackets: the set this service states for the
+/// type, in the order it states it, and otherwise the values listed in the table's order —
+/// comma-separated either way.
+#[must_use]
+pub fn listed(values: &[&str]) -> String {
+    match stated(values) {
+        Some(service) => service.join(", "),
+        None => tabled_enum_order_by_value(values).join(", "),
+    }
+}
+
+/// `violation` with an enumerated type's value set as this service states it — the stated set
+/// where it states one, else the declared set listed in the table's order — and any other
 /// violation returned unchanged.
 #[must_use]
 pub fn listing_the_value_set(violation: &Violation) -> Violation {
-    ::service_common::validation_message::in_tabled_enum_order_by_value(violation)
+    match &violation.kind {
+        ViolationKind::EnumValue(declared)
+            if stated_enum_value_set(declared, STATED_VALUE_SETS).is_some() =>
+        {
+            in_stated_enum_order(violation, STATED_VALUE_SETS)
+        }
+        _ => in_tabled_enum_order_by_value(violation),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::types::{SCALABLE_DIMENSION_VALUES, SERVICE_NAMESPACE_VALUES};
+    use crate::ops::types::{
+        POLICY_TYPE_VALUES, SCALABLE_DIMENSION_VALUES, SERVICE_NAMESPACE_VALUES,
+    };
     use ::service_common::submitted_collections::{map_entry_bucket, map_entry_table_buckets};
     use ::service_common::validation_message::handed_enum_table_buckets;
 
@@ -185,5 +254,111 @@ mod tests {
             }
             previous = Some(position);
         }
+    }
+
+    /// The `PolicyType` set as a clause states it: the four values the service names, in their
+    /// own text order.
+    ///
+    /// The three the shipped model declares are its own
+    /// (`smithy_query(query="shape",shape="com.amazonaws.applicationautoscaling#PolicyType")`);
+    /// the fourth and the order are the service's ([`POLICY_TYPE_STATED`]), spelled out here
+    /// rather than computed, so this pins the listing a caller reads.
+    const STATED_POLICY_TYPES: &str =
+        "PredictiveScaling, RightSizing, StepScaling, TargetTrackingScaling";
+
+    /// RULE: a type this service states a set of is stated exactly that set, whatever order its
+    /// declared values reached the clause in — so the listing is the same for the model's own
+    /// declaration order, for the sorted set this crate's generated constant carries and for
+    /// either reversed.
+    #[test]
+    fn a_stated_value_set_is_stated_as_the_service_states_it() {
+        let declared = ["StepScaling", "TargetTrackingScaling", "PredictiveScaling"];
+        let mut reversed = POLICY_TYPE_VALUES.to_vec();
+        reversed.reverse();
+        for (case, values) in [
+            ("the model's declaration order", declared.to_vec()),
+            (
+                "the sorted set this crate carries",
+                POLICY_TYPE_VALUES.to_vec(),
+            ),
+            ("the same set reversed", reversed),
+        ] {
+            let actual = listed(&values);
+            assert_eq!(
+                actual, STATED_POLICY_TYPES,
+                "case {case:?}: expected {STATED_POLICY_TYPES:?}, got {actual:?}"
+            );
+        }
+
+        // The stated set HOLDS every value the model declares: a row states more than the model
+        // does, never fewer.
+        let stated: Vec<&str> = STATED_POLICY_TYPES.split(", ").collect();
+        for declared in POLICY_TYPE_VALUES {
+            assert!(
+                stated.contains(declared),
+                "case {declared:?}: expected the stated set to hold every declared value, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// RULE, through the violation a clause is worded from rather than through a value set a
+    /// handler holds: the stated set replaces the declared one, the member path and the echoed
+    /// value are untouched, and a type with no row keeps the table's own listing.
+    #[test]
+    fn a_worded_clause_states_the_same_sets() {
+        for (case, declared, expected) in [
+            (
+                "a type this service states a set of",
+                POLICY_TYPE_VALUES.to_vec(),
+                STATED_POLICY_TYPES,
+            ),
+            (
+                "a type it states none of",
+                SERVICE_NAMESPACE_VALUES.to_vec(),
+                LISTED_NAMESPACES,
+            ),
+        ] {
+            let violation = Violation {
+                path: "policyType".to_string(),
+                kind: ViolationKind::EnumValue(
+                    declared.iter().map(|value| (*value).to_string()).collect(),
+                ),
+                value: Some("SimpleScaling".to_string()),
+                sensitive: false,
+            };
+            let stated = listing_the_value_set(&violation);
+            let ViolationKind::EnumValue(values) = &stated.kind else {
+                panic!("case {case:?}: expected the restated violation to carry a value set");
+            };
+            let actual = values.join(", ");
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+            assert_eq!(
+                (stated.path.as_str(), stated.value.as_deref()),
+                (violation.path.as_str(), violation.value.as_deref()),
+                "case {case:?}: expected only the value set to move, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a violation of any other constraint class is handed back untouched.
+    #[test]
+    fn only_an_enumerated_value_set_is_restated() {
+        let violation = Violation {
+            path: "policyName".to_string(),
+            kind: ViolationKind::MaxLength(256),
+            value: Some("a-policy".to_string()),
+            sensitive: false,
+        };
+        assert_eq!(
+            listing_the_value_set(&violation).message(),
+            violation.message(),
+            "case \"a clause that states no enumerated value set\": expected the framework's own \
+             text, got {:?}",
+            listing_the_value_set(&violation).message()
+        );
     }
 }

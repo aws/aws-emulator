@@ -21,10 +21,12 @@
 //! * a direction the policy DISABLES (`DisableScaleIn`) has no alarm on the tracked metric,
 //!   while a direction a target merely SUSPENDS (`SuspendedState`) keeps its alarm — the
 //!   suspension withholds the scaling activity, not the watching of the metric — and the pair
-//!   that watches the provisioned capacity follows the disabled direction only where the
-//!   owning service's integration pairs it with one, and is named as that service names it;
+//!   that watches the provisioned capacity is minted whole whatever the directions can do,
+//!   named as the service that owns the resource names it;
 //! * an alarm belongs to the policy that minted it, so deleting that policy retires it and
-//!   leaves every sibling policy's alarms alone.
+//!   leaves every sibling policy's alarms alone;
+//! * and the set a policy owns is ONE set: the create call's `Alarms`, the alarms CloudWatch
+//!   holds and the `Alarms` a describe of that policy reports are the same alarms.
 
 use serde_json::{json, Value};
 
@@ -299,8 +301,8 @@ const ALARM_CATALOG: &[AlarmRow] = &[
         expected_dimensions: &[("Keyspace", "orders_ks"), ("TableName", "orders")],
     },
     AlarmRow {
-        // Scale-in disabled takes the tracked metric's scale-in alarm, and in THIS
-        // namespace leaves the capacity pair whole.
+        // Scale-in disabled takes the tracked metric's scale-in alarm and leaves the capacity
+        // pair whole.
         case: "an Amazon Keyspaces table's write capacity with DisableScaleIn",
         namespace: "cassandra",
         resource_id: "keyspace/orders_ks/table/orders",
@@ -325,7 +327,9 @@ const ALARM_CATALOG: &[AlarmRow] = &[
         expected_dimensions: &[("Keyspace", "orders_ks"), ("TableName", "orders")],
     },
     AlarmRow {
-        case: "DisableScaleIn withholds both scale-in alarms",
+        // The same in the other namespace that mints the pair: `DisableScaleIn` withholds the
+        // tracked metric's scale-in alarm only.
+        case: "DisableScaleIn withholds the tracked metric's scale-in alarm",
         namespace: "dynamodb",
         resource_id: "table/orders",
         dimension: "dynamodb:table:ReadCapacityUnits",
@@ -333,7 +337,11 @@ const ALARM_CATALOG: &[AlarmRow] = &[
         target_value: 40.0,
         resource: Resource::Table(1),
         disable_scale_in: true,
-        expected_kinds: &["AlarmHigh", "ProvisionedCapacityHigh"],
+        expected_kinds: &[
+            "AlarmHigh",
+            "ProvisionedCapacityHigh",
+            "ProvisionedCapacityLow",
+        ],
         expected_namespace: "AWS/DynamoDB",
         expected_metric: "ConsumedReadCapacityUnits",
         expected_statistic: "Sum",
@@ -411,6 +419,17 @@ async fn register(emulator: &Emulator, row: &AlarmRow) {
     );
 }
 
+/// The names of `alarms`, sorted: what identifies one alarm of a policy's set, whichever
+/// operation reported the set.
+fn alarm_names(alarms: &[Value]) -> Vec<String> {
+    let mut names: Vec<String> = alarms
+        .iter()
+        .map(|alarm| alarm["AlarmName"].as_str().unwrap_or_default().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
 /// One alarm of `alarms`, by kind.
 fn alarm_of<'a>(alarms: &'a [Value], kind: &str, case: &str) -> &'a Value {
     alarms
@@ -447,6 +466,49 @@ async fn a_target_tracking_policy_mints_the_alarms_that_drive_it() {
             alarm_kinds(&alarms),
             row.expected_kinds,
             "case {case:?}: expected CloudWatch to hold the policy's alarms, got {alarms:?}"
+        );
+
+        // And the policy's own view of them: `ScalingPolicy$Alarms` reports "the CloudWatch
+        // alarms associated with the scaling policy", so a client that discovers a policy's
+        // alarms by DESCRIBING it is handed the same set the create call reported rather than a
+        // shorter one.
+        let (status, described) = emulator
+            .call(
+                "DescribeScalingPolicies",
+                json!({
+                    "ServiceNamespace": row.namespace,
+                    "ResourceId": row.resource_id,
+                    "ScalableDimension": row.dimension,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected DescribeScalingPolicies to answer 200, got {status} \
+             {described:?}"
+        );
+        let described_alarms = described["ScalingPolicies"]
+            .as_array()
+            .and_then(|policies| {
+                policies
+                    .iter()
+                    .find(|policy| policy["PolicyName"] == json!("tracker"))
+            })
+            .and_then(|policy| policy["Alarms"].as_array().cloned())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected the policy to be described, got {described:?}")
+            });
+        assert_eq!(
+            alarm_kinds(&described_alarms),
+            row.expected_kinds,
+            "case {case:?}: expected the described policy to report its whole alarm set, got \
+             {described_alarms:?}"
+        );
+        assert_eq!(
+            alarm_names(&described_alarms),
+            alarm_names(&reported),
+            "case {case:?}: expected the described alarms to be the ones the create reported, \
+             got {described_alarms:?}"
         );
         for alarm in &alarms {
             let name = alarm["AlarmName"].as_str().unwrap_or_default();
@@ -734,8 +796,10 @@ async fn a_suspended_direction_keeps_the_alarms_that_watch_its_metric() {
         );
     }
 
-    // What DOES withhold the scale-in alarms is the policy's own `DisableScaleIn`: scale in is
-    // then "disabled and the target tracking scaling policy won't remove capacity".
+    // What DOES withhold the tracked metric's scale-in alarm is the policy's own
+    // `DisableScaleIn`: scale in is then "disabled and the target tracking scaling policy won't
+    // remove capacity". The capacity pair stays whole — it reports a threshold computed from a
+    // capacity the resource may no longer have rather than drive a direction.
     let mut disabled = target.clone();
     disabled["PolicyName"] = json!("tracker");
     disabled["PolicyType"] = json!("TargetTrackingScaling");
@@ -752,8 +816,13 @@ async fn a_suspended_direction_keeps_the_alarms_that_watch_its_metric() {
     let kinds = alarm_kinds(&emulator.target_tracking_alarms().await);
     assert_eq!(
         kinds,
-        ["AlarmHigh", "ProvisionedCapacityHigh"],
-        "case \"DisableScaleIn\": expected only the scale-out alarms to exist, got {kinds:?}"
+        [
+            "AlarmHigh",
+            "ProvisionedCapacityHigh",
+            "ProvisionedCapacityLow"
+        ],
+        "case \"DisableScaleIn\": expected the scale-out alarm and the whole capacity pair, got \
+         {kinds:?}"
     );
 }
 
