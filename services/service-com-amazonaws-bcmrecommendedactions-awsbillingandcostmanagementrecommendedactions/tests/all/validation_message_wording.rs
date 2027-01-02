@@ -21,9 +21,9 @@
 //!   its own order and no sorting of the model reproduces both.
 //! * A `nextToken` whose payload this service cannot use is refused as a
 //!   pagination-token exception that names the operation it was presented to and the
-//!   DECODING failure, and nothing else: the token is opaque, so no part of what it
-//!   carried reaches the sentence and two tokens this service cannot use are refused
-//!   in the same words.
+//!   DECODING failure the layer found in the token's own payload — the wrapping schema
+//!   that payload states, or the field a payload too short to carry one leaves missing
+//!   — and nothing else: none of the token's own TEXT reaches the sentence.
 //! * A constraint the model declares on a COLLECTION's element shape is stated at
 //!   the collection member, with every requirement that shape declares nested inside
 //!   `Member must satisfy constraint: [ … ]` — never at the element's own position
@@ -944,68 +944,91 @@ async fn the_stated_value_set_is_a_re_ordering_of_the_published_members() {
     );
 }
 
-/// One unusable-token case: the token a request sent.
+/// One unusable-token case: the token a request sent, and the DEFECT clause the refusal
+/// states for it.
 ///
-/// The refusal carries no other expectation, which is the rule: the sentence is the
-/// same for every row.
+/// `reason` is that clause worked out by hand from the token's own leading base64 group,
+/// independently of the code under test; `None` is a token whose payload cannot be
+/// hand-computed from a literal (one derived from a minted token), for which the case asserts
+/// the clause's FORM — the wrapping-schema sentence around some 16-bit number — instead.
 struct TokenCase {
     case: String,
     token: String,
+    reason: Option<String>,
 }
 
-/// The sentence a token this service cannot use is refused with. Only the operation
-/// between the quotes varies, and it comes from the request's target rather than from
-/// anything the token carried.
-fn pagination_token_exception() -> String {
-    format!(
-        "Pagination token exception in operation '{OPERATION}': decoding error; possible \
-         tampering detected"
-    )
+/// The sentence a token this service cannot use is refused with: the operation it was
+/// presented to, and `reason`, the defect the pagination layer found in the token's payload.
+fn pagination_token_exception(reason: &str) -> String {
+    format!("Pagination token exception in operation '{OPERATION}': {reason}")
 }
+
+/// The defect clause for a payload whose leading base64 group spells a wrapping schema.
+fn wrapping_schema(schema: i16) -> String {
+    format!("invalid payload wrapping schema {schema}")
+}
+
+/// The defect clause for a payload carrying no wrapping at all — fewer octets than a wrapping
+/// schema occupies, or a leading group that is not base64.
+const NO_WRAPPING: &str = "invalid payload (no encryption schema version)";
 
 /// Tokens this service could not have minted.
 ///
-/// The rows differ along everything the rule must not depend on: the token's length
-/// (the published minimum, one base64 quantum, a minted token's length, the published
-/// maximum), its alphabet (base64 text, hex text, characters base64 does not spell at
-/// all), and the bytes its leading characters would decode to.
+/// The rows differ along everything the rule must not depend on: the token's length (the
+/// published minimum, one base64 quantum, a minted token's length, the published maximum), its
+/// alphabet (base64 text of both RFC 4648 alphabets, hex text, characters base64 does not
+/// spell at all), and the bytes its leading characters decode to — the positive and the
+/// negative half of the 16-bit range, zero, and no wrapping at all.
+///
+/// Each `reason` is the first two octets the token's leading group spells, read big-endian and
+/// signed: `not-` is 0x9E 0x8B, `zzzz` is 0xCF 0x3C, `dead` is 0x75 0xE6, `ZZZZ` is 0x65 0x96,
+/// `qqqq` is 0xAA 0xAA and `AAAA` is 0x00 0x00.
 fn token_cases() -> Vec<TokenCase> {
     vec![
         TokenCase {
             case: "a value that is no token at all".to_string(),
             token: "not-a-real-token".to_string(),
+            reason: Some(wrapping_schema(-24949)),
         },
         TokenCase {
-            case: "a sentence whose first base64 characters are the same".to_string(),
+            case: "a sentence whose leading group is not base64".to_string(),
             token: "(not a token)".to_string(),
+            reason: Some(NO_WRAPPING.to_string()),
         },
         TokenCase {
             case: "a token-length value outside the hex alphabet".to_string(),
             token: "z".repeat(40),
+            reason: Some(wrapping_schema(-12484)),
         },
         TokenCase {
             case: "hex text too short to be a token".to_string(),
             token: "deadbeef".to_string(),
+            reason: Some(wrapping_schema(30182)),
         },
         TokenCase {
             case: "the shortest token the model permits".to_string(),
             token: "/".repeat(NEXT_TOKEN_LENGTH.0),
+            reason: Some(NO_WRAPPING.to_string()),
         },
         TokenCase {
             case: "one quantum of zero bits".to_string(),
             token: "AAAA".to_string(),
+            reason: Some(wrapping_schema(0)),
         },
         TokenCase {
             case: "a token of characters base64 does not spell".to_string(),
             token: "!!!!".to_string(),
+            reason: Some(NO_WRAPPING.to_string()),
         },
         TokenCase {
             case: "one quantum of a single repeated character".to_string(),
             token: "ZZZZ".to_string(),
+            reason: Some(wrapping_schema(26006)),
         },
         TokenCase {
             case: "the longest token the model permits".to_string(),
             token: "q".repeat(NEXT_TOKEN_LENGTH.1),
+            reason: Some(wrapping_schema(-21846)),
         },
     ]
 }
@@ -1032,31 +1055,61 @@ async fn a_token_this_service_cannot_decode_is_refused_as_a_pagination_token_exc
     cases.push(TokenCase {
         case: "an upper-cased copy of a minted token".to_string(),
         token: minted.to_uppercase(),
+        reason: None,
     });
     cases.push(TokenCase {
         case: "a minted token with one character dropped".to_string(),
         token: minted[..minted.len() - 1].to_string(),
+        reason: None,
     });
     cases.push(TokenCase {
         case: "a minted token with a non-hex character appended".to_string(),
         token: format!("{minted}g"),
+        reason: None,
     });
 
-    let expected = pagination_token_exception();
-    for TokenCase { case, token } in cases {
+    for TokenCase {
+        case,
+        token,
+        reason,
+    } in cases
+    {
         let (status, body) = emulator.list(&json!({"nextToken": token})).await;
         let message = refusal_message(&case, status, &body);
-        assert_eq!(
-            message, expected,
-            "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
-        );
-        // The same token re-presented is refused with the same words, and so is every
-        // other unusable token: nothing of the presented value reaches the sentence.
+        match &reason {
+            Some(reason) => {
+                let expected = pagination_token_exception(reason);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the refusal to state {expected:?}, got {message:?}"
+                );
+            }
+            // A token derived from a minted one spells a payload no literal here can
+            // state, so the case pins the clause's FORM: the wrapping-schema sentence
+            // around some number the 16-bit field holds.
+            None => {
+                let prefix = pagination_token_exception("invalid payload wrapping schema ");
+                let stated = message.strip_prefix(&prefix).unwrap_or_else(|| {
+                    panic!("case {case:?}: expected {prefix:?} to open the refusal, got {message:?}")
+                });
+                assert!(
+                    stated.parse::<i16>().is_ok(),
+                    "case {case:?}: expected a 16-bit wrapping schema, got {stated:?} in \
+                     {message:?}"
+                );
+            }
+        }
+        // The same token re-presented is refused with the same words: the sentence is a
+        // function of the call, and nothing of the token's own TEXT reaches it.
         let (repeat_status, repeat_body) = emulator.list(&json!({"nextToken": token})).await;
         let repeated = refusal_message(&case, repeat_status, &repeat_body);
         assert_eq!(
             repeated, message,
             "case {case:?}: expected the same refusal on a second presentation, got {repeated:?}"
+        );
+        assert!(
+            !message.contains(&token),
+            "case {case:?}: the refusal must not echo the token, got {message:?}"
         );
         assert!(
             body.get("recommendedActions").is_none(),

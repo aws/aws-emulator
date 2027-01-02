@@ -51,9 +51,10 @@ const TARGET: &str = "AWSBillingAndCostManagementRecommendedActions.ListRecommen
 /// checked: request authentication is off for these tests.
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20261028/us-east-1/bcm-recommended-actions/aws4_request, SignedHeaders=host;x-amz-target, Signature=0000000000000000000000000000000000000000000000000000000000000000";
 
-/// The media type a refusal of the REQUEST announces: the one the model's protocol
-/// trait declares (see the `crate::service` module docs).
-const REFUSAL_MEDIA_TYPE: &str = "application/x-amz-json-1.0";
+/// The media type a refusal of the REQUEST announces: the one every answer this
+/// service builds announces, which is the version the serving endpoint answers and not
+/// the one the model's protocol trait declares (see the `crate::service` module docs).
+const REFUSAL_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
 
 /// The `ValidationExceptionReason` values the model publishes
 /// (`smithy_query(query="shape", shape="ValidationExceptionReason")`).

@@ -112,7 +112,8 @@
 //!   `fieldValidationFailed`, like every other member-level refusal here. The two
 //!   also WORD their refusals differently: a token that could not be decoded is
 //!   refused as a pagination-token exception naming this operation and the decoding
-//!   failure ([`pagination_token_exception`]) and NOTHING the token carried, while a
+//!   failure the layer found in the token's payload ([`pagination_token_exception`])
+//!   and none of the token's own text, while a
 //!   token that decoded and names another selection is refused as the member-level
 //!   value it is.
 //!
@@ -1071,16 +1072,16 @@ fn token_cursor(fingerprint: &str, offset: usize) -> String {
 /// and named something else (that refusal is [`member_value_refused`], the
 /// member-level class every other read-and-refused value of this input carries).
 ///
-/// NOTHING of the supplied token reaches the sentence. The token is opaque, so what it
-/// carries is not a fact this service can state back: the only variable part is the
-/// operation the token was presented to, and two tokens this service cannot use are
-/// refused in the same words however they differ.
-fn pagination_token_exception(operation: &str) -> ListRecommendedActionsError {
+/// NONE of the supplied token's own TEXT reaches the sentence. What it does carry, beside the
+/// operation, is the DEFECT the pagination layer found in the token's payload — the wrapping
+/// schema that payload states, or the field a payload too short to carry one leaves missing —
+/// which is a reading of the value the request sent and of nothing else. That sentence belongs
+/// to the shared pagination-refusal wording
+/// ([`service_common::pagination_token_refusal::pagination_token_message`]), so this service
+/// cannot word the fault differently from the other paginated reads that take it from there.
+fn pagination_token_exception(operation: &str, token: &str) -> ListRecommendedActionsError {
     cannot_parse(
-        format!(
-            "Pagination token exception in operation '{operation}': decoding error; possible \
-             tampering detected"
-        ),
+        service_common::pagination_token_refusal::pagination_token_message(operation, token),
         (
             "nextToken".to_string(),
             "not a pagination token issued by this service".to_string(),
@@ -1108,7 +1109,7 @@ fn parse_token(
     fingerprint: &str,
     operation: &str,
 ) -> Result<usize, ListRecommendedActionsError> {
-    let malformed = || pagination_token_exception(operation);
+    let malformed = || pagination_token_exception(operation, token);
     // A minted token is lower-case hex throughout, so anything else — including an
     // upper-cased copy of a real token — is a token this service did not mint, and is
     // reported as unreadable rather than as a token for another query.

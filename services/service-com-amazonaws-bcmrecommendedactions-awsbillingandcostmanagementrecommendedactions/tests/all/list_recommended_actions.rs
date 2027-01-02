@@ -1132,18 +1132,43 @@ async fn a_filter_value_outside_a_records_value_set_matches_nothing_rather_than_
 async fn every_response_announces_the_services_media_type() {
     let emulator = Emulator::new();
 
-    // ONE media type on every answer: the one the protocol trait this model declares
-    // names (`smithy_query(query="digest")`: protocols ["awsJson1_0"]). It does not
-    // depend on what the client sent, on whether the call succeeded, or on which layer
-    // of the service answered — a success, a failure the handler raises, a refusal of
-    // the request taken in front of the handler and a target naming no modelled
-    // operation all announce it.
+    // ONE media type on every answer THIS SERVICE builds: `application/x-amz-json-1.1`,
+    // the version the serving endpoint answers, which is not the one the protocol trait
+    // this model declares names (`smithy_query(query="digest")`: protocols
+    // ["awsJson1_0"]) — both versions of the family carry one codec, so only the
+    // announced version differs. It does not depend on what the client sent, on whether
+    // the call succeeded, or on which layer of the service answered: a success, a
+    // failure the handler raises and a refusal of the request taken in front of the
+    // handler all announce it. A target naming no modelled operation is refused in FRONT
+    // of the service and is not an answer the service built, so it keeps the version the
+    // model declares.
     let json_1_0 = "application/x-amz-json-1.0";
     let json_1_1 = "application/x-amz-json-1.1";
-    let cases: Vec<(&str, &str, &str, Value, u16)> = vec![
-        ("success, awsJson1_0 request", json_1_0, TARGET, json!({}), 200),
-        ("success, awsJson1_1 request", json_1_1, TARGET, json!({}), 200),
-        ("success, no request media type", "", TARGET, json!({}), 200),
+    let cases: Vec<(&str, &str, &str, Value, u16, &str)> = vec![
+        (
+            "success, awsJson1_0 request",
+            json_1_0,
+            TARGET,
+            json!({}),
+            200,
+            json_1_1,
+        ),
+        (
+            "success, awsJson1_1 request",
+            json_1_1,
+            TARGET,
+            json!({}),
+            200,
+            json_1_1,
+        ),
+        (
+            "success, no request media type",
+            "",
+            TARGET,
+            json!({}),
+            200,
+            json_1_1,
+        ),
         (
             "filtered success",
             json_1_0,
@@ -1152,6 +1177,7 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "SEVERITY", "matchOption": "NOT_EQUALS", "values": ["CRITICAL"]}
             ]}}),
             200,
+            json_1_1,
         ),
         (
             "a modelled failure the handler raises",
@@ -1159,6 +1185,7 @@ async fn every_response_announces_the_services_media_type() {
             TARGET,
             json!({"nextToken": "not-a-token-this-service-minted"}),
             400,
+            json_1_1,
         ),
         (
             "a modelled failure the handler raises, awsJson1_1 request",
@@ -1166,6 +1193,7 @@ async fn every_response_announces_the_services_media_type() {
             TARGET,
             json!({"nextToken": "not-a-token-this-service-minted"}),
             400,
+            json_1_1,
         ),
         (
             "a refused member value",
@@ -1175,6 +1203,7 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "NOT_A_REAL_FILTER_KEY", "matchOption": "EQUALS", "values": ["BUDGETS"]}
             ]}}),
             400,
+            json_1_1,
         ),
         (
             "a refused member value, awsJson1_1 request",
@@ -1184,6 +1213,7 @@ async fn every_response_announces_the_services_media_type() {
                 {"key": "FEATURE", "matchOption": "NOT_A_REAL_MATCH_OPTION", "values": ["BUDGETS"]}
             ]}}),
             400,
+            json_1_1,
         ),
         (
             "an unroutable target",
@@ -1191,10 +1221,11 @@ async fn every_response_announces_the_services_media_type() {
             "AWSBillingAndCostManagementRecommendedActions.NoSuchOperation",
             json!({}),
             501,
+            json_1_0,
         ),
     ];
 
-    for (case, request_content_type, target, body, expected_status) in cases {
+    for (case, request_content_type, target, body, expected_status, expected_media_type) in cases {
         let (status, content_type, payload) = emulator
             .dispatch(&body, request_content_type, target)
             .await;
@@ -1203,9 +1234,9 @@ async fn every_response_announces_the_services_media_type() {
             "case {case:?}: expected HTTP {expected_status}, got {status} with {payload}"
         );
         assert_eq!(
-            content_type, json_1_0,
-            "case {case:?}: expected media type {json_1_0:?} whatever the client announced \
-             ({request_content_type:?}), got {content_type:?} with {payload}"
+            content_type, expected_media_type,
+            "case {case:?}: expected media type {expected_media_type:?} whatever the client \
+             announced ({request_content_type:?}), got {content_type:?} with {payload}"
         );
     }
 }

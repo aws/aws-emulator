@@ -42,9 +42,9 @@
 //!   body). The default returns `None`, keeping the entry's protocol-correct
 //!   rendering. Return `Some(resp)` to reword it if desired.
 //! - `override_protocol` — the codec this service's own responses are serialized
-//!   in. Left at the framework's default of `None`, so every response this service
-//!   builds is serialized in the protocol the model declares (see "The media type
-//!   this service announces" below).
+//!   in. Set here, because the endpoint that serves this service announces a
+//!   version of the awsJson family other than the one the model declares (see
+//!   "The media type this service announces" below).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -53,16 +53,24 @@
 //!
 //! ## The media type this service announces
 //!
-//! ONE media type, on every answer: the one the protocol trait this model declares
-//! names. The media type is how a client keys protocol selection and content
-//! negotiation, so an answer announcing a protocol the client did not negotiate reads
-//! as the wrong protocol whatever its bytes say — and the codec is a property of the
-//! MODEL rather than of the layer that answers, which is why nothing here overrides
-//! it. A success, a failure this service's handler raises, a refusal of the request
-//! taken in front of the handler and the framework's own routing and transport
-//! envelopes therefore all travel in the model-derived protocol, and the seams below
-//! that answer a modelled failure read that codec off the generated
-//! [`ServiceDefinition`] rather than holding one of their own.
+//! ONE media type, on every answer THIS SERVICE builds: `application/x-amz-json-1.1`.
+//! The model declares `awsJson1_0`, but the endpoint that serves this service answers
+//! the 1.1 media type on a request it SERVED and on the modelled failures it decides
+//! itself, and a client (or proxy) that keys its JSON-RPC parsing off the response
+//! content-type reads the version the response announces, not the model's. Both
+//! versions of the awsJson family carry ONE codec — the body bytes are identical — so
+//! the announced version is all [`Service::override_protocol`] changes here.
+//!
+//! A success, a failure this service's handler raises, the refusal of an input the
+//! seam below states and the refusal of a principal it states ahead of that therefore
+//! all announce the same one media type: each reads the answering codec off
+//! [`answering_protocol`] rather than holding one of its own, so no two answers of
+//! this service can announce different protocols. What a request is READ with stays
+//! the model's codec, which is what the request was sent in.
+//!
+//! The envelopes the framework renders in FRONT of this service — naming no modelled
+//! operation, a transport-level failure — are not answers this service produced and
+//! keep the version the model declares.
 //!
 //! ## What is decided before the request's own input is read
 //!
@@ -89,9 +97,25 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The codec every answer this service builds is serialized in, built once here
+    /// because [`Service::override_protocol`] hands back a borrow of `self`. See "The
+    /// media type this service announces" in the module docs for why it is not the
+    /// model's.
+    protocol:
+        aws_smithy_schema_server::HttpRpcServerProtocol<aws_smithy_schema_server::json::JsonCodec>,
     /// Serves `ListRecommendedActions` behind IAM's decision, which is taken before
     /// the request's own input is read; see [`Authorized`].
     authorized: Authorized<Eng>,
+}
+
+/// The codec an answer THIS SERVICE builds is serialized in: the one
+/// [`Service::override_protocol`] selects when it selects one, else the model-derived
+/// codec — the same selection the framework's own dispatch makes for a handler's
+/// success and for the modelled failures it raises, so the seams in this file cannot
+/// announce a media type the generated walk does not.
+fn answering_protocol(svc: &dyn Service) -> &dyn smithy_server_runtime::ServerHttpProtocol {
+    svc.override_protocol()
+        .unwrap_or_else(|| svc.definition().protocol())
 }
 
 /// Serves `ListRecommendedActions`, stating a refused input in the operation's own
@@ -332,10 +356,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
         ctx: &'r smithy_server_runtime::OperationContext<'r>,
     ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
         Box::pin(async move {
-            // The MODEL-DERIVED protocol, which is the one every answer of this
-            // service is serialized in: nothing overrides the codec the model
-            // declares, so a refusal of the request announces the media type a success
-            // and a handler-raised failure announce (see the module docs).
+            // A request is READ in the codec it was sent in, which is the model's, and
+            // the refusal is ANSWERED in the codec every answer this service builds
+            // announces (see the module docs): both awsJson versions carry one codec,
+            // so the two differ in the announced version alone.
             let protocol = svc.definition().protocol();
             if let Some(refusal) = Self::refusal(protocol, req) {
                 let modeled = match refusal {
@@ -346,7 +370,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ModelledValidation<Eng> {
                         crate::ops::list_recommended_actions::cannot_parse_input(&members)
                     }
                 };
-                return answered(svc, req, protocol, &modeled);
+                return answered(svc, req, answering_protocol(svc), &modeled);
             }
             // Nothing to restate: run the generated deserialize -> validate ->
             // handle -> serialize walk. Reached through the routing table rather than
@@ -384,11 +408,11 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for Authorized<Eng> {
                     crate::ops::list_recommended_actions::ListRecommendedActionsErrorModeled::AccessDeniedException(
                         denied,
                     );
-                // THE MODEL'S protocol, like every other answer of this service: what
-                // a client keys its parsing off is the media type the protocol trait
-                // declares, and an authorization failure is announced in that one just
-                // as a success and a refusal of an input are (see the module docs).
-                return answered(svc, req, svc.definition().protocol(), &modeled);
+                // The media type every answer of this service announces: what a client
+                // keys its parsing off is the version the RESPONSE announces, and an
+                // authorization failure announces the one a success and a refusal of an
+                // input announce (see the module docs).
+                return answered(svc, req, answering_protocol(svc), &modeled);
             }
             self.validated.run(svc, req, ctx).await
         })
@@ -441,6 +465,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
     pub fn new(engine: Arc<::engine::InMemoryEngine>) -> Self {
         crate::state::install_service_state(&*engine);
         Self {
+            // The version this endpoint announces, which is not the model's; see "The
+            // media type this service announces" in the module docs.
+            protocol: aws_smithy_schema_server::AwsJson11(),
             // The decision in front of the operation reads the caller's policies
             // through the SAME engine the operations are built from.
             authorized: Authorized {
@@ -528,5 +555,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // re-rendered here, and the default renderer consumes the owned one.
         let _ = error;
         None
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The endpoint that serves this service announces `application/x-amz-json-1.1`
+        // on every answer it builds, while the model declares `awsJson1_0`; the two
+        // versions share one codec, so this changes the announced version alone. See
+        // "The media type this service announces" in the module docs.
+        Some(&self.protocol)
     }
 }

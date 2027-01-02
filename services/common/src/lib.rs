@@ -1191,6 +1191,10 @@ pub mod object_store_refusal;
 /// The ONE way a service tells a continuation token it ISSUED from one a caller built,
 /// for every paginated read whose `NextToken` carries the position inside it.
 pub mod page_tokens;
+/// How a paginated read WORDS its refusal of a `NextToken` it cannot resume from, for every
+/// service whose recordings show the pagination layer's own sentence rather than a
+/// member-constraint violation.
+pub mod pagination_token_refusal;
 /// The two steps that serve a request PAST the framework's constraint walk, for the one class
 /// of modelled requirement a service does NOT apply on the wire.
 pub mod past_the_walk;

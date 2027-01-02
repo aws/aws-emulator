@@ -22,57 +22,25 @@
 //! function of that call and of nothing else, and no part of it comes from service state.
 //! Nothing of the token's own text travels in it, which matters here because `nextToken` is
 //! `@sensitive`.
+//!
+//! The WORDING itself, and the reading of the payload behind it, live in the workspace's
+//! shared home for them ([`service_common::pagination_token_refusal`]); this module is where
+//! this service reaches it.
 
 /// The message a paginated read refuses a `token` it cannot resume from with.
 ///
 /// Fixed text around two variable parts: `operation`, the operation the refused call was
 /// made against (as the model names it, which is each operation's own
-/// `smithy_server_runtime::Operation::NAME`), and the defect [`payload_wrapping_schema`]
-/// found in the token — the wrapping schema its payload states, or, where that payload
-/// carries no wrapping at all, the field that leaves missing.
+/// `smithy_server_runtime::Operation::NAME`), and the defect found in the token — the
+/// wrapping schema its payload states, or, where that payload carries no wrapping at all,
+/// the field that leaves missing.
+///
+/// The SENTENCE, and the reading of the payload behind it, belong to the shared
+/// pagination-refusal wording ([`service_common::pagination_token_refusal`]), so this service
+/// cannot word the fault differently from the other paginated reads that take it from there.
 pub fn pagination_token_message(operation: &str, token: &str) -> String {
-    let defect = match payload_wrapping_schema(token) {
-        Some(schema) => format!("invalid payload wrapping schema {schema}"),
-        None => NO_WRAPPING.to_string(),
-    };
-    format!("Pagination token exception in operation '{operation}': {defect}")
+    ::service_common::pagination_token_refusal::pagination_token_message(operation, token)
 }
-
-/// What the pagination layer reports for a payload too short to carry a wrapping at all:
-/// none of the wrapper's fields are there, so what it names is the first one it went
-/// looking for and did not find.
-const NO_WRAPPING: &str = "invalid payload (no encryption schema version)";
-
-/// The wrapping schema a presented token's payload states — the first 16 bits of the
-/// payload its leading base64 group spells, read as a big-endian SIGNED integer — or `None`
-/// where that group yields fewer bytes than the schema occupies and the payload therefore
-/// carries no wrapping.
-///
-/// A wrapped pagination payload opens with the number of the schema its body is written
-/// under, and that number is what a decoder reports back when it cannot read the body. Only
-/// the token's FIRST base64 group is read, since that is where those bytes sit: a token
-/// shorter than one group, one whose leading group is not base64 at all, and one whose
-/// leading group spells a single octet each carry no wrapping to read.
-///
-/// The decoding is a reading of a value a CALLER sent, not of a token this service minted —
-/// the tokens it mints are hex, and one it minted names a stored position and so never
-/// reaches a refusal. Both base64 alphabets are accepted (RFC 4648 §4 and §5), because the
-/// value being read is whatever the caller put in the member and not a form this service
-/// chose.
-fn payload_wrapping_schema(token: &str) -> Option<i16> {
-    let leading: String = token.chars().take(BASE64_GROUP).collect();
-    if leading.chars().count() < BASE64_GROUP {
-        return None;
-    }
-    let octets = ::service_common::jwt::decode_base64url(&leading)?;
-    Some(i16::from_be_bytes([
-        *octets.first()?,
-        *octets.get(1)?,
-    ]))
-}
-
-/// The characters one base64 group spells three octets in (RFC 4648 §4).
-const BASE64_GROUP: usize = 4;
 
 #[cfg(test)]
 mod tests {
@@ -81,7 +49,8 @@ mod tests {
     //! `tests/all/page_token_refusal_is_modelled.rs` and
     //! `tests/all/pagination_token_refusal_wording.rs`.
 
-    use super::{pagination_token_message, payload_wrapping_schema};
+    use super::pagination_token_message;
+    use ::service_common::pagination_token_refusal::payload_wrapping_schema;
 
     /// Rows: `(case, the token presented, the wrapping schema its payload states)`. Each
     /// expected schema is the first two octets the token's leading base64 group spells,
