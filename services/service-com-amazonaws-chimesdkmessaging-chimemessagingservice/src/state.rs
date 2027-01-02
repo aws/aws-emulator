@@ -2282,7 +2282,9 @@ impl ChannelRecord {
     /// capabilities — moving the marker on its membership, giving that membership up by
     /// leaving the channel — admits exactly the same callers and words each refusal the one
     /// way; no role the channel confers widens it, because what such a write changes is the
-    /// caller's own membership and nothing else holds one.
+    /// caller's own membership and nothing else holds one. Removing the membership of
+    /// ANOTHER identity changes a record the caller does not hold, so that is the action this
+    /// service reserves to the privileged roles instead ([`Self::moderation_refusal`]).
     pub fn own_membership_refusal(&self, caller: &str) -> Option<&'static str> {
         if self.is_banned(caller) {
             return Some(BANNED_MESSAGE);
@@ -2324,10 +2326,24 @@ impl ChannelRecord {
     /// channel holds for the caller, while a caller the channel BANS holds none of the
     /// capabilities the channel itself confers ([`Self::ban_out`]).
     ///
-    /// One function, so every action the moderator role carries — editing the channel,
-    /// setting its expiry, deleting it, adding and removing members, moderators and bans,
-    /// redacting a message, associating a channel flow, listing the sub-channels — admits
-    /// exactly the same callers and words the refusal the one way this service words it.
+    /// One function, so every action this service RESERVES to those two roles — editing the
+    /// channel, setting its expiry, deleting it, granting and withdrawing the moderator role,
+    /// creating and lifting bans, redacting a message, associating and disassociating a
+    /// channel flow, listing the sub-channels — admits exactly the same callers and words the
+    /// refusal the one way this service words it. A membership write reaches this gate only
+    /// for the PART of its decision that is reserved that way: an add for the HIDDEN `Type`
+    /// the model documents as the moderators' own tool, and a removal for the membership of
+    /// ANOTHER identity.
+    ///
+    /// Which callers may write a membership AT ALL is a different question with a different
+    /// answer, so neither of those two operations asks this one for it. An add is decided by
+    /// [`Self::membership_write_refusal`], which the rule the model states on
+    /// `CreateChannelRequest`'s `Mode` admits a third role to — the channel's own unbanned
+    /// members, on an UNRESTRICTED channel — so its caller set is strictly WIDER than this
+    /// one's; a caller giving up its own membership is decided by
+    /// [`Self::own_membership_refusal`], which asks only whether the channel holds that
+    /// membership. Narrowing either of them to the pair this gate admits would refuse callers
+    /// the model admits.
     pub fn moderation_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
         (!administers && !self.moderates(caller)).then_some(INSUFFICIENT_ACCESS_MESSAGE)
     }
@@ -2401,6 +2417,11 @@ impl ChannelRecord {
     /// a ban takes both off the banned identity ([`Self::ban_out`]) and neither can be
     /// written back while it stands, so an add by such a caller is refused for the same
     /// reason as an add by one with no role at all.
+    ///
+    /// What this gate answers is whether the caller may add a member at all; what the
+    /// requested `Type` is reserved to is weighed after it, by the operation, since the
+    /// model documents the HIDDEN type as the moderators' own tool
+    /// ([`Self::moderation_refusal`]).
     pub fn membership_write_refusal(&self, caller: &str, administers: bool) -> Option<&'static str> {
         let admitted = administers
             // A caller the channel BANS holds neither of the two roles the channel itself
