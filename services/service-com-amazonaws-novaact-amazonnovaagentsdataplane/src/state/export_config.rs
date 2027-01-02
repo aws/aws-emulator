@@ -20,19 +20,27 @@
 //! 3. the WRITE under the configured prefix has to be one the permissions in force admit —
 //!    "the IAM role used to access Nova Act must also have write permissions to this bucket",
 //!    so a destination the caller's own documents or the bucket's own policy withhold that
-//!    write on is a permission the caller has to correct rather than a definition whose
-//!    exports could never be stored.
+//!    write on is refused rather than accepted into a definition whose exports could never be
+//!    stored.
 //!
 //! The two KINDS of failure are answered by the two modelled errors that describe them, each
-//! in the sentence that states what has to hold of the destination. A destination whose bucket
-//! this account's object store does not hold is an input fault: the modelled
-//! `ValidationException` (HTTP 400) keyed by the member the caller has to fix, naming the
-//! bucket and that it must EXIST, be ACCESSIBLE and be owned by the calling account
-//! ([`export_bucket_message`]). A destination the permissions in force withhold the write on is
-//! a permission fault — the modelled `AccessDeniedException` (HTTP 403), "you don't have
-//! sufficient permissions to perform this action" — because what is missing is a grant rather
-//! than a value of the request, and its sentence names the bucket and that it must be WRITABLE
-//! by the caller and owned by the calling account ([`export_write_denied_message`]).
+//! in the sentence that states what has to hold of the destination, and WHICH of them answers a
+//! destination follows WHOSE permissions closed it.
+//!
+//! * A destination this service could not VALIDATE is an input fault: the modelled
+//!   `ValidationException` (HTTP 400) keyed by the member the caller has to fix, naming the
+//!   bucket and that it must EXIST, be ACCESSIBLE and be owned by the calling account
+//!   ([`export_bucket_message`]). A name no bucket of this account's object store stands under
+//!   is such a destination, and so is one whose OWN policy explicitly denies the export write:
+//!   the document on the destination is what this service's pre-flight of the bucket runs into,
+//!   and a bucket that admits nothing this service asks of it is, to the caller, a bucket that
+//!   is not accessible — the one member of the request to fix either way.
+//! * A destination the CALLER's own identity-based documents withhold the write under is a
+//!   permission fault — the modelled `AccessDeniedException` (HTTP 403), "you don't have
+//!   sufficient permissions to perform this action" — because what is missing is a grant the
+//!   caller holds rather than a value of the request, and its sentence names the bucket and
+//!   that it must be WRITABLE by the caller and owned by the calling account
+//!   ([`export_write_denied_message`]).
 //!
 //! ## The export the accepted create writes
 //!
@@ -146,6 +154,8 @@ pub fn export_write_denied_message(bucket: &str) -> String {
 
 /// What resolving a create's export destination settled: whether the create is refused for it,
 /// and where the destination is served when it is not.
+///
+/// See the module docs for which refusal answers which failure.
 #[derive(Debug, Clone)]
 pub enum ExportDestination {
     /// The request named no destination, or nothing about the one it named was established:
@@ -164,9 +174,12 @@ pub enum ExportDestination {
 /// The modelled refusal a destination the create cannot use is answered with.
 #[derive(Debug, Clone)]
 pub enum UnusableDestination {
-    /// The destination names no bucket this account's object store holds.
-    NoSuchBucket(ValidationException),
-    /// The permissions in force withhold this service the export write under the destination.
+    /// The destination is one this service could not validate: no bucket of this account's
+    /// object store stands under the name, or the bucket's OWN policy explicitly denies the
+    /// export write, so nothing this service asks of that bucket is admitted.
+    NotValidated(ValidationException),
+    /// The CALLER's own identity-based documents withhold the export write under the
+    /// destination.
     WriteWithheld(AccessDeniedException),
 }
 
@@ -190,8 +203,8 @@ pub async fn resolve_export_destination(
         return ExportDestination::Unresolved;
     };
     let bucket = &export_config.s3_bucket_name;
-    let no_such_bucket = || {
-        ExportDestination::Unusable(Box::new(UnusableDestination::NoSuchBucket(
+    let not_validated = || {
+        ExportDestination::Unusable(Box::new(UnusableDestination::NotValidated(
             super::paging::field_validation_failed(
                 EXPORT_BUCKET_MEMBER,
                 export_bucket_message(bucket),
@@ -205,11 +218,11 @@ pub async fn resolve_export_destination(
     // of that domain at the boundary; what is left (a reserved prefix or suffix, adjacent
     // periods, an IP-address form) is refused here.
     if !::service_common::s3_bucket_name::is_well_formed(bucket) {
-        return no_such_bucket();
+        return not_validated();
     }
     let served_at = match bucket_location(ctx, region, bucket).await {
         // S3 says this account holds no such bucket: the refusal is grounded in its answer.
-        BucketLocation::Absent => return no_such_bucket(),
+        BucketLocation::Absent => return not_validated(),
         // Nothing was established about the destination, so nothing about it refuses the
         // create — and nothing is exported to a place that was never resolved.
         BucketLocation::Unresolved => return ExportDestination::Unresolved,
@@ -217,15 +230,19 @@ pub async fn resolve_export_destination(
     };
     // The permissions in force decide the write BEFORE the definition is stored, so a
     // destination they close is refused rather than accepted into a definition whose exports
-    // could never be written.
-    if write_is_withheld(ctx, &served_at, principal, export_config).await {
-        return ExportDestination::Unusable(Box::new(UnusableDestination::WriteWithheld(
-            AccessDeniedException {
-                message: export_write_denied_message(bucket),
-            },
-        )));
+    // could never be written — as the failure each side of them is, which is what decides the
+    // modelled error the create is refused with.
+    match export_write(ctx, &served_at, principal, export_config).await {
+        ExportWrite::BucketClosed => not_validated(),
+        ExportWrite::CallerWithheld => {
+            ExportDestination::Unusable(Box::new(UnusableDestination::WriteWithheld(
+                AccessDeniedException {
+                    message: export_write_denied_message(bucket),
+                },
+            )))
+        }
+        ExportWrite::Admitted => ExportDestination::ServedAt(served_at),
     }
-    ExportDestination::ServedAt(served_at)
 }
 
 /// The key the export of a definition configured with `prefix` is stored at: the place that
@@ -347,8 +364,22 @@ async fn bucket_location(
     }
 }
 
-/// Whether the export destination cannot be written to under the permissions in force —
-/// `false` when nothing established that it cannot (see the module docs).
+/// What the permissions in force say about the export write under the destination, and WHICH
+/// side of them closed it when they do not admit it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportWrite {
+    /// Nothing established that the write is withheld, so the destination stands.
+    Admitted,
+    /// The destination's OWN policy explicitly denies the write: the bucket admits nothing this
+    /// service asks of it, which is a destination this service cannot validate.
+    BucketClosed,
+    /// The caller's own identity-based documents withhold the write: a grant the caller lacks.
+    CallerWithheld,
+}
+
+/// What the permissions in force admit of the export write, and which side closed it when they
+/// do not — [`ExportWrite::Admitted`] when nothing established that it is withheld (see the
+/// module docs).
 ///
 /// `served_at` is the Region the bucket is served at ([`bucket_location`]), which is where its
 /// policy is read. The write Nova Act makes for a definition is the CALLER's, so TWO documents
@@ -356,23 +387,25 @@ async fn bucket_location(
 ///
 /// * the destination's own bucket policy, decided for that principal's spellings beside this
 ///   service's own ([`EXPORT_SERVICE_PRINCIPAL`]) — the two a document written to close (or
-///   open) a destination names the writer by;
+///   open) a destination names the writer by. A document that explicitly DENIES the write is
+///   the destination itself closing, whatever the caller holds: an explicit deny overrides
+///   every allow, so no grant could open that bucket to this service.
 /// * the caller's own identity-based documents ([`RequestPrincipal::may`]), because a write
 ///   this service performs FOR the caller is one the caller has to hold `s3:PutObject` for —
 ///   "the IAM role used to access Nova Act must also have write permissions to this bucket".
 ///
-/// The two are weighed by the tree's one reading of such a pair
-/// ([`::service_common::s3_object_authorization`]): an explicit `Deny` on either side withholds
-/// the write, an `Allow` from either grants it, and a caller whose documents this emulator
+/// The caller's side is weighed against the bucket's by the tree's one reading of such a pair
+/// ([`::service_common::s3_object_authorization`]): an `Allow` from either grants the write, a
+/// call neither allows falls to the implicit deny, and a caller whose documents this emulator
 /// cannot read at all leaves the bucket's own policy as the only thing in force.
 ///
 /// Call it with NO store guard held — it awaits.
-async fn write_is_withheld(
+async fn export_write(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     served_at: &str,
     principal: &RequestPrincipal,
     export_config: &WorkflowExportConfig,
-) -> bool {
+) -> ExportWrite {
     let document = ::service_common::s3_object_authorization::bucket_policy_document(
         ctx.callback(),
         served_at,
@@ -393,8 +426,14 @@ async fn write_is_withheld(
         EXPORT_WRITE_ACTION,
         &resource,
     );
+    if from_bucket == ::service_common::iam_authorization::Decision::Denied {
+        return ExportWrite::BucketClosed;
+    }
     let from_identity = principal.may(EXPORT_WRITE_ACTION, &resource);
-    ::service_common::s3_object_authorization::withholds(from_identity, from_bucket)
+    if ::service_common::s3_object_authorization::withholds(from_identity, from_bucket) {
+        return ExportWrite::CallerWithheld;
+    }
+    ExportWrite::Admitted
 }
 
 /// The ARN of the objects the export write is decided for: the place under `prefix` of

@@ -7,9 +7,12 @@
 //! exports its workflow data to — "the IAM role used to access Nova Act must also have write
 //! permissions to this bucket" (`WorkflowExportConfig$s3BucketName`) — so the create STORES that
 //! export under the configured prefix of the named bucket, which a listing of the bucket then
-//! reports, and the write is decided for the CALLER: a caller the permissions in force withhold
-//! `s3:PutObject` under that prefix from is refused HTTP 403 `AccessDeniedException` naming the
-//! bucket, and nothing is written and nothing stored.
+//! reports, and the write is decided for the CALLER: a caller whose own identity documents
+//! withhold `s3:PutObject` under that prefix is refused HTTP 403 `AccessDeniedException` naming
+//! the bucket, and nothing is written and nothing stored. A destination whose OWN bucket policy
+//! closes it is the other failure — this service could not validate that bucket at all — and is
+//! refused HTTP 400 `ValidationException` in the sentence a bucket the account does not hold
+//! earns (`export_destination_permissions`).
 //!
 //! The rows span what the rule generalises over: the shape of the configured prefix (one
 //! component, a deep path, none at all), which document the permission comes from (the caller's
@@ -372,6 +375,16 @@ fn export_write_denied_message(bucket: &str) -> String {
     )
 }
 
+/// The refusal text a create whose export destination this service could not validate — one
+/// whose own policy closes it — answers with.
+fn export_bucket_message(bucket: &str) -> String {
+    format!(
+        "Failed to validate export bucket '{bucket}'. Ensure the bucket exists, is \
+         accessible, and is owned by the calling account ({}).",
+        engine::emulator_account_id()
+    )
+}
+
 /// One row: the destination a create names, who makes it, and what the permissions in force
 /// admit.
 struct ExportCase {
@@ -395,6 +408,10 @@ struct ExportCase {
     exported: Option<String>,
     /// Whether the create must be refused for the permissions in force.
     refused: bool,
+    /// Whether that refusal is the destination's OWN policy closing it — an export bucket this
+    /// service could not validate, refused 400 — rather than the caller's own documents
+    /// withholding the write, which is refused 403.
+    bucket_closed: bool,
 }
 
 fn export_cases() -> Vec<ExportCase> {
@@ -413,6 +430,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: Some("exports/workflow-data/".to_string()),
             refused: false,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the caller holds the write on every object of the bucket, one-component prefix",
@@ -428,6 +446,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: Some("runs/".to_string()),
             refused: false,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the destination's own policy grants the write the caller's documents omit",
@@ -444,6 +463,7 @@ fn export_cases() -> Vec<ExportCase> {
             )),
             exported: Some("logs/exported/".to_string()),
             refused: false,
+            bucket_closed: false,
         },
         ExportCase {
             case: "a caller whose permissions this emulator holds nothing about",
@@ -455,6 +475,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: Some("runs/".to_string()),
             refused: false,
+            bucket_closed: false,
         },
         ExportCase {
             case: "no prefix configured, so the place is the bucket's own root",
@@ -470,6 +491,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: None,
             refused: false,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the caller holds no Amazon S3 permission at all",
@@ -481,6 +503,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: None,
             refused: true,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the caller holds the write under another prefix only",
@@ -496,6 +519,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: None,
             refused: true,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the caller holds another Amazon S3 action under the configured prefix",
@@ -511,6 +535,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: None,
             refused: true,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the caller's own documents explicitly deny the write",
@@ -533,6 +558,7 @@ fn export_cases() -> Vec<ExportCase> {
             bucket_policy: None,
             exported: None,
             refused: true,
+            bucket_closed: false,
         },
         ExportCase {
             case: "the destination's own policy denies the write the caller's documents allow",
@@ -553,14 +579,17 @@ fn export_cases() -> Vec<ExportCase> {
             )),
             exported: None,
             refused: true,
+            bucket_closed: true,
         },
     ]
 }
 
 /// RULE: an accepted create stores the definition's export at the place its `exportConfig`
-/// names, which the destination's own listing then reports; a caller the permissions in force
-/// withhold `s3:PutObject` under that place from is refused 403 `AccessDeniedException` naming
-/// the bucket, and nothing is written and nothing stored.
+/// names, which the destination's own listing then reports; a caller whose own identity
+/// documents withhold `s3:PutObject` under that place is refused 403 `AccessDeniedException`
+/// naming the bucket, a destination whose own policy closes it is refused 400
+/// `ValidationException` as an export bucket this service could not validate, and either way
+/// nothing is written and nothing stored.
 #[tokio::test]
 async fn an_accepted_export_is_written_and_a_caller_without_the_write_is_refused() {
     for case in export_cases() {
@@ -604,26 +633,38 @@ async fn an_accepted_export_is_written_and_a_caller_without_the_write_is_refused
 
         let keys = harness.keys(case.bucket).await;
         if case.refused {
+            let (status, error, message) = if case.bucket_closed {
+                (
+                    400,
+                    "ValidationException",
+                    export_bucket_message(case.bucket),
+                )
+            } else {
+                (
+                    403,
+                    "AccessDeniedException",
+                    export_write_denied_message(case.bucket),
+                )
+            };
             assert_eq!(
-                reply.status, 403,
-                "case {:?}: expected HTTP 403, got {} {}",
+                reply.status, status,
+                "case {:?}: expected HTTP {status}, got {} {}",
                 case.case, reply.status, reply.body
             );
             assert_eq!(
-                reply.body["__type"], "AccessDeniedException",
-                "case {:?}: expected AccessDeniedException, got {}",
+                reply.body["__type"], error,
+                "case {:?}: expected {error}, got {}",
                 case.case, reply.body
             );
             let error_type = reply.error_type.clone().unwrap_or_default();
             assert!(
-                error_type.starts_with("AccessDeniedException"),
+                error_type.starts_with(error),
                 "case {:?}: expected the x-amzn-errortype header to name \
-                 AccessDeniedException, got {error_type:?}",
+                 {error}, got {error_type:?}",
                 case.case
             );
             assert_eq!(
-                reply.body["message"],
-                export_write_denied_message(case.bucket),
+                reply.body["message"], message,
                 "case {:?}: expected the refusal to name the bucket and the account, got {}",
                 case.case, reply.body
             );

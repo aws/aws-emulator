@@ -9,8 +9,9 @@
 //! them instead of creating the definition:
 //!
 //! * the `exportConfig` destination, if the request carries one, has to be a bucket this
-//!   account's object store holds (else the create is refused 400) and one the permissions in
-//!   force let this service write the export under the configured prefix of (else it is
+//!   account's object store holds and one whose own policy does not close it to this service
+//!   (else the create is refused 400, the one member of the request to fix) and one the caller's
+//!   own permissions let this service write the export under the configured prefix of (else it is
 //!   refused 403) — `crate::state::export_config`;
 //! * the `name` has to be one no definition of this account holds yet, else the create
 //!   conflicts with that resource's current state and is refused 409 — whatever the rest
@@ -216,12 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         let export_served_at = match destination {
-            // The KIND of failure picks the modelled error: a destination this account's
-            // object store does not hold is a value of the request to fix, while a write the
-            // permissions in force withhold is a grant to obtain.
+            // The KIND of failure picks the modelled error: a destination this service could not
+            // validate — one this account's object store does not hold, or one whose own policy
+            // closes it — is a value of the request to fix, while a write the CALLER's own
+            // permissions withhold is a grant to obtain.
             crate::state::export_config::ExportDestination::Unusable(refusal) => {
                 return Err(match *refusal {
-                    crate::state::export_config::UnusableDestination::NoSuchBucket(invalid) => {
+                    crate::state::export_config::UnusableDestination::NotValidated(invalid) => {
                         CreateWorkflowDefinitionErrorModeled::ValidationException(invalid).into()
                     }
                     crate::state::export_config::UnusableDestination::WriteWithheld(denial) => {
@@ -232,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::export_config::ExportDestination::Unresolved => None,
             crate::state::export_config::ExportDestination::ServedAt(served_at) => Some(served_at),
         };
-
+        {
         // The instant this create is judged at, read AFTER the resolution above so a
         // deletion that became due while S3 was being asked is made before the name is.
         let now = ::std::time::SystemTime::now();
@@ -258,6 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(CreateWorkflowDefinitionOutput {
             status: stored.into_status(),
         })
+        }
     }
 }
 
