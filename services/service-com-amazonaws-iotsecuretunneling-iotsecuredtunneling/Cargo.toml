@@ -29,6 +29,13 @@ hex = { workspace = true }
 # (`state::tunnel_id_from_arn`), and its ONE rendering of 16 opaque bytes as a version-4
 # UUID, which `state::mint_tunnel_id` lays a `tunnelId` out with.
 service-common = { path = "../common" }
+# `unicode-properties`: the class a member declared `^[^\p{C}]{1,2048}$` is held to excludes
+# every Unicode OTHER character (`service::applied_expressions`), so which category a character
+# belongs to is read from these maintained tables rather than from a character range written in
+# this crate.
+unicode-properties = { version = "0.1", default-features = false, features = [
+    "general-category",
+] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

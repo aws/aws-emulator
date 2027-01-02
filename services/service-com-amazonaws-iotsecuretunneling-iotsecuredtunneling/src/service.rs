@@ -44,6 +44,11 @@
 /// layer that words it with the request's own values in hand.
 pub(crate) mod validation;
 
+/// The modelled expression the boundary DECLARES and no engine in front of this service will
+/// compile, applied as the class of values it states.
+pub(crate) mod applied_expressions;
+
+
 use smithy_server_runtime::{
     http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };

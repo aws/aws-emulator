@@ -40,7 +40,9 @@
 //! model's own constraints reports them in a sentence of its own: see [`stated_sentence`].
 //!
 //! Which constraints are ENFORCED is never decided here: every violation stated below comes
-//! from the framework's own walk over the model's own traits.
+//! from the framework's own walk over the model's own traits, or — for the one expression that
+//! walk declares and no engine in front of this service compiles — from the class
+//! [`super::applied_expressions`] applies to the model's own trait.
 //!
 //! # Why a wrapper
 //!
@@ -493,7 +495,7 @@ fn stated_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<R
     // This model declares ONE protocol (`smithy_query(query="service_info")`: awsJson1_1), so
     // the definition's own codec is the one every request of this service is served in.
     let protocol = svc.definition().protocol();
-    let (violations, mut rendered) = refusing_violations_with_rendered_collections_over::<Op>(
+    let (walked, mut rendered) = refusing_violations_with_rendered_collections_over::<Op>(
         protocol,
         req,
         MAX_RENDERED_POSITIONS,
@@ -501,6 +503,15 @@ fn stated_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<R
         // CARRIED, which is the form a tag collection is quoted in.
         PrintedStructures::MembersSubmitted,
         ::service_common::validation::modelled_instant,
+    );
+    // A `@pattern` that walk DECLARES and cannot apply is still a requirement on the request,
+    // so the values outside it are collected beside the walk's own violations and stated in the
+    // same counted envelope ([`super::applied_expressions`], which decides which expression that
+    // is and nothing about how it is worded).
+    let violations = super::applied_expressions::stated_together(
+        Op::INPUT_SCHEMA,
+        walked,
+        super::applied_expressions::violations_outside_the_applied_class::<Op>(protocol, req),
     );
     if reads_written_tag_values(&violations) {
         // The VALUE a write put beside an offending key is a SIBLING leaf of the member the
