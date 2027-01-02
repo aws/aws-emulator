@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSession
-//! Reports one stored approval session, looked up by ARN in [`crate::state`]. A value that
-//! is not a well-formed MPA session ARN is refused with `ValidationException` (400) and
-//! the one malformed-ARN sentence, and a session ARN outside the caller's own account with
-//! `AccessDeniedException` (403), both BEFORE the lookup and in that order
-//! ([`crate::state::addressed_arn::screen_session_arn`]); an ARN inside it that no
+//! Reports one stored approval session, looked up by ARN in [`crate::state`]. This service
+//! discloses nothing about a `SessionArn` beyond whether it names a session the caller can
+//! see, so the refusals in front of the lookup are one and the same
+//! `AccessDeniedException` (403) with the one bare access-denied sentence: an ARN outside
+//! the caller's own account earns it, and so does a value whose resource field IS a session
+//! but whose other fields are not the ones the member's `@pattern` declares, which names no
+//! session the caller can see
+//! ([`crate::state::addressed_arn::screen_session_arn`]); only a value that names no session
+//! at all is reported as a malformed value
+//! (`ValidationException`, 400). An ARN past both that no
 //! stored session carries earns the SAME `AccessDeniedException` (403), because this
 //! service does not disclose whether a session a caller cannot see exists
 //! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]).
@@ -214,12 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         // Both classes a `SessionArn` can be refused for, in the ONE order this service
-        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN
-        // GRAMMAR first (400, the one sentence this service states for the malformed-ARN
-        // class, raised HERE rather than at the framework's constraint boundary so it
-        // reaches the caller on the modelled `ValidationException`'s own `Message`
-        // member), then the ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a
-        // client can tell "not permitted" from "does not exist").
+        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN GRAMMAR
+        // first, then the ACCOUNT BOUNDARY, both before the lookup. On this member a value
+        // that names a session the member's `@pattern` does not admit and an ARN outside the
+        // caller's account answer the SAME refusal — the bare access-denied sentence a
+        // session's non-disclosure words everything with — and only a value that names no
+        // session at all is reported as malformed. The grammar is decided HERE
+        // and not at the framework's constraint boundary, so that sentence reaches the
+        // caller on the modelled `ValidationException`'s own `Message` member.
         crate::state::addressed_arn::screen_session_arn(Self::NAME, &input.session_arn).map_err(
             |refusal| match refusal {
                 crate::state::ResourceArnRefusal::Invalid(exception) => {

@@ -5,12 +5,19 @@
 //!
 //! The rule under test: the module that owns a service's authorization rules states WHERE
 //! each of them is decided, and that statement is the WHOLE membership — so every function
-//! of this crate that applies the ordered ARN screen (the member's own ARN grammar, 400,
-//! before the account boundary, 403) is named in it, and every one of them is the SAME
-//! order, because each is a wrapper over the one implementation of it. A census that names
-//! some of the homes tells a maintainer adding an ARN-addressed operation that the rest are
-//! somebody else's rule, and a second implementation of the order is a second chance to get
-//! it backwards.
+//! of this crate that applies the ordered ARN screen (the member's own ARN grammar before
+//! the account boundary) is named in it, and every one of them is the SAME order, because
+//! each is a wrapper over the one implementation of it. A census that names some of the
+//! homes tells a maintainer adding an ARN-addressed operation that the rest are somebody
+//! else's rule, and a second implementation of the order is a second chance to get it
+//! backwards.
+//!
+//! WHICH refusal each step states is the member's resource class, not the operation's: a
+//! member whose resource's existence this service REPORTS is told its value is malformed
+//! (400) and, inside the grammar, that the account it names is not the caller's (403,
+//! naming the action and the ARN); a member whose resource's existence this service
+//! WITHHOLDS is told neither, so both steps answer the one bare access-denied sentence
+//! (403) — `session_arn_account_boundary_order.rs` is that class's own suite.
 //!
 //! Two halves, so neither can drift from the other:
 //!
@@ -19,11 +26,11 @@
 //!   listed here, so a screen added later cannot escape the census;
 //! * the order itself is then driven end to end through ONE operation per wrapper, over a
 //!   table whose rows differ along which half of the screen the value breaks (a value
-//!   outside the member's grammar that ALSO names another account, a value inside the
-//!   grammar naming another account, and a value inside the grammar in the caller's own
-//!   account) and along the member that carries it (`ResourceArn`, the member that
-//!   addresses an approval team, the one addressed by a session ARN, and the one that
-//!   addresses an identity source).
+//!   outside the member's grammar that ALSO names another account, the same value in the
+//!   caller's own account, a value inside the grammar naming another account, and a value
+//!   inside the grammar in the caller's own account) and along the member that carries it
+//!   (`ResourceArn`, the member that addresses an approval team, the one addressed by a
+//!   session ARN, and the one that addresses an identity source).
 //!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the routes, the URI labels, the error envelope
@@ -301,13 +308,30 @@ impl Addressed {
         Self::GetIdentitySource,
     ];
 
-    /// The operation's name, which an authorization refusal names as the IAM action.
+    /// The operation's name, which an authorization refusal names as the IAM action — on
+    /// the classes whose refusal reports it at all.
     fn action(self) -> &'static str {
         match self {
             Self::ListTagsForResource => "ListTagsForResource",
             Self::GetApprovalTeam => "GetApprovalTeam",
             Self::GetSession => "GetSession",
             Self::GetIdentitySource => "GetIdentitySource",
+        }
+    }
+
+    /// Whether the existence of the resource this member addresses is WITHHELD
+    /// (`state::ArnDisclosure::Withheld`), which is what puts the account boundary in front
+    /// of the member's grammar and words it with the one bare access-denied sentence.
+    fn withholds_existence(self) -> bool {
+        matches!(self, Self::GetSession)
+    }
+
+    /// The `Message` the ACCOUNT BOUNDARY refuses `value` with on this member's class.
+    fn expected_boundary_denial(self, value: &str) -> String {
+        if self.withholds_existence() {
+            state::ACCESS_DENIED_MESSAGE.to_string()
+        } else {
+            expected_denial(self.action(), value)
         }
     }
 
@@ -332,18 +356,19 @@ impl Addressed {
         }
     }
 
-    /// Values OUTSIDE this member's own ARN grammar that also name another account, so the
-    /// two halves of the screen are asked at once and the ORDER decides which answers. Rows
-    /// differ along which part of the grammar the value misses.
-    fn outside_its_grammar(self) -> Vec<(&'static str, String)> {
+    /// Values OUTSIDE this member's own ARN grammar, each built in `account`, so the two
+    /// halves of the screen can be asked at once (`FOREIGN_ACCOUNT`) or the grammar asked
+    /// on its own (the caller's own account). Rows differ along which part of the grammar
+    /// the value misses.
+    fn outside_its_grammar(self, account: &str) -> Vec<(&'static str, String)> {
         match self {
             // `ResourceArn` carries no modelled pattern, so its grammar is that the value
             // is an ARN at all.
             Self::ListTagsForResource => vec![
-                ("not an ARN at all", format!("resource-of-{FOREIGN_ACCOUNT}")),
+                ("not an ARN at all", format!("resource-of-{account}")),
                 (
                     "five fields, no resource",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}"),
+                    format!("arn:aws:mpa:{REGION}:{account}"),
                 ),
             ],
             // `ApprovalTeamArn`'s resource id is `[a-zA-Z0-9._-]+`, after the
@@ -351,33 +376,35 @@ impl Addressed {
             Self::GetApprovalTeam => vec![
                 (
                     "a resource id outside the class the pattern admits",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:approval-team/t!"),
+                    format!("arn:aws:mpa:{REGION}:{account}:approval-team/t!"),
                 ),
                 (
                     "another resource kind of this service",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:session/t/s-1"),
+                    format!("arn:aws:mpa:{REGION}:{account}:session/t/s-1"),
                 ),
             ],
             // `SessionArn`'s resource field carries TWO segments, the team and the session.
+            // Both rows still NAME a session, which is all this member's class reports
+            // about a value (`session_arn_account_boundary_order.rs`).
             Self::GetSession => vec![
                 (
-                    "a one-segment resource field",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:session/only-one"),
+                    "a team segment outside the class the pattern admits",
+                    format!("arn:aws:mpa:{REGION}:{account}:session/t!/s-1"),
                 ),
                 (
-                    "another resource kind of this service",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:approval-team/t"),
+                    "a session segment outside the class the pattern admits",
+                    format!("arn:aws:mpa:{REGION}:{account}:session/t/s.1"),
                 ),
             ],
             // An `IdentitySourceArn` names the `identity-source/` kind of this service.
             Self::GetIdentitySource => vec![
                 (
                     "an empty resource id",
-                    format!("arn:aws:mpa:{REGION}:{FOREIGN_ACCOUNT}:identity-source/"),
+                    format!("arn:aws:mpa:{REGION}:{account}:identity-source/"),
                 ),
                 (
                     "another service's namespace",
-                    format!("arn:aws:sso:{REGION}:{FOREIGN_ACCOUNT}:identity-source/ids-000000000001"),
+                    format!("arn:aws:sso:{REGION}:{account}:identity-source/ids-000000000001"),
                 ),
             ],
         }
@@ -400,38 +427,63 @@ impl Addressed {
     }
 }
 
-/// The ORDER, through every wrapper of the one screen: a value outside the member's
-/// grammar earns the 400 even though it also names another account, because the grammar is
-/// read first — an ARN the caller cannot be told about is still not an ARN.
+/// The ORDER, through every wrapper of the one screen: a value outside the member's grammar
+/// earns the GRAMMAR'S refusal even though it also names another account, because the
+/// grammar is read first — an ARN the caller cannot be told about is still not an ARN of
+/// that member. WHICH refusal each step states is the member's resource class, so for a
+/// member whose resource's existence is withheld both steps answer the one access denial.
 #[tokio::test]
 async fn the_grammar_is_read_before_the_account_boundary_through_every_wrapper() {
     let harness = Harness::new();
+    let own = engine::emulator_account_id();
 
     for addressed in Addressed::ALL {
         let action = addressed.action();
-        for (case, value) in addressed.outside_its_grammar() {
+
+        // Outside the member's grammar AND in another account: the grammar answers, in the
+        // refusal its own class states.
+        for (case, value) in addressed.outside_its_grammar(FOREIGN_ACCOUNT) {
             let (status, body) = addressed.call(&harness, &value).await;
+            let (expected_status, expected_code) = if addressed.withholds_existence() {
+                // No malformed value is reported on this class: a value it cannot read
+                // names no resource the caller can see, which is what it answers.
+                (403, "AccessDeniedException")
+            } else {
+                (400, "ValidationException")
+            };
             assert_eq!(
-                status, 400,
-                "case {case:?} / {action}: expected HTTP 400 for {value:?}, got {status} \
-                 with {body:?}"
+                status, expected_status,
+                "case {case:?} / {action}: expected HTTP {expected_status} for {value:?}, got \
+                 {status} with {body:?}"
             );
             assert_eq!(
                 error_code(&body),
-                "ValidationException",
-                "case {case:?} / {action}: expected the grammar refusal for {value:?}, got \
+                expected_code,
+                "case {case:?} / {action}: expected {expected_code} for {value:?}, got \
                  {body:?}"
             );
             assert_ne!(
                 text(&body, "Message"),
                 expected_denial(action, &value),
-                "case {case:?} / {action}: the account boundary answered a value that is \
+                "case {case:?} / {action}: the cross-account report answered a value that is \
                  no ARN of this member at all"
             );
         }
 
+        // The same values in the CALLER'S OWN account: the grammar answers them alike, so
+        // the step that refused them is the grammar and not the boundary.
+        for (case, value) in addressed.outside_its_grammar(own) {
+            let (status, body) = addressed.call(&harness, &value).await;
+            let expected_status = if addressed.withholds_existence() { 403 } else { 400 };
+            assert_eq!(
+                status, expected_status,
+                "case {case:?} in the caller's own account / {action}: expected HTTP \
+                 {expected_status} for {value:?}, got {status} with {body:?}"
+            );
+        }
+
         // Inside the grammar, the SAME value in another account is the boundary's own
-        // refusal, worded as this service words it.
+        // refusal, worded as this service words it for that member's class.
         let foreign = addressed.inside_its_grammar(FOREIGN_ACCOUNT);
         let (status, body) = addressed.call(&harness, &foreign).await;
         assert_eq!(
@@ -447,7 +499,7 @@ async fn the_grammar_is_read_before_the_account_boundary_through_every_wrapper()
         );
         assert_eq!(
             text(&body, "Message"),
-            expected_denial(action, &foreign),
+            addressed.expected_boundary_denial(&foreign),
             "case the account boundary / {action}: wrong denial wording for {foreign:?}"
         );
     }

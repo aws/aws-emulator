@@ -349,7 +349,11 @@ fn only_the_callers_own_account_owns_an_arn() {
             owned,
             "case {case:?}: expected owned == {owned} for {arn:?}"
         );
-        let authorized = state::authorize_resource_arn("GetApprovalTeam", &arn);
+        let authorized = state::authorize_resource_arn(
+            "GetApprovalTeam",
+            &arn,
+            state::ArnDisclosure::Reported,
+        );
         assert_eq!(
             authorized.is_ok(),
             owned,
@@ -360,6 +364,24 @@ fn only_the_callers_own_account_owns_an_arn() {
                 denied.message,
                 expected_denial("GetApprovalTeam", &arn),
                 "case {case:?}: wrong denial message"
+            );
+        }
+        // The same boundary, for a member whose resource's existence this service
+        // WITHHOLDS: the decision is identical, the sentence is the bare one, so nothing
+        // about the value asked about reaches the caller.
+        let withheld =
+            state::authorize_resource_arn("GetSession", &arn, state::ArnDisclosure::Withheld);
+        assert_eq!(
+            withheld.is_ok(),
+            owned,
+            "case {case:?}: expected the withheld-class boundary to be ok == {owned} for \
+             {arn:?}"
+        );
+        if let Err(denied) = withheld {
+            assert_eq!(
+                denied.message,
+                state::ACCESS_DENIED_MESSAGE,
+                "case {case:?}: the withheld-class denial must be the bare sentence"
             );
         }
     }

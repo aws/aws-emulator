@@ -4,8 +4,9 @@
 //! a value outside it earns.
 //!
 //! RULE: a value that is not a well-formed MPA ARN of the kind its member carries is
-//! refused by the OPERATION, on its modelled error channel — `ValidationException` (400)
-//! — and never by the framework's constraint boundary.
+//! refused by the OPERATION, on its modelled error channel, and never by the framework's
+//! constraint boundary — `ValidationException` (400) wherever the member's refusal REPORTS
+//! the malformed value at all.
 //!
 //! WHICH SENTENCE that refusal carries is PER MEMBER, because the text is recorded
 //! behaviour and the recordings show three: a member that ADDRESSES AN APPROVAL TEAM is
@@ -13,11 +14,19 @@
 //! expression its value had to satisfy ([`malformed_approval_team_arn`]); a member that
 //! ADDRESSES AN IDENTITY SOURCE is answered the sentence that names the member it
 //! rejected ([`super::invalid_identity_source_arn`], the one both operations that take an
-//! `IdentitySourceArn` word that class with); and every other ARN-valued member of this
-//! service is answered the one fixed sentence it words the rest of the class with
-//! ([`super::invalid_arn`]), which names neither. The three have to stay distinguishable
-//! by their text, so none of them is stated for another — the whole census of this
-//! service's refusal wordings is in [`super`].
+//! `IdentitySourceArn` word that class with); and every other ARN-valued member whose
+//! refusal reports the value at all is answered the one fixed sentence it words the rest of
+//! the class with ([`super::invalid_arn`]), which names neither. The three have to stay
+//! distinguishable by their text, so none of them is stated for another — the whole census
+//! of this service's refusal wordings is in [`super`].
+//!
+//! The members that ADDRESS A SESSION are the one class whose refusal reports only whether
+//! the value NAMES A SESSION at all ([`names_a_session`]): a session's existence is not
+//! disclosed, so a value whose resource field IS a session but whose other fields are not
+//! the ones the member's `@pattern` declares names no session the caller can see, and saying
+//! so is the very disclosure the refusal withholds — that value earns the access denial that
+//! class answers everything with ([`screen_session_arn`], [`super::access_denied`], 403),
+//! and only a value that names no session at all earns the fixed malformed-ARN sentence.
 //!
 //! WHY THE OPERATION AND NOT THE BOUNDARY. Status, error code and sentence are the same
 //! either way, but only a modelled error is serialized through the error SHAPE, so only it
@@ -44,10 +53,16 @@
 //! bytes would refuse a value the member's own pattern and length admit.
 //!
 //! A member whose ARN names one of this service's own account-owned resources is
-//! read through the ordered screen [`screen_addressed_arn`] fixes — the ARN grammar (400)
-//! before the account boundary (403) — so a value that is not an ARN at all is told so and
-//! a caller asking about another account's resource is never told whether it exists. That
-//! screen is the ONE implementation of the order for the whole service: every other screen
+//! read through the ordered screen [`screen_addressed_arn`] fixes — the ARN grammar before
+//! the account boundary — so a value that is not an ARN at all is answered without reading
+//! an owner out of it, and a caller asking about another account's resource is never told
+//! whether it exists. WHAT each step answers is the member's own class ([`ArnDisclosure`]):
+//! a member whose resource's existence this service REPORTS is told its value is malformed
+//! (400) and, inside the grammar, that it may not address that account (403, naming the
+//! action and the ARN); a member whose resource's existence this service WITHHOLDS is told
+//! neither, because both answers would disclose what the refusal exists to withhold — every
+//! refusal in front of its lookup is the one bare access-denied sentence (403). That screen
+//! is the ONE implementation of the order for the whole service: every other screen
 //! of it is a wrapper over this one ([`screen_approval_team_arn`], [`screen_session_arn`],
 //! [`super::screen_resource_arn`], [`super::screen_identity_source_arn`]), and the whole
 //! membership is censused in [`super`].
@@ -120,6 +135,67 @@ pub(super) fn service_resource_field(arn: &str) -> Option<&str> {
     fields.next()
 }
 
+/// Whether `arn` is within the `@length(max: 2048)` a member that ADDRESSES one of this
+/// service's own resources declares ([`MAX_ADDRESSED_ARN`]), counted in CHARACTERS — the
+/// unit this module's header states for every bound in it.
+///
+/// That bound is a constraint the MODEL declares on the request, enforced here because the
+/// member is taken off the boundary walk, so it is read on its own wherever a member's
+/// refusal for a value past it differs from its refusal for a value the member's `@pattern`
+/// does not admit ([`screen_session_arn`]).
+#[must_use]
+pub fn within_addressed_arn_length(arn: &str) -> bool {
+    arn.chars().count() <= MAX_ADDRESSED_ARN
+}
+
+/// Whether `arn` NAMES A SESSION of this service at all — which is the only thing about its
+/// value a member that addresses a session reports.
+///
+/// Read positionally off the colon-separated fields every ARN grammar shares
+/// (`arn:<partition>:<service>:<region>:<account>:<resource>`), three of them say WHAT the
+/// value denotes, and all three have to hold:
+///
+/// * the `arn` prefix,
+/// * this service's own namespace in the service field — an ARN in another service's
+///   namespace denotes no resource this service could be asked about,
+/// * and a resource field that is this service's session resource kind followed by the TWO
+///   segments a session is named by (its approval team and its own id, neither empty) — a
+///   resource path that does not split into a team and a session names no session either;
+///
+/// within the `@length` a member that addresses a session declares
+/// ([`within_addressed_arn_length`]).
+///
+/// The partition, region and account are deliberately NOT read: they say WHERE and WHOSE
+/// the session is, which is the authorization question a session's non-disclosure withholds
+/// ([`screen_session_arn`]), as are the character classes the member's `@pattern` puts on the
+/// two segments ([`is_session_arn`]).
+#[must_use]
+pub fn names_a_session(arn: &str) -> bool {
+    if !within_addressed_arn_length(arn) {
+        return false;
+    }
+    let mut fields = arn.splitn(6, ':');
+    if fields.next() != Some("arn") {
+        return false;
+    }
+    // The partition says which ARN space the session lives in, not whether it is one.
+    let _partition = fields.next();
+    if fields.next() != Some(SERVICE_ACTION_PREFIX) {
+        return false;
+    }
+    // …as do the region and the account.
+    let _region = fields.next();
+    let _account = fields.next();
+    fields
+        .next()
+        .and_then(|resource| resource.strip_prefix(SESSION_RESOURCE))
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|path| path.split_once('/'))
+        .is_some_and(|(team, session)| {
+            !team.is_empty() && !session.is_empty() && !session.contains('/')
+        })
+}
+
 /// Whether `arn` is an approval team's ARN in the whole grammar
 /// `GetApprovalTeamRequest$Arn` declares: the `ApprovalTeamArn` pattern
 /// `^arn:aws(-[^:]+)?:mpa:[a-z0-9-]{1,20}:[0-9]{12}:approval-team/[a-zA-Z0-9._-]+$`
@@ -132,8 +208,7 @@ pub(super) fn service_resource_field(arn: &str) -> Option<&str> {
 /// name a team at all.
 #[must_use]
 pub fn is_approval_team_arn(arn: &str) -> bool {
-    arn.chars().count() <= MAX_ADDRESSED_ARN
-        && is_service_resource_arn(arn, APPROVAL_TEAM_RESOURCE)
+    within_addressed_arn_length(arn) && is_service_resource_arn(arn, APPROVAL_TEAM_RESOURCE)
 }
 
 /// Whether `arn` is a session's ARN in the whole grammar `SessionArn` declares:
@@ -146,7 +221,7 @@ pub fn is_approval_team_arn(arn: &str) -> bool {
 /// `.`, a session id may not.
 #[must_use]
 pub fn is_session_arn(arn: &str) -> bool {
-    if arn.chars().count() > MAX_ADDRESSED_ARN {
+    if !within_addressed_arn_length(arn) {
         return false;
     }
     let Some(path) = service_resource_field(arn)
@@ -273,35 +348,43 @@ pub(super) fn idc_instance_partition(arn: &str) -> Option<&str> {
 /// Whether an operation ADDRESSED BY one of this service's own resource ARNs may act on
 /// `arn`, decided in the ONE order every such operation applies. `action` is the
 /// operation's name (`Self::NAME` in a handler), which an authorization refusal names as
-/// the IAM action `mpa:<action>`.
+/// the IAM action `mpa:<action>` on the classes whose refusal reports it.
 ///
 /// 1. The ARN GRAMMAR (`grammar`, the member's own) — a value outside it identifies no
-///    resource at all, so no owner can be read out of it: `ValidationException` (400),
-///    worded by `malformed`, the refusal the member in question is recorded answering (the
-///    module header states which members take which wording).
+///    resource at all, so no owner can be read out of it, and it is refused by
+///    `outside_the_grammar`: the refusal the member in question is recorded answering (the
+///    module header states which members take which wording, and [`ArnDisclosure`] which
+///    CLASS of refusal it is).
 /// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an ARN whose account field is
 ///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
-///    anything about the resource it names is: `AccessDeniedException` (403).
+///    anything about the resource it names is: `AccessDeniedException` (403), worded as
+///    `disclosure` says this member's class words it.
 ///
 /// Both precede every lookup, and in this order, for every ARN-addressed member of this
 /// service: each of the screens the authorization census of [`super`] names is a wrapper
-/// over this function, so the whole service decides these two classes alike.
+/// over this function, so the whole service decides these two classes alike. What DIFFERS
+/// between members is only which refusal each step states ([`ArnDisclosure`]): a member
+/// whose resource's existence this service WITHHOLDS answers both steps with one and the
+/// same access denial for every value that names its resource at all, so the order is
+/// unobservable on it.
 pub fn screen_addressed_arn(
     action: &str,
     arn: &str,
+    disclosure: ArnDisclosure,
     grammar: impl Fn(&str) -> bool,
-    malformed: impl FnOnce() -> ValidationException,
+    outside_the_grammar: impl FnOnce() -> ResourceArnRefusal,
 ) -> Result<(), ResourceArnRefusal> {
     if !grammar(arn) {
-        return Err(ResourceArnRefusal::Invalid(malformed()));
+        return Err(outside_the_grammar());
     }
-    authorize_resource_arn(action, arn).map_err(ResourceArnRefusal::Denied)?;
+    authorize_resource_arn(action, arn, disclosure).map_err(ResourceArnRefusal::Denied)?;
     Ok(())
 }
 
 /// [`screen_addressed_arn`] for a member that addresses an APPROVAL TEAM
-/// ([`is_approval_team_arn`]), whose grammar violation is reported per member
-/// ([`malformed_approval_team_arn`]).
+/// ([`is_approval_team_arn`]). An approval team's existence IS reported
+/// ([`ArnDisclosure::Reported`]), so a value outside the grammar is reported as a malformed
+/// value, per member ([`malformed_approval_team_arn`]).
 ///
 /// `member` is the member's name as the MODEL spells it — `Arn` on the five operations
 /// that address a team by that label, `ApprovalTeamArn` on `ListSessions` — because the
@@ -311,18 +394,41 @@ pub fn screen_approval_team_arn(
     member: &str,
     arn: &str,
 ) -> Result<(), ResourceArnRefusal> {
-    screen_addressed_arn(action, arn, is_approval_team_arn, || {
-        malformed_approval_team_arn(member, arn)
-    })
+    screen_addressed_arn(
+        action,
+        arn,
+        ArnDisclosure::Reported,
+        is_approval_team_arn,
+        || ResourceArnRefusal::Invalid(malformed_approval_team_arn(member, arn)),
+    )
 }
 
-/// [`screen_addressed_arn`] for a member that addresses a SESSION ([`is_session_arn`]),
-/// whose grammar violation is the one fixed sentence ([`super::invalid_arn`]).
+/// [`screen_addressed_arn`] for a member that addresses a SESSION ([`is_session_arn`]).
 ///
-/// Whether a session the ARN names EXISTS is decided afterwards, and is not disclosed:
-/// see [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`].
+/// A session's existence is WITHHELD ([`ArnDisclosure::Withheld`]), so the only thing this
+/// service reports about a `SessionArn` is whether the value NAMES A SESSION at all
+/// ([`names_a_session`]): a value that does not — one without the `arn` prefix, one in
+/// another service's namespace, one whose resource field is another resource kind or does
+/// not split into a team and a session, or one past the member's `@length` — is refused with
+/// the one fixed malformed-ARN sentence ([`super::invalid_arn`], 400), a refusal that names
+/// no session because the value named none.
+///
+/// WHICH session a value naming one names is withheld. A value that does name a session but
+/// whose partition, region, account or segment characters are not the ones the member's
+/// `@pattern` declares names no session the caller can see, which is the very thing the
+/// refusal withholds, so it earns the same `AccessDeniedException` (403) and the same bare
+/// sentence ([`super::ACCESS_DENIED_MESSAGE`]) as a session ARN naming another account and
+/// as one naming no stored session
+/// ([`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]) — one answer for all
+/// three, so a caller reads nothing about the session it asked about out of it.
 pub fn screen_session_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
-    screen_addressed_arn(action, arn, is_session_arn, invalid_arn)
+    screen_addressed_arn(action, arn, ArnDisclosure::Withheld, is_session_arn, || {
+        if names_a_session(arn) {
+            ResourceArnRefusal::Denied(access_denied())
+        } else {
+            ResourceArnRefusal::Invalid(invalid_arn())
+        }
+    })
 }
 
 /// The `@pattern` every member that ADDRESSES an approval team declares, through the one

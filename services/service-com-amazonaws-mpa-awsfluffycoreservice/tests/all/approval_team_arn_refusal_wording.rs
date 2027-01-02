@@ -355,23 +355,19 @@ async fn a_well_formed_own_account_team_arn_is_never_the_grammar_report() {
 /// A malformed value on a member that addresses something OTHER than an approval team is
 /// still the one fixed sentence this service words that class with: the per-member report
 /// is the approval-team class and is not stated for the rest.
+///
+/// The members that address a SESSION are the one class that reports only whether the value
+/// NAMES a session — a session's existence is not disclosed, so a value that does name one
+/// earns the access denial whatever else is wrong with it
+/// (`session_arn_account_boundary_order.rs`) — so they are asserted here for the contrast
+/// rather than among the rows.
 #[tokio::test]
 async fn a_malformed_value_on_another_member_keeps_the_one_fixed_sentence() {
     let harness = Harness::new();
     let own = engine::emulator_account_id();
     // (case, method, uri) — one request per member that carries an ARN of another kind.
-    let malformed_session = format!("arn:aws:mpa:{REGION}:{own}:session/only-the-team");
+    let malformed_session = format!("arn:aws:mpa:{REGION}:{own}:session/team!/session-1");
     let rows: Vec<(&str, &str, String)> = vec![
-        (
-            "GetSession$SessionArn",
-            "GET",
-            format!("/sessions/{}", encode_label(&malformed_session)),
-        ),
-        (
-            "CancelSession$SessionArn",
-            "PUT",
-            format!("/sessions/{}", encode_label(&malformed_session)),
-        ),
         (
             "GetPolicyVersion$PolicyVersionArn",
             "GET",
@@ -396,6 +392,22 @@ async fn a_malformed_value_on_another_member_keeps_the_one_fixed_sentence() {
             (400, "ValidationException", state::INVALID_ARN_MESSAGE),
             "case {case:?}: expected the one fixed malformed-ARN sentence, got {status} with \
              {body:?}"
+        );
+    }
+
+    // Neither the per-member report nor the fixed sentence is stated on the session-addressed
+    // members: they answer the access denial their resource's non-disclosure words
+    // everything with.
+    for (case, method) in [
+        ("GetSession$SessionArn", "GET"),
+        ("CancelSession$SessionArn", "PUT"),
+    ] {
+        let uri = format!("/sessions/{}", encode_label(&malformed_session));
+        let (status, body) = harness.call(method, &uri, None).await;
+        assert_eq!(
+            (status, error_code(&body).as_str(), text(&body, "Message").as_str()),
+            (403, "AccessDeniedException", state::ACCESS_DENIED_MESSAGE),
+            "case {case:?}: expected the access denial, got {status} with {body:?}"
         );
     }
 }

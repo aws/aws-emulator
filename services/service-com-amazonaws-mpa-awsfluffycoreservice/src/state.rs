@@ -230,18 +230,24 @@
 //!   own account, whatever is stored under it. The decision is read off the ARN's own
 //!   account field, so it is made before anything about the resource that ARN names —
 //!   including whether its resource id is one this service could have minted — is read.
-//!   That ORDER — the ARN grammar (400) before the account boundary (403) — is
+//!   That ORDER — the ARN grammar before the account boundary — is
 //!   [`addressed_arn::screen_addressed_arn`], the ONE implementation every ARN-addressed
 //!   member of this service is screened through, and its wrappers are the whole
 //!   membership: [`screen_resource_arn`] for the `ResourceArn` member,
 //!   [`addressed_arn::screen_approval_team_arn`] for the members that ADDRESS an approval
 //!   team, [`addressed_arn::screen_session_arn`] for those addressed by a session ARN,
 //!   and [`screen_identity_source_arn`] for the member that ADDRESSES an identity source,
-//!   which reads this service's own id namespace after the boundary.
+//!   which reads this service's own id namespace after the boundary. WHICH refusal each
+//!   step states is the member's own class ([`ArnDisclosure`]).
 //! * [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`] — an operation
 //!   addressed by a SESSION ARN is refused with `AccessDeniedException` (403) when that
 //!   ARN resolves to no session the caller can see, because this service does not
-//!   disclose whether such a session exists.
+//!   disclose whether such a session exists. That same non-disclosure makes a session
+//!   ARN's own class [`ArnDisclosure::Withheld`] above, so a value whose resource field IS
+//!   a session but whose other fields are not the ones the member's `@pattern` declares —
+//!   which therefore names no session the caller can see — earns this very refusal rather
+//!   than a malformed-value report; only a value that names no session at all is reported as
+//!   malformed ([`addressed_arn::screen_session_arn`]).
 //! * [`organization::caller_is_management_account`] / [`not_management_account`] — an
 //!   operation an organization restricts to its management account is refused the same
 //!   way for any other caller. Which account that is belongs to AWS Organizations, so it
@@ -2842,11 +2848,11 @@ impl From<ResourceArnRefusal> for IdentitySourceArnRefusal {
 ///
 /// 1. and 2. The ARN GRAMMAR ([`is_identity_source_arn`]) and then the ACCOUNT BOUNDARY:
 ///    the ordered screen every ARN-addressed member of this service is read through
-///    ([`addressed_arn::screen_addressed_arn`], which numbers those two steps). A value
-///    outside the grammar identifies no resource at all, so no owner can be read out of
-///    it; it is judged by this operation rather than at the framework's constraint
-///    boundary ([`addressed_arn`] says why), with the sentence that names the member
-///    ([`invalid_identity_source_arn`], 400).
+///    ([`addressed_arn::screen_addressed_arn`], which numbers those two steps). An identity
+///    source's existence IS reported ([`ArnDisclosure::Reported`]), so a value outside the
+///    grammar identifies no resource at all and is told so; it is judged by this operation
+///    rather than at the framework's constraint boundary ([`addressed_arn`] says why), with
+///    the sentence that names the member ([`invalid_identity_source_arn`], 400).
 /// 3. Only then THIS SERVICE'S OWN ID NAMESPACE ([`is_identity_source_id`], through
 ///    [`addresses_identity_source`] — the grammar it re-reads has already held) — an
 ///    identity-source id is minted by this service, so whether a value is one this service
@@ -2854,14 +2860,15 @@ impl From<ResourceArnRefusal> for IdentitySourceArnRefusal {
 ///    only once the ARN is known to name a resource in it: `ValidationException` (400).
 ///
 /// So the account boundary precedes every check on the resource the ARN names: a caller
-/// asking about another account's resource is told it may not, never that its request was
-/// malformed.
+/// asking about another account's resource is told it may not, never that the resource it
+/// asked about is not one this service could have minted.
 pub fn screen_identity_source_arn(action: &str, arn: &str) -> Result<(), IdentitySourceArnRefusal> {
     addressed_arn::screen_addressed_arn(
         action,
         arn,
+        ArnDisclosure::Reported,
         is_identity_source_arn,
-        invalid_identity_source_arn,
+        || ResourceArnRefusal::Invalid(invalid_identity_source_arn()),
     )?;
     if !addresses_identity_source(arn) {
         return Err(IdentitySourceArnRefusal::Invalid(
@@ -4362,18 +4369,48 @@ pub fn is_caller_account_arn(arn: &str) -> bool {
     arn_account_id(arn) == Some(caller_account_id())
 }
 
+/// What this service discloses about a value an ARN-addressed member carried — a property
+/// of the RESOURCE CLASS that member addresses, not of the operation — which fixes WHICH
+/// refusal each step of the screen in front of every such lookup states
+/// ([`addressed_arn::screen_addressed_arn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArnDisclosure {
+    /// The existence of the resource the member addresses IS reported (an approval team, an
+    /// identity source, a tagged resource): a value outside the member's grammar is reported
+    /// as a malformed value (`ValidationException`, 400), and a value inside the grammar
+    /// naming another account is refused with the report that names the attempted action and
+    /// the ARN asked for ([`cross_account_access_denied`], 403).
+    Reported,
+    /// The existence of the resource the member addresses is WITHHELD (a session): a caller
+    /// is told nothing about the value beyond whether it NAMES such a resource at all,
+    /// because every other answer — which resource it names, or that the account it names is
+    /// not the caller's — discloses what the refusal
+    /// exists to withhold. So those refusals, and the lookup's own
+    /// ([`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]), are one and the same
+    /// bare access-denied sentence ([`access_denied`], 403).
+    Withheld,
+}
+
 /// Authorize a request that identifies a resource by ARN: a resource outside the
 /// caller's own account is not one the caller can act on, so the request is refused
 /// BEFORE the resource is resolved — the answer to a foreign-account ARN never
 /// depends on whether anything is stored under it.
 ///
 /// `action` is the operation's name (`Self::NAME` in a handler), which the refusal
-/// names as the IAM action `mpa:<action>`.
-pub fn authorize_resource_arn(action: &str, arn: &str) -> Result<(), AccessDeniedException> {
+/// names as the IAM action `mpa:<action>` — for the classes whose refusal reports it at
+/// all ([`ArnDisclosure`]).
+pub fn authorize_resource_arn(
+    action: &str,
+    arn: &str,
+    disclosure: ArnDisclosure,
+) -> Result<(), AccessDeniedException> {
     if is_caller_account_arn(arn) {
         return Ok(());
     }
-    Err(cross_account_access_denied(action, arn))
+    Err(match disclosure {
+        ArnDisclosure::Reported => cross_account_access_denied(action, arn),
+        ArnDisclosure::Withheld => access_denied(),
+    })
 }
 
 /// Why an operation that identifies its resource by a `ResourceArn` cannot act on the
@@ -4385,16 +4422,20 @@ pub enum ResourceArnRefusal {
     /// The value is not an Amazon Resource Name at all: `ValidationException` (400),
     /// [`invalid_arn`].
     Invalid(ValidationException),
-    /// The value is an ARN naming a resource in an account that is not the caller's:
-    /// `AccessDeniedException` (403), [`cross_account_access_denied`].
+    /// The value names a resource in an account that is not the caller's, read off its own
+    /// account field: `AccessDeniedException` (403), worded as the member's class discloses
+    /// ([`ArnDisclosure`] — [`cross_account_access_denied`], or [`access_denied`] for a
+    /// class whose resource's existence this service withholds).
     Denied(AccessDeniedException),
 }
 
 /// Whether an operation that identifies its resource by `ResourceArn` may act on `arn`,
 /// decided in the ONE order every ARN-addressed member of this service is read through
 /// ([`addressed_arn::screen_addressed_arn`], which numbers its two steps — the ARN grammar,
-/// then the account boundary). `action` is the operation's name (`Self::NAME` in a
-/// handler), which an authorization refusal names as the IAM action `mpa:<action>`.
+/// then the account boundary). A tagged resource's existence IS reported
+/// ([`ArnDisclosure::Reported`]), so both refusals are stated to the caller. `action` is
+/// the operation's name (`Self::NAME` in a handler), which an authorization refusal names
+/// as the IAM action `mpa:<action>`.
 ///
 /// The GRAMMAR this member is screened with is [`is_well_formed_arn`]: `ResourceArn` is
 /// documented to carry an ARN and the model declares no grammar for it (`String`,
@@ -4403,13 +4444,19 @@ pub enum ResourceArnRefusal {
 /// ([`invalid_arn`], 400). [`addressed_arn`] is the same decision for the members whose
 /// grammar the model does declare.
 ///
-/// So both decisions precede every lookup, and in this order: a value that is not an ARN
-/// is told so, and a caller asking about another account's resource is told it may not,
-/// never that the resource does or does not exist. [`screen_identity_source_arn`] is the
-/// same ordered screen for the member that ADDRESSES an identity source, which adds this
-/// service's own id namespace to it.
+/// So both decisions precede every lookup: a value that is not an ARN is told so, and a
+/// caller asking about another account's resource is told it may not, never that the
+/// resource does or does not exist. [`screen_identity_source_arn`] is the same ordered
+/// screen for the member that ADDRESSES an identity source, which adds this service's own
+/// id namespace to it.
 pub fn screen_resource_arn(action: &str, arn: &str) -> Result<(), ResourceArnRefusal> {
-    addressed_arn::screen_addressed_arn(action, arn, is_well_formed_arn, invalid_arn)
+    addressed_arn::screen_addressed_arn(
+        action,
+        arn,
+        ArnDisclosure::Reported,
+        is_well_formed_arn,
+        || ResourceArnRefusal::Invalid(invalid_arn()),
+    )
 }
 
 /// The `AccessDeniedException` payload for a resource ARN outside the caller's
@@ -4455,10 +4502,11 @@ pub const ACCESS_DENIED_MESSAGE: &str = "Access Denied.";
 /// The `AccessDeniedException` (403) a lookup whose resource's EXISTENCE this service does
 /// not disclose answers with: [`ACCESS_DENIED_MESSAGE`].
 ///
-/// Raised where the answer must not depend on whether the resource is stored — see
-/// [`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`], the one resolution of a
-/// `SessionArn` — rather than for the account boundary, which is decided from the ARN
-/// alone and is worded by [`cross_account_access_denied`].
+/// Raised wherever the answer must disclose nothing about the value asked about — the
+/// resolution of a `SessionArn`
+/// ([`ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]) and the account boundary
+/// in front of it ([`ArnDisclosure::Withheld`]). The boundary on a class whose resource's
+/// existence IS reported is worded by [`cross_account_access_denied`] instead.
 #[must_use]
 pub fn access_denied() -> AccessDeniedException {
     AccessDeniedException {

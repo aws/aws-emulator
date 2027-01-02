@@ -769,6 +769,27 @@ impl ArnMember {
             | Self::GetResourcePolicy => None,
         }
     }
+
+    /// Whether this member's class WITHHOLDS the existence of the resource it addresses
+    /// (`state::ArnDisclosure::Withheld`; `src/state.rs` states which members are so): such
+    /// a member reports only whether the value NAMES the resource at all, so a value that
+    /// does name one earns the access denial rather than this suite's malformed-ARN refusal.
+    /// `session_arn_account_boundary_order.rs` pins that answer.
+    fn withholds_existence(self) -> bool {
+        matches!(self, Self::GetSession | Self::CancelSession)
+    }
+
+    /// The rows of [`values_that_are_not_arns`] this member answers with the malformed-ARN
+    /// refusal: every one of them, because none of those values names a resource of this
+    /// service, so even the members that report nothing further about their value report
+    /// these ([`Self::withholds_existence`]).
+    fn malformed_arn_rows(self) -> Vec<(&'static str, String)> {
+        let mut values = values_that_are_not_arns();
+        if self.withholds_existence() {
+            values.retain(|(_, value)| !state::addressed_arn::names_a_session(value));
+        }
+        values
+    }
 }
 
 /// What AWS's constraint report opens with when ONE violation is reported.
@@ -978,7 +999,7 @@ async fn a_value_that_is_not_an_arn_is_the_malformed_arn_refusal_on_every_member
 
     let mut answers: BTreeSet<(u16, String, String)> = BTreeSet::new();
     for member in ARN_MEMBERS {
-        for (row, value) in values_that_are_not_arns() {
+        for (row, value) in member.malformed_arn_rows() {
             let case = format!("{member:?} / {row}");
             let (status, body) = call_with_arn(&harness, member, &value).await;
             assert_malformed_arn_refusal(&case, member, &value, status, &body);
@@ -1000,6 +1021,11 @@ async fn a_value_that_is_not_an_arn_is_the_malformed_arn_refusal_on_every_member
 /// Rule 3, part two: a value that IS a well-formed ARN but not the MPA ARN the member's
 /// `@pattern` declares is the same refusal — applied per member, because what counts as
 /// that member's grammar is.
+///
+/// A session-addressed member carries a row only for a value that names NO session: this
+/// service reports only whether such a value names a session at all, because a session's
+/// existence is not disclosed (`session_arn_account_boundary_order.rs` pins what a value
+/// naming one answers).
 #[tokio::test]
 async fn an_arn_outside_the_members_modelled_grammar_is_the_malformed_arn_refusal() {
     let harness = Harness::new();
@@ -1050,11 +1076,6 @@ async fn an_arn_outside_the_members_modelled_grammar_is_the_malformed_arn_refusa
             ArnMember::GetSession,
             "a team ARN in a session member",
             team.clone(),
-        ),
-        (
-            ArnMember::CancelSession,
-            "a session ARN with no session id segment",
-            format!("arn:aws:mpa:{REGION}:{own}:session/some-team"),
         ),
         (
             ArnMember::GetPolicyVersion,
@@ -1245,7 +1266,7 @@ async fn the_malformed_arn_refusal_publishes_its_message_on_the_modelled_member(
     let harness = Harness::new();
 
     for member in ARN_MEMBERS {
-        for (row, value) in values_that_are_not_arns() {
+        for (row, value) in member.malformed_arn_rows() {
             let case = format!("{member:?} / {row}");
             let (status, body) = call_with_arn(&harness, member, &value).await;
             assert_malformed_arn_refusal(&case, member, &value, status, &body);

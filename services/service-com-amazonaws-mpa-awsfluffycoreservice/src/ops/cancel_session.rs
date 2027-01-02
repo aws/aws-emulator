@@ -24,14 +24,20 @@
 //! No `SessionStatusCode` token stands for a cancellation, so none is reported, and no
 //! approver is claimed to have answered: every response stays as it stood.
 //!
-//! * The account boundary is decided FIRST: a `SessionArn` outside the caller's own
-//!   account is refused with `AccessDeniedException` (403) before the session is resolved
-//!   ([`crate::state::authorize_resource_arn`]), so a cancellation the caller may not make
-//!   is never reported as a completed one. A value that is not a well-formed MPA session
-//!   ARN is refused BEFORE that, with the one sentence this service answers that class
-//!   with ([`crate::state::INVALID_ARN_MESSAGE`], `ValidationException` 400): the two
-//!   decisions are the ordered screen [`crate::state::addressed_arn::screen_session_arn`]
-//!   states for every member that addresses a session.
+//! * This service discloses nothing about a `SessionArn` beyond whether it names a session
+//!   the caller can see, so the refusals in front of the cancellation are one and the same:
+//!   `AccessDeniedException` (403) with the one bare access-denied sentence
+//!   ([`crate::state::ACCESS_DENIED_MESSAGE`]). A value outside the caller's own account
+//!   earns it ([`crate::state::authorize_resource_arn`]), so a cancellation the caller may
+//!   not make is never reported as a completed one; and so does a value whose resource
+//!   field IS a session but whose other fields are not the ones the member's `@pattern`
+//!   declares, because such a value names no session the caller can see and saying otherwise
+//!   is the very disclosure the refusal withholds. Only a value that names no session at all
+//!   is reported as a malformed value
+//!   ([`crate::state::INVALID_ARN_MESSAGE`], `ValidationException` 400) — which says nothing
+//!   about any session. Both decisions are the ordered screen
+//!   [`crate::state::addressed_arn::screen_session_arn`] states for every member that
+//!   addresses a session.
 //! * A session ARN inside the caller's account that this store holds nothing under earns
 //!   the SAME `AccessDeniedException` (403): whether a session exists is not something
 //!   this service discloses, so a cancellation of a session the caller cannot see is
@@ -189,13 +195,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
         // Both classes a `SessionArn` can be refused for, in the ONE order this service
-        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN
-        // GRAMMAR first (400, the one sentence this service states for the malformed-ARN
-        // class), then the ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a
-        // client can tell "not permitted" from "does not exist"), both before the session
-        // is resolved. The grammar is decided HERE and not at the framework's constraint
-        // boundary, so the sentence reaches the caller on the modelled
-        // `ValidationException`'s own `Message` member.
+        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN GRAMMAR
+        // first, then the ACCOUNT BOUNDARY, both before the session is resolved. On this
+        // member a value that names a session the member's `@pattern` does not admit and an
+        // ARN outside the caller's account answer the SAME refusal — the bare access-denied
+        // sentence a session's non-disclosure words everything with — and only a value that
+        // names no session at all is reported as malformed. The grammar is decided HERE
+        // and not at the framework's constraint boundary, so that sentence reaches the
+        // caller on the modelled `ValidationException`'s own `Message` member.
         crate::state::addressed_arn::screen_session_arn(Self::NAME, &input.session_arn).map_err(
             |refusal| match refusal {
                 crate::state::ResourceArnRefusal::Invalid(exception) => {

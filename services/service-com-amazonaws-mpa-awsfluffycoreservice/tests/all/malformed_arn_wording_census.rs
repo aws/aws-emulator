@@ -276,11 +276,25 @@ impl Member {
         }
     }
 
+    /// Whether this member's class WITHHOLDS the existence of the resource it addresses
+    /// (`state::ArnDisclosure::Withheld`, which of this service's members is so is stated in
+    /// `src/state.rs`): such a member reports only whether the value NAMES the resource at
+    /// all, so a value that does name one earns the access denial rather than any wording of
+    /// this census. `session_arn_account_boundary_order.rs` pins that answer.
+    fn withholds_existence(self) -> bool {
+        matches!(self, Self::GetSession | Self::CancelSession)
+    }
+
     /// Every value this suite sends the member: the values that are no ARN at all, plus
-    /// the well-formed ARNs of another kind that are outside this member's own grammar.
+    /// the well-formed ARNs of another kind that are outside this member's own grammar —
+    /// minus, for a member that reports only whether the value names its resource, the
+    /// values that do name one ([`Self::withholds_existence`]).
     fn values_outside_its_grammar(self) -> Vec<(&'static str, String)> {
         let mut values = values_that_are_not_arns();
         values.extend(self.well_formed_arns_of_another_kind());
+        if self.withholds_existence() {
+            values.retain(|(_, value)| !state::addressed_arn::names_a_session(value));
+        }
         values
     }
 }

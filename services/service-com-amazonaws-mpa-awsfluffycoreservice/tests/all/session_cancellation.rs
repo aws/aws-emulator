@@ -36,8 +36,8 @@ use serde_json::Value;
 use service_com_amazonaws_mpa_awsfluffycoreservice::state;
 
 use crate::approval_sessions::{
-    active_team, expire_session, get_session, get_team, message, start_baseline,
-    stored_approver_ids, wait_for_the_clock,
+    active_team, expire_session, get_session, get_team, start_baseline, stored_approver_ids,
+    wait_for_the_clock,
 };
 use crate::approval_team_lifecycle::{encode_label, error_code, instant, text, Harness, REGION};
 
@@ -478,13 +478,17 @@ async fn an_unknown_session_arn_cannot_be_cancelled() {
     );
 }
 
-/// A session ARN outside the caller's own account is refused 403 BEFORE any lookup, so a
-/// cancellation the caller may not make never depends on what is stored under the ARN.
+/// A session ARN whose account field is not the caller's is refused 403 BEFORE anything
+/// else is read off it — the member's grammar included — with the one bare access-denied
+/// sentence, so a cancellation the caller may not make discloses nothing about the value it
+/// asked about.
 #[tokio::test]
 async fn a_session_arn_in_another_account_cannot_be_cancelled() {
     let harness = Harness::new();
 
-    let cases: [(&str, String); 3] = [
+    // Rows differ along how far outside the caller's account the value is: inside the
+    // member's pattern, and outside it in each of the ways an ARN can miss it.
+    let cases: [(&str, String); 5] = [
         (
             "another account",
             format!("arn:aws:mpa:{REGION}:999999999999:session/probe/session-000000000001"),
@@ -496,6 +500,14 @@ async fn a_session_arn_in_another_account_cannot_be_cancelled() {
         (
             "another partition and account",
             format!("arn:aws-us-gov:mpa:{REGION}:123123123123:session/probe/session-000000000003"),
+        ),
+        (
+            "another account, and a partition outside the class the pattern admits",
+            format!("arn:amazon:mpa:{REGION}:999999999999:session/probe/session-1"),
+        ),
+        (
+            "another account, and a session segment outside the class the pattern admits",
+            format!("arn:aws:mpa:{REGION}:999999999999:session/probe/session.1"),
         ),
     ];
 
@@ -510,60 +522,68 @@ async fn a_session_arn_in_another_account_cannot_be_cancelled() {
             "AccessDeniedException",
             "case {label}: wrong error code in {body:?}"
         );
+        assert_eq!(
+            text(&body, "Message"),
+            state::ACCESS_DENIED_MESSAGE,
+            "case {label}: expected the bare access-denied sentence, got {body:?}"
+        );
         assert!(
-            text(&body, "Message").contains("mpa:CancelSession"),
-            "case {label}: the refusal must name the attempted action, got {body:?}"
+            !text(&body, "Message").contains("mpa:CancelSession"),
+            "case {label}: the refusal must disclose neither the action nor the value, got \
+             {body:?}"
         );
     }
 }
 
-/// A `SessionArn` that is not a well-formed MPA session ARN is refused 400 with the one
-/// sentence this service states for the malformed-ARN class, whichever field is wrong.
+/// A `SessionArn` that NAMES a session the member's `@pattern` does not admit earns the
+/// SAME access denial a session ARN naming another account or no stored session does: which
+/// session a value names is the question a session's non-disclosure leaves unanswered.
 #[tokio::test]
 async fn a_malformed_session_arn_cannot_be_cancelled() {
     let harness = Harness::new();
     let account = engine::emulator_account_id();
 
-    // Rows: the ARN field the value gets wrong. Each is at least the 20 characters
-    // `SessionArn`'s `length(min: 20)` requires, so the pattern is what refuses it.
+    // Rows: the field of the pattern the value gets wrong, each still NAMING a session — the
+    // `arn` prefix, this service's namespace and a `session/<team>/<id>` resource — and each
+    // in the caller's own account wherever the row is not about the account.
     let cases: [(&str, String); 5] = [
         (
-            "an approval-team ARN where a session ARN belongs",
-            format!("arn:aws:mpa:{REGION}:{account}:approval-team/not-a-session"),
+            "a partition outside the class the pattern admits",
+            format!("arn:amazon:mpa:{REGION}:{account}:session/team/session-1"),
         ),
         (
-            "no session id segment",
-            format!("arn:aws:mpa:{REGION}:{account}:session/only-the-team"),
+            "a region outside the class the pattern admits",
+            format!("arn:aws:mpa:US-EAST-1:{account}:session/team/session-1"),
         ),
         (
-            "another service's namespace",
-            format!("arn:aws:iam:{REGION}:{account}:session/team/session-1"),
-        ),
-        (
-            "an account id that is not twelve digits",
+            "an account field that is not twelve digits",
             format!("arn:aws:mpa:{REGION}:12345:session/team/session-1"),
         ),
         (
-            "not an ARN at all",
-            "a-plain-string-of-some-length".to_string(),
+            "a team segment outside the class the pattern admits",
+            format!("arn:aws:mpa:{REGION}:{account}:session/team!/session-1"),
+        ),
+        (
+            "a session id outside the class the pattern admits",
+            format!("arn:aws:mpa:{REGION}:{account}:session/team/session.1"),
         ),
     ];
 
     for (label, session_arn) in cases {
         let (status, body) = cancel_session(&harness, &session_arn).await;
         assert_eq!(
-            status, 400,
-            "case {label}: expected 400 for {session_arn:?}, got {status} with {body:?}"
+            status, 403,
+            "case {label}: expected 403 for {session_arn:?}, got {status} with {body:?}"
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
+            "AccessDeniedException",
             "case {label}: wrong error code in {body:?}"
         );
         assert_eq!(
-            message(&body),
-            state::INVALID_ARN_MESSAGE,
-            "case {label}: wrong malformed-ARN message in {body:?}"
+            text(&body, "Message"),
+            state::ACCESS_DENIED_MESSAGE,
+            "case {label}: expected the bare access-denied sentence, got {body:?}"
         );
     }
 }
