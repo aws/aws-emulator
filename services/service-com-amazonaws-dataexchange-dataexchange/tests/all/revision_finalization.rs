@@ -118,12 +118,13 @@ pub(crate) fn import_assets(
             name: format!("feed-{index}.csv"),
             asset_type: asset_type.clone(),
             // These assets are written straight into the store, so no import staged
-            // content for them, none declares a media type, none fulfils an API and
-            // none is a data access.
+            // content for them, none declares a media type, none fulfils an API, none
+            // is a data access and none is a datashare.
             content: Vec::new(),
             content_type: None,
             api: None,
             s3_data_access: None,
+            redshift_data_share: None,
             created_at: imported_at,
             updated_at: imported_at,
         });

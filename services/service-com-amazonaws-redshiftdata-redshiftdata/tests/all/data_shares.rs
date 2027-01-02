@@ -480,11 +480,12 @@ async fn every_form_of_a_granted_consumer_is_reported_and_authorized_on_its_own(
     }
 }
 
-/// RULE, end to end: the share a producer's database holds is a datashare of the
-/// account — the control plane reports it from the moment `CREATE DATASHARE`
-/// created it, carrying one association per consumer the producer GRANTED its
-/// usage to — and the consumer a producer may authorize is a consumer its own SQL
-/// granted: one it has not is refused the datashare's own fault.
+/// RULE, end to end: the share a producer's database has SHARED is a datashare of
+/// the account — the control plane reports it, carrying one association per
+/// consumer the producer GRANTED its usage to, while a share it has shared with
+/// nobody is an object of that database and nothing more — and the consumer a
+/// producer may authorize is a consumer its own SQL granted: one it has not is
+/// refused the datashare's own fault.
 #[tokio::test]
 async fn a_granted_share_is_the_datashare_the_control_plane_reports() {
     let harness = Harness::new();
@@ -499,9 +500,9 @@ async fn a_granted_share_is_the_datashare_the_control_plane_reports() {
         "case before any statement: expected no datashare of the account, got {empty}"
     );
 
-    // The share is created on the producer's database, and from that moment it is
-    // a datashare of the account — with no association, which is exactly what it
-    // has.
+    // The share is created on the producer's database, but one its producer has
+    // shared with nobody is an object of that database and nothing more: it is no
+    // datashare of the account, so no read of the control plane reports it.
     harness
         .run_ok(
             "the created share",
@@ -510,19 +511,10 @@ async fn a_granted_share_is_the_datashare_the_control_plane_reports() {
         )
         .await;
     let created = described(&harness).await;
-    assert_eq!(
-        element(&created, "DataShareArn").as_deref(),
-        Some(arn.as_str()),
-        "case the created share: expected the datashare the producer created, got {created}"
-    );
-    assert_eq!(
-        element(&created, "ProducerArn").as_deref(),
-        Some(namespace.as_str()),
-        "case the created share: expected the producing namespace, got {created}"
-    );
     assert!(
-        element(&created, "ConsumerIdentifier").is_none(),
-        "case the created share: a share granted to nobody carries no association, got {created}"
+        element(&created, "DataShareArn").is_none(),
+        "case the created share: expected a share shared with nobody to be no datashare of the \
+         account, got {created}"
     );
 
     // Until its usage is granted to a consumer, that consumer is none the
@@ -567,6 +559,16 @@ async fn a_granted_share_is_the_datashare_the_control_plane_reports() {
         )
         .await;
     let granted = described(&harness).await;
+    assert_eq!(
+        element(&granted, "DataShareArn").as_deref(),
+        Some(arn.as_str()),
+        "case the granted share: the grant makes it a datashare of the account, got {granted}"
+    );
+    assert_eq!(
+        element(&granted, "ProducerArn").as_deref(),
+        Some(namespace.as_str()),
+        "case the granted share: expected the producing namespace, got {granted}"
+    );
     assert_eq!(
         element(&granted, "ConsumerIdentifier").as_deref(),
         Some(CONSUMER_ACCOUNT),

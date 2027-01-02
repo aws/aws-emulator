@@ -234,6 +234,7 @@ pub(crate) fn store_assets(
             content_type: None,
             api: None,
             s3_data_access: None,
+            redshift_data_share: None,
             created_at: imported_at,
             updated_at: imported_at,
         });

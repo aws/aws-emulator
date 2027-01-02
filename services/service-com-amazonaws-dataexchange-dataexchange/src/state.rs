@@ -21,8 +21,8 @@ use ::aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use crate::ops::types::{
     Action, ApiGatewayApiAsset, AssetConfiguration, AssetDetails, ConflictException, Details, Event,
     ExportServerSideEncryption, InternalServerException, JobError, OriginDetails,
-    ResourceNotFoundException, ResponseDetails, S3DataAccessAsset, S3SnapshotAsset,
-    ServiceLimitExceededException, ValidationException,
+    RedshiftDataShareAsset, ResourceNotFoundException, ResponseDetails, S3DataAccessAsset,
+    S3SnapshotAsset, ServiceLimitExceededException, ValidationException,
 };
 
 /// The service's SigV4 signing name, and so the ARN service segment.
@@ -220,6 +220,11 @@ pub struct Asset {
     /// this emulator mints no Amazon S3 access point, so there is no alias or ARN of
     /// one to report, and a made-up one would name an endpoint nothing serves.
     pub s3_data_access: Option<S3DataAccessAsset>,
+    /// The Amazon Redshift datashare this asset IS, as the import that created it
+    /// recorded it: set only for an asset imported from a datashare, whose content
+    /// is the shared data that stays in the producer's own data warehouse rather
+    /// than bytes this store holds.
+    pub redshift_data_share: Option<RedshiftDataShareAsset>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -231,8 +236,9 @@ impl Asset {
     /// The model pairs each `AssetType` with the `AssetDetails` member that describes
     /// an asset of that type (`smithy_query(query="shape",
     /// shape="AssetType,AssetDetails")`), so the type decides which member an asset's
-    /// details carry: a data object is described by its size, and an API asset by the
-    /// API it fulfils. A type whose source this emulator cannot read \u2014 so no import
+    /// details carry: a data object is described by its size, an API asset by the
+    /// API it fulfils, and a datashare asset by the datashare it is. A type whose
+    /// source this emulator cannot read \u2014 so no import
     /// of it ever completes, and no asset of it is ever stored \u2014 has nothing recorded
     /// to describe, and its details are empty rather than invented.
     pub fn details(&self) -> AssetDetails {
@@ -251,6 +257,10 @@ impl Asset {
             },
             ASSET_TYPE_S3_DATA_ACCESS => AssetDetails {
                 s3_data_access_asset: self.s3_data_access.clone(),
+                ..AssetDetails::default()
+            },
+            ASSET_TYPE_REDSHIFT_DATA_SHARE => AssetDetails {
+                redshift_data_share_asset: self.redshift_data_share.clone(),
                 ..AssetDetails::default()
             },
             _ => AssetDetails::default(),
@@ -471,6 +481,10 @@ pub struct PendingImport {
     /// for a job that produces an asset of any other kind. See
     /// [`Asset::s3_data_access`].
     pub s3_data_access: Option<S3DataAccessAsset>,
+    /// The Amazon Redshift datashare the asset IS, for an import that reads one;
+    /// `None` for an import that produces an asset of any other kind. See
+    /// [`Asset::redshift_data_share`].
+    pub redshift_data_share: Option<RedshiftDataShareAsset>,
 }
 
 /// An import whose execution has just finished and whose revision has yet to receive
@@ -738,6 +752,7 @@ impl ComAmazonawsDataexchangeDataexchangeState {
             content_type: plan.content_type.clone(),
             api: plan.api.clone(),
             s3_data_access: plan.s3_data_access.clone(),
+            redshift_data_share: plan.redshift_data_share.clone(),
             created_at: import.at,
             updated_at: import.at,
         });

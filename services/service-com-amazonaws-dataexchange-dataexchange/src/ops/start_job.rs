@@ -301,6 +301,11 @@ enum Work {
     /// source object the details name becomes one asset of the revision they name, so
     /// it turns on that object storage ANSWERING with the object's bytes.
     S3Import(Box<S3Import>),
+    /// Carry the import of Amazon Redshift datashares out: each datashare the details
+    /// name becomes one asset of the revision they name, so it turns on the Amazon
+    /// Redshift control plane REPORTING that datashare as one shared with AWS Data
+    /// Exchange.
+    RedshiftImport(Box<RedshiftImport>),
     /// Write the content of assets this store holds out as objects of the bucket the
     /// details name, so it turns on that bucket TAKING the write.
     S3Export(Box<S3Export>),
@@ -338,6 +343,18 @@ struct S3Import {
     revision_id: String,
     /// The bucket and key pairs the job's own `AssetSources` names, in that order.
     sources: Vec<AssetSourceEntry>,
+}
+
+/// The import of Amazon Redshift datashares one job carries out: where the assets it
+/// produces belong, and the datashares it reads.
+struct RedshiftImport {
+    /// The Region the call that started the job was signed for, which is the Region the
+    /// datashares are read in and the one the assets' ARNs carry.
+    region: String,
+    data_set_id: String,
+    revision_id: String,
+    /// The datashares the job's own `AssetSources` names, in that order.
+    sources: Vec<RedshiftDataShareAssetSourceEntry>,
 }
 
 /// The export of asset content out of this service one job carries out: the objects it
@@ -433,6 +450,14 @@ fn planned_work(
     }
     if let Some(detail) = details.import_assets_from_s3.as_ref() {
         return Work::S3Import(Box::new(S3Import {
+            region: region.to_string(),
+            data_set_id: detail.data_set_id.clone(),
+            revision_id: detail.revision_id.clone(),
+            sources: detail.asset_sources.clone(),
+        }));
+    }
+    if let Some(detail) = details.import_assets_from_redshift_data_shares.as_ref() {
+        return Work::RedshiftImport(Box::new(RedshiftImport {
             region: region.to_string(),
             data_set_id: detail.data_set_id.clone(),
             revision_id: detail.revision_id.clone(),
@@ -685,16 +710,18 @@ const DEFAULT_REVISION_KEY_PATTERN: &str = "${Asset.Name}";
 /// content exactly when a client has uploaded it, so it ends in the terminal state of
 /// work that was done. An import from Amazon S3, an export to Amazon S3 and a data
 /// access are decided from what this emulator's own object storage answers about the
-/// objects they read, the objects they write and the bucket they would share. For every
-/// other job the content is not there to read: a Redshift datashare, a Lake Formation
-/// data permission and an upload nobody uploaded to are all unreadable, so such an
-/// execution ends in `ERROR` reporting exactly that.
+/// objects they read, the objects they write and the bucket they would share, and an
+/// import of Amazon Redshift datashares from what the Amazon Redshift control plane
+/// answers about the datashares it reads. For every other job the content is not there
+/// to read: a Lake Formation data permission and an upload nobody uploaded to are both
+/// unreadable, so such an execution ends in `ERROR` reporting exactly that.
 async fn outcome_of(ctx: &smithy_server_runtime::OperationContext<'_>, work: Work) -> Outcome {
     match work {
         Work::StagedImport(import) => Outcome::carried_out(vec![*import]),
         Work::UnreadableSource(source) => Outcome::stopped_by(source_not_found(source)),
         Work::S3DataAccess(access) => data_access_outcome(ctx, &access).await,
         Work::S3Import(import) => s3_import_outcome(ctx, &import).await,
+        Work::RedshiftImport(import) => redshift_import_outcome(ctx, &import).await,
         Work::S3Export(export) => s3_export_outcome(ctx, &export).await,
         Work::SignedUrlExport(job_id) => signed_url_export_outcome(ctx, &job_id),
         Work::Stopped(error) => Outcome::stopped_by(*error),
@@ -913,6 +940,7 @@ async fn s3_import_outcome(
             content_type: content_type.clone(),
             api: None,
             s3_data_access: None,
+            redshift_data_share: None,
         });
     }
     Outcome::carried_out(imports)
@@ -945,6 +973,140 @@ fn import_source_details(source: &AssetSourceEntry) -> Details {
         import_assets_from_s3_job_error_details: Some(vec![source.clone()]),
         ..Details::default()
     }
+}
+
+/// Where the execution of an import of Amazon Redshift datashares ends, decided from
+/// what the Amazon Redshift control plane ANSWERS about each datashare the job names.
+///
+/// The work of such an import is to put the shared data of those datashares into the
+/// revision the job's details name, which AWS Data Exchange serves to every subscriber
+/// that revision entitles — so it is carried out exactly when that control plane
+/// reports each datashare as one shared with AWS Data Exchange: a datashare created
+/// under that managing entity (`DataShare$ManagedBy`) whose association with it the
+/// producer has authorized. A datashare the control plane does not report that way —
+/// one it holds no record of, one managed by anybody else, and one whose authorization
+/// is still outstanding — is not a datashare this service can read, so the execution
+/// reports that source as not found.
+///
+/// Each datashare becomes one asset, named by the datashare's own name (`AssetEntry`'s
+/// `Name`: "When importing from Amazon Redshift, the datashare name is used as the
+/// asset name"), recording the datashare it IS (`AssetDetails.RedshiftDataShareAsset`).
+/// No bytes are copied: the data stays in the producer's own data warehouse.
+async fn redshift_import_outcome(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    import: &RedshiftImport,
+) -> Outcome {
+    let client = redshift_client(ctx, &import.region);
+    let mut imports: Vec<crate::state::PendingImport> = Vec::with_capacity(import.sources.len());
+    for source in &import.sources {
+        let answer = client
+            .describe_data_shares()
+            .data_share_arn(&source.data_share_arn)
+            .send()
+            .await;
+        let shares = match answer {
+            Ok(reported) => reported.data_shares,
+            Err(failure) => {
+                ::tracing::warn!(
+                    data_share_arn = source.data_share_arn,
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+                    "an import source datashare could not be read"
+                );
+                return Outcome::stopped_by(source_not_found(SOURCE_REDSHIFT_DATASHARE));
+            }
+        };
+        let shared_with_data_exchange = shares
+            .unwrap_or_default()
+            .iter()
+            .any(is_shared_with_data_exchange);
+        if !shared_with_data_exchange {
+            return Outcome::stopped_by(source_not_found(SOURCE_REDSHIFT_DATASHARE));
+        }
+        imports.push(crate::state::PendingImport {
+            region: import.region.clone(),
+            data_set_id: import.data_set_id.clone(),
+            revision_id: import.revision_id.clone(),
+            asset_name: data_share_name(&source.data_share_arn).to_string(),
+            // The asset is the DATASHARE: the data it shares stays in the producer's
+            // own data warehouse, so this service holds no bytes of its own for it.
+            content: None,
+            content_type: None,
+            api: None,
+            s3_data_access: None,
+            redshift_data_share: Some(RedshiftDataShareAsset {
+                arn: source.data_share_arn.clone(),
+            }),
+        });
+    }
+    Outcome::carried_out(imports)
+}
+
+/// Whether the datashare `share` the Amazon Redshift control plane reported is one
+/// shared with AWS Data Exchange: created under it as the managing entity, with the
+/// association the producer authorized.
+///
+/// The managing entity and the consumer an association names it by are written as the
+/// same keyword ([`DATA_EXCHANGE_MANAGING_ENTITY`]), and a datashare is readable by it
+/// once the producer has authorized that association — the status `AuthorizeDataShare`
+/// leaves it in ([`DATA_SHARE_AUTHORIZED`]).
+fn is_shared_with_data_exchange(share: &::aws_sdk_redshift::types::DataShare) -> bool {
+    let managed_by_data_exchange = share
+        .managed_by()
+        .is_some_and(|entity| entity.eq_ignore_ascii_case(DATA_EXCHANGE_MANAGING_ENTITY));
+    managed_by_data_exchange
+        && share.data_share_associations().iter().any(|association| {
+            association
+                .consumer_identifier()
+                .is_some_and(|consumer| consumer.eq_ignore_ascii_case(DATA_EXCHANGE_MANAGING_ENTITY))
+                && association
+                    .status()
+                    .is_some_and(|status| status.as_str() == DATA_SHARE_AUTHORIZED)
+        })
+}
+
+/// How Amazon Redshift names AWS Data Exchange where a datashare names the entity that
+/// manages it and the consumer an association is with — the keyword its
+/// `CREATE DATASHARE … MANAGEDBY` writes, and the one `AuthorizeDataShare` takes as the
+/// `ConsumerIdentifier` of such a share.
+const DATA_EXCHANGE_MANAGING_ENTITY: &str = "ADX";
+
+/// The `DataShareAssociation$Status` of an association the producer has authorized, as
+/// Amazon Redshift's own `DataShareStatus` enum spells it.
+const DATA_SHARE_AUTHORIZED: &str = "AUTHORIZED";
+
+/// The NAME of the datashare `data_share_arn` names: the resource segment behind the
+/// producer namespace, as the ARN of a datashare is written
+/// (`arn:<partition>:redshift:<region>:<account>:datashare:<namespace>/<name>`).
+///
+/// An ARN carrying no such segment is taken whole, so an asset is named by what the
+/// source actually said rather than by nothing.
+fn data_share_name(data_share_arn: &str) -> &str {
+    data_share_arn
+        .rsplit_once('/')
+        .map_or(data_share_arn, |(_namespace, name)| name)
+}
+
+/// The Amazon Redshift client a datashare source is read through: the AWS SDK driven
+/// over the emulator's own in-process transport, signing in the emulator's own name —
+/// configured exactly as [`s3_client`] is, and for the same reasons.
+fn redshift_client(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+) -> ::aws_sdk_redshift::Client {
+    let config = ::aws_sdk_redshift::Config::builder()
+        .behavior_version(::aws_sdk_redshift::config::BehaviorVersion::latest())
+        .http_client(ctx.callback().http_client())
+        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .region(::aws_sdk_redshift::config::Region::new(region.to_string()))
+        .endpoint_url(format!("https://redshift.{region}.amazonaws.com"))
+        .retry_config(::aws_sdk_redshift::config::retry::RetryConfig::disabled())
+        .timeout_config(::aws_sdk_redshift::config::timeout::TimeoutConfig::disabled())
+        .identity_cache(::aws_sdk_redshift::config::IdentityCache::no_cache())
+        .stalled_stream_protection(
+            ::aws_sdk_redshift::config::StalledStreamProtectionConfig::disabled(),
+        )
+        .build();
+    ::aws_sdk_redshift::Client::from_conf(config)
 }
 
 /// Where the execution of an Amazon S3 data access ends, decided from what this
@@ -1007,6 +1169,7 @@ async fn data_access_outcome(
             s3_access_point_alias: None,
             s3_access_point_arn: None,
         }),
+        redshift_data_share: None,
     }])
 }
 
@@ -1318,6 +1481,7 @@ fn staged_import(
             content_type: None,
             api: None,
             s3_data_access: None,
+            redshift_data_share: None,
         });
     }
     let detail = details.import_asset_from_api_gateway_api.as_ref()?;
@@ -1343,6 +1507,7 @@ fn staged_import(
             api_specification_download_url_expires_at: None,
         }),
         s3_data_access: None,
+        redshift_data_share: None,
     })
 }
 

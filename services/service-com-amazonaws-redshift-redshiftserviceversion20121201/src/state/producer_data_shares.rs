@@ -23,15 +23,20 @@
 //! `AuthorizeDataShare` reports that authorization and not a share freshly
 //! derived from SQL.
 //!
-//! WHICH shares are datashares of the account: every share a producer's
-//! database holds. A datashare is an object of that database from the moment
-//! `CREATE DATASHARE` created it, and "the status of all datashares of the
-//! account" is what this control plane reports — so a share nothing has granted
-//! yet is reported too, carrying no association, which is exactly what it has.
-//! What the SQL GRANT decides is the CONSUMER: `AuthorizeDataShare` "authorizes
-//! the sharing of a datashare with one or more consumer accounts", and a
-//! consumer the producer's database has not granted the usage of the share to is
-//! no consumer the producer can authorize ([`ProducerGrants`]).
+//! WHICH shares are datashares of the account: the ones a producer's database
+//! has SHARED. `AuthorizeDataShare` "authorizes the sharing of a datashare with
+//! one or more consumer accounts or managing entities" and
+//! `DescribeDataShares` shows "the status of all datashares of the account", so
+//! what this control plane holds a record of is a share of the account WITH
+//! somebody — a consumer the producer's database granted the usage to
+//! (`GRANT USAGE ON DATASHARE … TO`), or the managing entity the share was
+//! created under (`CREATE DATASHARE … MANAGEDBY`, reported as
+//! `DataShare$ManagedBy`), which is a data consumer of the share from the moment
+//! it was created and so carries an association of its own, pending the
+//! producer's authorization. A share the producer has shared with nobody is an
+//! object of its database and nothing more: this control plane neither reports
+//! it nor resolves its ARN, and a consumer it was never shared with is no
+//! consumer the producer can authorize ([`ProducerGrants`]).
 //!
 //! Nothing is assumed from silence: a warehouse the Data API cannot answer for
 //! leaves this store's records exactly as they stand, and only a warehouse it
@@ -71,6 +76,87 @@ fn consumer_identifier(granted: &GrantedConsumer) -> String {
     }
 }
 
+/// One data consumer a producer's database has SHARED a datashare with, as this
+/// control plane reports that sharing.
+///
+/// The two things that share a datashare with somebody are a `GRANT USAGE ON
+/// DATASHARE … TO` on the producer's database and the managing entity a `CREATE
+/// DATASHARE … MANAGEDBY` created the share under; each is one consumer of the
+/// share, with an association of its own.
+struct SharedWith {
+    /// The consumer as `DataShareAssociation$ConsumerIdentifier` names it.
+    identifier: String,
+    /// The `DataShareAssociation$Status` the sharing itself leaves the
+    /// association in, before any write of this control plane moves it.
+    status: &'static str,
+    /// When the sharing was made, which is what the association was created at.
+    since: SystemTime,
+}
+
+/// The managing entity `managed_by` names, under the name THIS control plane
+/// knows that entity by — and `None` for a share created under no managing
+/// entity at all.
+///
+/// `AuthorizeDataShareMessage$ConsumerIdentifier` is "an Amazon Web Services
+/// account ID or a keyword, such as ADX"
+/// ([`CONSUMER_IDENTIFIER_KEYWORDS`]), and a managing entity is named by that
+/// keyword: `MANAGEDBY` writes it as a word of the producer's SQL, whose case is
+/// the writer's, so it is matched without regard to case and reported under the
+/// keyword's own spelling. An entity that is no consumer keyword of this control
+/// plane names no consumer, so it shares the datashare with nobody.
+#[must_use]
+fn managing_entity(managed_by: Option<&str>) -> Option<&'static str> {
+    let named = managed_by?;
+    CONSUMER_IDENTIFIER_KEYWORDS
+        .into_iter()
+        .find(|keyword| keyword.eq_ignore_ascii_case(named))
+}
+
+/// Who the producer's database has shared the datashare `share` with, in the
+/// order the sharings were made: its managing entity first, because a share is
+/// created under one, then the consumers its usage was granted to.
+///
+/// An EMPTY list is a share the producer has shared with nobody, which is no
+/// datashare of the account.
+#[must_use]
+fn shared_with(share: &ProducerDataShare) -> Vec<SharedWith> {
+    let mut consumers = Vec::with_capacity(share.consumers.len() + 1);
+    if let Some(entity) = managing_entity(share.managed_by.as_deref()) {
+        consumers.push(SharedWith {
+            identifier: entity.to_string(),
+            // The managing entity is a data consumer outside the producer's own
+            // account, so the producer still has to authorize the sharing
+            // (`AuthorizeDataShare`) — exactly as for a grant to another
+            // account — and the association waits for that authorization.
+            status: DATA_SHARE_PENDING_AUTHORIZATION,
+            // The share was created under that entity, so the association is as
+            // old as the share.
+            since: share.created_at,
+        });
+    }
+    for consumer in &share.consumers {
+        // The status the grant leaves the association in. A grant to a NAMESPACE
+        // shares the datashare inside the producer's own account, where there is
+        // no authorization step at all — the consumer namespace can use the
+        // share as soon as its usage is granted — so that association is in
+        // force; a grant to an ACCOUNT is the cross-account form, which the
+        // producer still has to authorize. Each is dated the instant the grant
+        // was made.
+        consumers.push(SharedWith {
+            // The consumer the grant named, under the name this control plane
+            // knows that consumer by ([`consumer_identifier`]).
+            identifier: consumer_identifier(consumer),
+            status: if consumer.namespace {
+                DATA_SHARE_ACTIVE
+            } else {
+                DATA_SHARE_PENDING_AUTHORIZATION
+            },
+            since: consumer.granted_at,
+        });
+    }
+    consumers
+}
+
 /// `DataShare$DataShareType` of a datashare created on a producer's database.
 ///
 /// Source: `smithy_query(query="shape", shape="DataShareType")`, whose enum
@@ -82,34 +168,35 @@ fn consumer_identifier(granted: &GrantedConsumer) -> String {
 /// which is the service's own kind).
 const PRODUCER_DATA_SHARE_TYPE: &str = DATA_SHARE_TYPE_INTERNAL;
 
-/// Which consumers the producer databases of this account have granted the usage
-/// of each of their datashares to.
+/// Which consumers the producer databases of this account have SHARED each of
+/// their datashares with.
 ///
-/// What the SQL `GRANT USAGE ON DATASHARE … TO` decided, carried back to the
-/// operation that needs it: `AuthorizeDataShare` authorizes "the sharing of a
-/// datashare with one or more consumer accounts", and the sharing a producer can
-/// authorize is the sharing its own database granted.
+/// What the SQL `GRANT USAGE ON DATASHARE … TO` and the `MANAGEDBY` of the
+/// `CREATE DATASHARE` decided, carried back to the operation that needs it:
+/// `AuthorizeDataShare` authorizes "the sharing of a datashare with one or more
+/// consumer accounts or managing entities", and the sharing a producer can
+/// authorize is the sharing its own database made ([`shared_with`]).
 #[derive(Debug, Default)]
 pub struct ProducerGrants {
-    /// The consumers granted the usage of each datashare, by the share's ARN —
+    /// The consumers each datashare is shared with, by the share's ARN —
     /// one entry per share a producer database answers for, and none for any
     /// other datashare of this store.
     granted: Vec<(String, Vec<String>)>,
 }
 
 impl ProducerGrants {
-    /// Whether the producer of the datashare `data_share_arn` has granted
-    /// `consumer` the usage of it.
+    /// Whether the producer of the datashare `data_share_arn` has shared it with
+    /// `consumer`.
     ///
     /// `true` for a datashare no producer database answers for — a share this
     /// control plane minted itself, or one in an emulator with no Data API —
-    /// because nothing here knows of a grant to hold such a share to, and
+    /// because nothing here knows of a sharing to hold such a share to, and
     /// nothing is assumed from silence.
     ///
-    /// A grant names a consumer as THIS control plane names one
-    /// ([`consumer_identifier`]), and the control plane may name the same
-    /// consumer by the ARN of its namespace instead, so an ARN that names the
-    /// granted namespace or its account names a granted consumer
+    /// A sharing names a consumer as THIS control plane names one
+    /// ([`consumer_identifier`], [`managing_entity`]), and the control plane may
+    /// name the same consumer by the ARN of its namespace instead, so an ARN that
+    /// names the shared-with namespace or its account names that consumer
     /// ([`association_names_consumer`], the one rule this service resolves a
     /// consumer name against a namespace ARN by).
     #[must_use]
@@ -128,9 +215,8 @@ impl ProducerGrants {
 }
 
 /// Materialise the datashares the producer databases of this account's clusters
-/// hold INTO this store, so a datashare write acts on ONE record per share, and
-/// report which consumers those producers have granted the usage of each share
-/// to.
+/// have SHARED into this store, so a datashare write acts on ONE record per
+/// share, and report which consumers those producers shared each share with.
 ///
 /// Called by each datashare WRITE before it resolves the ARN it acts on, which is
 /// where the share a `CREATE DATASHARE` created becomes a record this control
@@ -217,37 +303,56 @@ fn cluster_data_shares<Eng: Send + Sync + 'static>(
 }
 
 /// Make `shares` agree with the datashares `held` the producer namespace
-/// `namespace_arn` holds, and record which consumers it granted each share's
-/// usage to.
+/// `namespace_arn` holds, and record which consumers it shared each share with.
 fn materialise(
     shares: &mut Vec<StoredDataShare>,
     namespace_arn: &str,
     held: &[ProducerDataShare],
     grants: &mut ProducerGrants,
 ) {
-    let arns: Vec<String> = held
+    // Who each share the producer holds has been shared with, beside the ARN
+    // that names it. A share shared with nobody is no datashare of the account,
+    // so it is not among the ones this store keeps a record of — while the
+    // sharing it has none of is still reported to the writes, which refuse a
+    // consumer a datashare was never shared with.
+    let held: Vec<(String, &ProducerDataShare, Vec<SharedWith>)> = held
         .iter()
-        .map(|share| namespace_data_shares::data_share_arn(namespace_arn, &share.name))
+        .map(|share| {
+            (
+                namespace_data_shares::data_share_arn(namespace_arn, &share.name),
+                share,
+                shared_with(share),
+            )
+        })
         .collect();
+    for (data_share_arn, _share, consumers) in &held {
+        grants.granted.push((
+            data_share_arn.clone(),
+            consumers
+                .iter()
+                .map(|consumer| consumer.identifier.clone())
+                .collect(),
+        ));
+    }
     // A share this producer's database no longer holds — one a `DROP DATASHARE`
     // took away — is gone from the account, and so are the associations it
-    // carried; but only a share of THIS producer that the service itself did not
-    // mint: the datashare a namespace registration created is this service's own
+    // carried; so is one it no longer shares with anybody. But only a share of
+    // THIS producer that the service itself did not mint: the datashare a
+    // namespace registration created is this service's own
     // ([`super::namespace_data_shares`]) and no statement of a database can take
     // it away.
     shares.retain(|share| {
         share.producer_namespace_arn.as_deref() != Some(namespace_arn)
             || share.data_share_internal_type.is_some()
-            || share
-                .data_share_arn
-                .as_deref()
-                .is_some_and(|arn| arns.iter().any(|known| known == arn))
+            || share.data_share_arn.as_deref().is_some_and(|arn| {
+                held.iter()
+                    .any(|(known, _share, consumers)| known == arn && !consumers.is_empty())
+            })
     });
-    for (data_share_arn, share) in arns.iter().zip(held) {
-        grants.granted.push((
-            data_share_arn.clone(),
-            share.consumers.iter().map(consumer_identifier).collect(),
-        ));
+    for (data_share_arn, share, consumers) in &held {
+        if consumers.is_empty() {
+            continue;
+        }
         let position = shares
             .iter()
             .position(|stored| stored.data_share_arn.as_deref() == Some(data_share_arn.as_str()));
@@ -279,38 +384,24 @@ fn materialise(
         // The properties the producer's own statements decide, read back on every
         // materialisation so an `ALTER DATASHARE` that changed one is reported.
         stored.allow_publicly_accessible_consumers = Some(share.publicly_accessible);
-        stored.managed_by = share.managed_by.clone();
-        for consumer in &share.consumers {
-            // The consumer the grant named, under the name this control plane
-            // knows that consumer by ([`consumer_identifier`]).
-            let identifier = consumer_identifier(consumer);
+        stored.managed_by = managing_entity(share.managed_by.as_deref())
+            .map(str::to_string)
+            .or_else(|| share.managed_by.clone());
+        for consumer in consumers {
             let associations = stored.data_share_associations.get_or_insert_default();
             // An association this control plane already holds is the one its own
             // writes moved — the authorization, the consumer's acceptance, the
-            // rejection — so the grant that created it does not move it back.
+            // rejection — so the sharing that created it does not move it back.
             if associations.iter().any(|association| {
-                association.consumer_identifier.as_deref() == Some(identifier.as_str())
+                association.consumer_identifier.as_deref() == Some(consumer.identifier.as_str())
             }) {
                 continue;
             }
-            // The status the grant leaves the association in. A grant to a
-            // NAMESPACE shares the datashare inside the producer's own account,
-            // where there is no authorization step at all — the consumer
-            // namespace can use the share as soon as its usage is granted — so
-            // that association is in force; a grant to an ACCOUNT is the
-            // cross-account form, which the producer still has to authorize
-            // (`AuthorizeDataShare`), so it waits for that authorization. Each is
-            // dated the instant the grant was made.
-            let status = if consumer.namespace {
-                DATA_SHARE_ACTIVE
-            } else {
-                DATA_SHARE_PENDING_AUTHORIZATION
-            };
             association_entry(
                 associations,
-                &identifier,
-                status,
-                ::aws_smithy_types::DateTime::from(consumer.granted_at),
+                &consumer.identifier,
+                consumer.status,
+                ::aws_smithy_types::DateTime::from(consumer.since),
             );
         }
     }

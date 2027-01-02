@@ -43,6 +43,11 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # reads the source bucket's policy and its objects over the in-process callback into this
 # same emulator (no network client feature is enabled: the transport is the emulator's own).
 aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
+# Amazon Redshift client the source of an import of datashares is read through: `StartJob`
+# asks that control plane whether the datashare its details name is shared with AWS Data
+# Exchange, over the in-process callback into this same emulator (no network client feature
+# is enabled: the transport is the emulator's own).
+aws-sdk-redshift = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
