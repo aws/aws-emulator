@@ -2846,7 +2846,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             ),
             created_at: Some(service.deployment_created_at),
             updated_at: Some(service.deployment_updated_at),
-            capacity_provider_strategy: capacity_provider_strategy.clone(),
+            capacity_provider_strategy: capacity_provider_strategy
+                .clone()
+                .and_then(deployment_entries),
             launch_type: launch_type.clone(),
             platform_version: deployment_platform_version,
             platform_family: platform_family.clone(),
@@ -2882,10 +2884,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // Map services this deployment's configuration had Amazon ECS create, as the call
             // that created them recorded them
             // ([`ServiceRecord::service_connect_resources`]).
-            service_connect_resources: Some(service.service_connect_resources.clone()),
-            volume_configurations: Some(service.volume_configurations.clone()),
+            service_connect_resources: deployment_entries(
+                service.service_connect_resources.clone(),
+            ),
+            volume_configurations: deployment_entries(service.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
-            vpc_lattice_configurations: Some(service.vpc_lattice_configurations.clone()),
+            vpc_lattice_configurations: deployment_entries(
+                service.vpc_lattice_configurations.clone(),
+            ),
         };
         Service {
             service_arn: Some(service.arn.clone()),
@@ -3275,7 +3281,8 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             capacity_provider_strategy: superseded
                 .launch_type
                 .is_none()
-                .then(|| superseded.capacity_provider_strategy.clone()),
+                .then(|| superseded.capacity_provider_strategy.clone())
+                .and_then(deployment_entries),
             launch_type: superseded.launch_type.clone(),
             platform_version,
             platform_family: fargate.then(|| os_family_display(&os_family)),
@@ -3294,10 +3301,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             service_connect_configuration: superseded.service_connect_configuration.clone(),
             // What this deployment published while it was the service's current one, captured
             // when it was superseded ([`SupersededDeployment::service_connect_resources`]).
-            service_connect_resources: Some(superseded.service_connect_resources.clone()),
-            volume_configurations: Some(superseded.volume_configurations.clone()),
+            service_connect_resources: deployment_entries(
+                superseded.service_connect_resources.clone(),
+            ),
+            volume_configurations: deployment_entries(superseded.volume_configurations.clone()),
             fargate_ephemeral_storage: None,
-            vpc_lattice_configurations: Some(superseded.vpc_lattice_configurations.clone()),
+            vpc_lattice_configurations: deployment_entries(
+                superseded.vpc_lattice_configurations.clone(),
+            ),
         }
     }
 
@@ -4851,4 +4862,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 .map(|definition| &mut definition.tags),
         }
     }
+}
+
+/// The value a reported `Deployment` carries for one of its OPTIONAL, default-less list
+/// members (`capacityProviderStrategy`, `serviceConnectResources`, `volumeConfigurations`,
+/// `vpcLatticeConfigurations`): the entries the deployment holds, and NOTHING AT ALL when it
+/// holds none.
+///
+/// None of those members declares a default, so a deployment that holds no entry for one of
+/// them does not carry it: "this deployment has no configuration of that kind" and "this
+/// deployment has a configuration of that kind, which is empty" are different answers, and a
+/// client that tells them apart — the documented way to read whether a deployment was left
+/// with, say, a managed Amazon EBS volume configuration at all — is answered the first by the
+/// member's ABSENCE, not by an empty list.
+fn deployment_entries<T>(entries: Vec<T>) -> Option<Vec<T>> {
+    (!entries.is_empty()).then_some(entries)
 }

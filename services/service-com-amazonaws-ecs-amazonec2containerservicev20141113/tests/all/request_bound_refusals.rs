@@ -41,8 +41,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    answered, cluster_with_capacity, create_auto_scaling_group, create_cluster, ok, refusal,
-    register_capacity, register_definition, service, string,
+    answered, assert_absent, cluster_with_capacity, create_auto_scaling_group, create_cluster, ok,
+    refusal, register_capacity, register_definition, service, string,
 };
 
 /// The refusal class a request whose PARAMETERS this API will not serve earns.
@@ -825,9 +825,8 @@ async fn a_refused_service_update_leaves_the_deployment_it_was_running() {
         json!(deployment),
         "case {case:?}: expected the service to keep the deployment it had, got {described}"
     );
-    assert_eq!(
-        described["deployments"][0]["volumeConfigurations"],
-        json!([]),
-        "case {case:?}: expected no volume configuration to be stored, got {described}"
-    );
+    // `Deployment$volumeConfigurations` is optional and declares no default, so a deployment
+    // that holds no volume configuration does not carry the member at all: "nothing was
+    // configured" is told by its ABSENCE, not by an empty list.
+    assert_absent(&described["deployments"][0], "volumeConfigurations", case);
 }
