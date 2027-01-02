@@ -1266,6 +1266,29 @@ fn is_word_character(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
+/// Whether `character` carries nothing a document is WRITTEN with, so it opens no
+/// token of its own.
+///
+/// A syntax token is a word of the document, and the classes below hold no word
+/// content at all: a control code (`Cc`, the NUL a binary stream leaves in a text), a
+/// formatting code (`Cf`, the byte-order mark heading a UTF-8 file and the zero-width
+/// spaces and joiners written inside and between words) and a private-use code point
+/// (`Co`, whose meaning is private to whoever wrote it, so no class is assignable to
+/// it). None of them is punctuation, so none is reported as a punctuation token;
+/// instead each is passed over exactly as whitespace is, which leaves a text written
+/// only of them with no token while the words around them keep their own offsets into
+/// the document.
+///
+/// The classes are the Unicode general categories, read from the character's own
+/// property rather than from a list of the code points one request happened to carry.
+fn carries_no_token(character: char) -> bool {
+    use ::unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
+    matches!(
+        character.general_category(),
+        GeneralCategory::Control | GeneralCategory::Format | GeneralCategory::PrivateUse
+    )
+}
+
 /// Punctuation a document writes AFTER a URL rather than inside it: the sentence it
 /// ends, or the parenthesis it stands in. The published URI form admits every
 /// character a path may carry, so the trailing run of these is given back to the
@@ -1709,9 +1732,10 @@ pub(crate) fn analyse<'a>(text: &'a str, lang: &'static Lang) -> Vec<AnalysedTok
 
     while index < characters.len() {
         let (byte, character) = characters[index];
-        if character.is_whitespace() {
-            // No token is reported for whitespace, but a line break still ends a
-            // sentence for the capitalisation heuristic.
+        if character.is_whitespace() || carries_no_token(character) {
+            // No token is reported for whitespace, nor for a character carrying no
+            // word content at all ([`carries_no_token`]), but a line break still ends
+            // a sentence for the capitalisation heuristic.
             sentence_initial |= character == '\n';
             index += 1;
             continue;

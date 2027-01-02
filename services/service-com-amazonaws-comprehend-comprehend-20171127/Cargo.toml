@@ -79,6 +79,12 @@ flate2 = "1"
 # custom model on: label(s) in the first column, the document in the second, with
 # RFC 4180 quoting the format allows.
 csv = "1.3"
+# The Unicode general category of a character, which is what decides whether it
+# carries any word content at all and so whether the syntax segmenter opens a token
+# on it (src/ops/detect_syntax.rs). `general-category` is the only feature this needs.
+unicode-properties = { version = "0.1", default-features = false, features = [
+    "general-category",
+] }
 # The stop-word lists the key-phrase extractor splits a document into candidate
 # phrases at (Rose et al.'s candidate rule), one list per language Comprehend names.
 stop-words = "0.8"

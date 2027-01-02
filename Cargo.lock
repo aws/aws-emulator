@@ -15489,6 +15489,7 @@ dependencies = [
  "tar",
  "tokio",
  "tracing",
+ "unicode-properties",
  "vader_sentiment",
 ]
 
