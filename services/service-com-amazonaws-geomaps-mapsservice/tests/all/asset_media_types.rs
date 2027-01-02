@@ -20,8 +20,8 @@
 //!   rendered in;
 //! * in every case the BODY is still the document it is meant to be, which each
 //!   case checks by reading it back — the glyph protobuf and the vector tile
-//!   decode, the sheet and the static map carry the PNG signature, the index
-//!   and the style document parse as JSON.
+//!   decode, the sheet and the static map carry the signature of their own
+//!   encoding, the index and the style document parse as JSON.
 
 use prost::Message as _;
 use service_com_amazonaws_geomaps_mapsservice::state::glyph_pbf::Glyphs;

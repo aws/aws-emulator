@@ -1853,15 +1853,20 @@ pub const PLACE_ICON_BOX: u32 = 21;
 /// rather than at the family's square [`PLACE_ICON_BOX`]: a published sheet's
 /// icons are drawn art, so an icon is as wide and as tall as its own artwork.
 ///
-/// `oneway` is a wide, short arrow drawn along the road it marks, and `other`
-/// is the generic place glyph, drawn at the size of a traffic-incident icon
-/// rather than of a place icon.
+/// `oneway` is a wide, short arrow drawn along the road it marks, `other` is the
+/// generic place glyph, drawn at the size of a traffic-incident icon rather than
+/// of a place icon, and the lorry park is drawn a pixel wider and a pixel taller
+/// than the family's square — which the published index states twice over, both
+/// as that entry's own rectangle and as the offsets of the two lorry signs
+/// listed after it, each of which opens a pixel later than the family's square
+/// would put it.
 const PLACE_ICON_BOXES: &[(&str, u32, u32)] = &[
     ("bicycle", 22, 20),
     ("bus", 20, 20),
     ("entrance", 20, 20),
     ("oneway", 50, 29),
     ("other", 32, 32),
+    ("truck-parking", 22, 22),
 ];
 
 /// The box the place icon `name` occupies at `pixelRatio` 1: its own published
