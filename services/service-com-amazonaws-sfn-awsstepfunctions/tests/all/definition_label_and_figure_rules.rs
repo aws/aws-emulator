@@ -24,9 +24,8 @@
 //!    100,000,000 items;
 //! 3. a `Retry` retrier's figures are NUMBERS in both query languages — no retrier field
 //!    takes a JSONata expression — so a retrier writing one of them as a string is refused
-//!    whichever language the state machine declares, at the figure itself. No recording of
-//!    that diagnostic's detail sentence is available, so the rows for it pin the rule (the
-//!    refusal, its code, the place and the field the detail names) rather than a wording.
+//!    whichever language the state machine declares, at the figure itself, in the fixed
+//!    sentence the type the schema declares for the member earns.
 //!
 //! The rows span what each rule generalises over: which rule is broken, which `Label`
 //! position declares the clashing name (two states of one machine, a state of a nested
@@ -367,9 +366,9 @@ fn names_the_type(field: &str) -> String {
 ///
 /// The rows differ along which figure carries the value, the FORM of that value (an
 /// embedded JSONata expression, a plain string) and the query language the state machine
-/// declares. What each asserts is the refusal, its code, the place and that the detail
-/// names the figure the definition wrote; the type phrase that closes the detail is this
-/// service's own reading of the sentence family, so no row pins it.
+/// declares. What each asserts is the refusal, its code, the place and the fixed sentence
+/// the member's declared type earns; `retrier_figure_type_sentences` spans that sentence
+/// family over every JSON type a figure may be written at and over both surfaces.
 #[tokio::test]
 async fn a_retrier_figure_that_is_not_a_number_is_refused_at_the_figure() {
     // (case, the definition, the figure the detail must name, the location)
