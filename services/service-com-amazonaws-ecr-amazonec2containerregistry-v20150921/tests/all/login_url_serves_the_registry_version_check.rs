@@ -7,17 +7,18 @@
 //! RULE under test: **the registry URL this service publishes for a `docker login`
 //! (`AuthorizationData$proxyEndpoint`, "The registry URL to use for this authorization token
 //! in a `docker login` command. The Amazon ECR registry URL format is
-//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") names the REGISTRY the token was
-//! issued for — that registry's own registry id, fixed labels and Region — over a zone THIS
-//! emulator answers the Docker Registry v2 API in, and a `GET` of that API's root at it,
+//! `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is `https://` followed by an ADDRESS
+//! THIS emulator answers the Docker Registry v2 API at — the authority it publishes the
+//! registry the token was issued for at — and a `GET` of that API's root at it,
 //! carrying the token the same call issued as Basic credentials, is answered `200` with the
 //! registry API version header, whatever endpoint the caller reached this emulator on.**
 //!
 //! That is the whole discovery sequence: a client authenticates at the published URL, learns
-//! from the root that the endpoint speaks registry V2, and only then pulls. So a name no
-//! listener of this process answers for — AWS's own
+//! from the root that the endpoint speaks registry V2, and only then pulls. So a host no
+//! client of this emulator reaches — AWS's own
 //! `<account>.dkr.ecr.<region>.<dnsSuffix>` registry name, which resolves at genuine Amazon
-//! ECR — breaks every pull and push built on the published value even though the control
+//! ECR, or those same labels written over a zone only this process's own readers answer —
+//! breaks every pull and push built on the published value even though the control
 //! plane answered.
 //!
 //! What this suite adds to its siblings is the ROOT of the registry API reached at the
@@ -69,7 +70,8 @@ const DENIED_CODE: &str = "DENIED";
 /// The label run every Amazon ECR registry NAME carries between the owning account's id and
 /// the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents spells
 /// it (`https://aws_account_id.dkr.ecr.region.amazonaws.com`) — spelled out here so a
-/// published URL that lost the registry's own identity fails these rows.
+/// published URL that composed such a name over a zone, instead of publishing the address this
+/// emulator answers at, fails these rows.
 const REGISTRY_LABEL_RUN: &str = ".dkr.ecr.";
 
 /// The two spellings of the ROOT of the registry API, which is the address a client makes its
@@ -131,14 +133,6 @@ const ARRIVALS: &[Arrival] = &[
         reached: "dynamodb.localhost:8443",
     },
 ];
-
-/// The authority a caller reaches this emulator at when it is served at `base`: the base URL
-/// without its scheme, host and port together.
-fn served_authority(base: &str) -> &str {
-    base.split_once("://")
-        .map_or(base, |(_scheme, authority)| authority)
-        .trim_end_matches('/')
-}
 
 /// What a registry answer carries: the status, the API version header a client reads the API
 /// off, the content type and the body.
@@ -258,12 +252,11 @@ async fn issued_at(
     )
 }
 
-/// The authority of the published registry URL `url`, asserted to NAME the registry the token
-/// was issued for — its registry id, the fixed labels and the Region `region` — in a zone this
-/// emulator answers that registry in: the loopback zone RFC 6761 reserves for the interface
-/// the core binds its listeners on, or the zone of an address this emulator is reached at, and
-/// never a zone AWS serves its own registries in.
-fn dialable_authority(arrival: &Arrival, case: &str, region: &str, url: &str) -> String {
+/// The authority of the published registry URL `url`, asserted to be an ADDRESS this emulator
+/// answers the registry API at — a `host:port` of the interface the core binds its listeners
+/// on, with nothing prefixed to its host — and never a name in a zone AWS serves its own
+/// registries in, which resolves at genuine Amazon ECR instead.
+fn dialable_authority(arrival: &Arrival, case: &str, url: &str) -> String {
     use ::service_common::data_plane_addressing as addressing;
 
     let authority = url
@@ -275,10 +268,10 @@ fn dialable_authority(arrival: &Arrival, case: &str, region: &str, url: &str) ->
     );
     let host = addressing::host_only(authority).to_ascii_lowercase();
     assert!(
-        host.starts_with(&format!("000000000000{REGISTRY_LABEL_RUN}{region}.")),
-        "case {case:?}: expected the registry this token was issued for — its registry id, \
-         {REGISTRY_LABEL_RUN:?} and {region:?} — ahead of the zone it is served in, got \
-         {url:?}"
+        !host.contains(REGISTRY_LABEL_RUN),
+        "case {case:?}: expected the serving address itself, which a client off this process \
+         resolves, rather than a name carrying {REGISTRY_LABEL_RUN:?} over a zone only this \
+         process answers, got {url:?}"
     );
     for suffix in AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(
@@ -287,16 +280,12 @@ fn dialable_authority(arrival: &Arrival, case: &str, region: &str, url: &str) ->
              publishes its own endpoints in, which this emulator does not answer in"
         );
     }
-    let served = served_authority(arrival.served_base);
-    let zones = [
-        addressing::announced_zone_of_authority(served),
-        addressing::announced_zone_of_authority(arrival.reached),
-    ];
     assert!(
-        addressing::names_the_loopback_interface(authority)
-            || zones.iter().any(|zone| host.ends_with(&format!(".{zone}"))),
-        "case {case:?}: expected the registry's labels over a zone this emulator answers in — \
-         the loopback zone the core binds its listeners in, or {zones:?} — got {url:?}"
+        addressing::authority_names_a_bound_socket(authority),
+        "case {case:?}: expected a `host:port` of the interface this emulator binds its \
+         listeners on, whatever it was served at ({}) and reached at ({}), got {url:?}",
+        arrival.served_base,
+        arrival.reached
     );
     authority.to_string()
 }
@@ -313,7 +302,7 @@ async fn the_published_login_url_answers_the_registry_version_check_for_its_own_
             let router = emulator_served_at(arrival.served_base);
             let case = format!("{}, signed for {region}", arrival.case);
             let (url, token) = issued_at(&router, &case, arrival.reached, region).await;
-            let authority = dialable_authority(arrival, &case, region, &url);
+            let authority = dialable_authority(arrival, &case, &url);
 
             for path in ROOT_PATHS {
                 let case = format!("{case}, root {path}");
@@ -361,7 +350,7 @@ async fn the_published_login_url_refuses_a_credential_this_registry_did_not_mint
         let router = emulator_served_at(arrival.served_base);
         let case = arrival.case.to_string();
         let (url, token) = issued_at(&router, &case, arrival.reached, SIGNING_REGIONS[0]).await;
-        let authority = dialable_authority(arrival, &case, SIGNING_REGIONS[0], &url);
+        let authority = dialable_authority(arrival, &case, &url);
 
         // (case, the credential presented, the status it is refused with)
         let mut refused: Vec<(&str, Option<String>, u16)> = vec![(

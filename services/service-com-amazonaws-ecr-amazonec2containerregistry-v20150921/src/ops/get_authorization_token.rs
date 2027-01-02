@@ -15,19 +15,22 @@
 //! reported beside the registry URL a `docker login` points at.
 //!
 //! That URL is the registry a `docker login` authenticates against and every pull after it
-//! goes to, so it names THE REGISTRY the token was issued for, in the spelling that registry
-//! is published and served under: the registry's own documented labels — the owning account's
-//! registry id, the fixed `dkr` and `ecr` labels and the Region — over an address this
-//! emulator answers that registry's registry API at
-//! (`crate::state::registry_login_url` over `crate::state::published_registry_name`, composed
-//! on `crate::state::published_registry_authority`, the very authority a repository of that
-//! registry is published at). It is therefore the SAME registry authority
-//! `Repository$repositoryUri` carries ahead of the repository's own name, so a client that
-//! logs in at this URL and then pushes or pulls what `DescribeRepositories` reported is
-//! talking to one registry. The zone those labels stand over is the one this emulator answers
-//! that address in rather than a zone AWS serves its own registries in, which resolves nowhere
-//! near this process (`crate::state::registry_address`); `crate::service`'s registry data
-//! plane is what answers there, for either spelling.
+//! goes to, so it names THE REGISTRY the token was issued for, in the spelling that registry is
+//! PUBLISHED under: the ADDRESS this emulator answers that registry's registry API at — the
+//! `host:port` of the socket the core opened for it, or the endpoint the caller reached this
+//! emulator on where that registry was given no socket of its own — behind a scheme
+//! (`crate::state::registry_login_url` over `crate::state::published_registry_authority`, the
+//! very authority a repository of that registry is published at). It is therefore the SAME
+//! registry authority `Repository$repositoryUri` carries ahead of the repository's own name, so
+//! a client that logs in at this URL and then pushes or pulls what `DescribeRepositories`
+//! reported is talking to one registry — and it is DIALLED as it stands: the holder of the
+//! value resolves its host through its OWN resolver, which answers the names a zone reserves
+//! and not labels somebody prefixed to them, so a name composed by writing the registry's
+//! documented labels over a zone is reachable by the readers of this process alone and never by
+//! a `docker login` off it. That name is SERVED BESIDE the published address for a client
+//! pointed at it by hand (`crate::state::published_registry_name`,
+//! `crate::state::registry_address`); `crate::service`'s registry data plane is what answers
+//! there, for either spelling.
 //! WHICH registry the token speaks for is recorded with the issue, and a pull
 //! presenting it addresses that registry (`crate::state::registry_v2`).
 //!
@@ -236,14 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ECR registry is one account's in one Region, so a pull presenting one of these
         // credentials addresses that Region's registry.
         let region = crate::state::request_region(ctx.parts());
-        // The registry URL a `docker login` is pointed at: this registry's own documented
-        // name — its registry id, the fixed labels and its Region — over the authority this
-        // emulator publishes that registry's repositories at, behind a scheme. One registry
-        // URL for every object reported, because every object authorizes the same caller
-        // against the registry it reaches: an entry's `registryIds` value is `@deprecated`
-        // and moves no permissions scope. The authority is resolved before the store guard
-        // below is taken, because publishing a registry opens a socket and no lock is held
-        // across an await.
+        // The registry URL a `docker login` is pointed at: the authority this emulator
+        // PUBLISHES that registry's repositories at — the `host:port` of the socket it answers
+        // that registry's registry API on — behind a scheme. One registry URL for every object
+        // reported, because every object authorizes the same caller against the registry it
+        // reaches: an entry's `registryIds` value is `@deprecated` and moves no permissions
+        // scope. The authority is resolved before the store guard below is taken, because
+        // publishing a registry opens a socket and no lock is held across an await.
         let registry_authority = crate::state::published_registry_authority(
             &*self.engine,
             &state,
@@ -251,9 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
         )
         .await;
-        let proxy_endpoint = crate::state::registry_login_url(
-            &crate::state::published_registry_name(&registry_authority, &region),
-        );
+        let proxy_endpoint = crate::state::registry_login_url(&registry_authority);
 
         // Every password this call needs, minted BEFORE any of them is recorded: a call
         // that cannot mint one of the credentials it was asked for is answered with the

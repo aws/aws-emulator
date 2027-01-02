@@ -8,11 +8,12 @@
 //!
 //! * `AuthorizationData$proxyEndpoint` ("The registry URL to use for this authorization
 //!   token in a `docker login` command. The Amazon ECR registry URL format is
-//!   `https://aws_account_id.dkr.ecr.region.amazonaws.com`") names the REGISTRY the token was
-//!   issued for — its registry id, the fixed labels and the Region — over the authority that
-//!   registry is published at, so it is the same registry whichever endpoint the caller
-//!   reached this emulator on, and never a name in a zone AWS publishes its own endpoints in,
-//!   which resolves nowhere near this process. This suite is what varies that endpoint.
+//!   `https://aws_account_id.dkr.ecr.region.amazonaws.com`") is the AUTHORITY the registry the
+//!   token was issued for is published at, behind a scheme — a client hands it to `docker
+//!   login` and DIALS it as it stands — so it is the same registry whichever endpoint the
+//!   caller reached this emulator on, and never a name in a zone AWS publishes its own
+//!   endpoints in, which resolves nowhere near this process. This suite is what varies that
+//!   endpoint.
 //! * `Repository$repositoryUri` ("The URI for the repository. You can use this URI for
 //!   container image `push` and `pull` operations") is read by splitting it on the first `/`:
 //!   a container client DIALS what is ahead of it and asks it for
@@ -61,7 +62,7 @@ use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, endpoint_host, given_layer, given_layer_in_region, ok,
     ok_in_region, published_registry_authority,
-    published_repository_uri, registry_get, registry_host_in, registry_socket_name,
+    published_repository_uri, registry_get, registry_host_in,
     REGION,
     REGISTRY_ID,
 };
@@ -373,12 +374,12 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                  {deleted_uri:?}"
             );
 
-            // The `docker login` endpoint names the registry the token was issued for, over
-            // the authority this emulator publishes that registry at: the client dials it
-            // with the credential it was issued, and never a host in AWS's own zone.
+            // The `docker login` endpoint is the authority this emulator publishes that
+            // registry at: the client dials it with the credential it was issued, and never a
+            // host in AWS's own zone.
             let issued = call_at(&router, &endpoint, "GetAuthorizationToken", &json!({})).await;
             let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
-            let expected_login = format!("https://{}", registry_socket_name(&engine, REGION));
+            let expected_login = format!("https://{}", published_registry_authority(&engine, REGION));
             assert_eq!(
                 proxy_endpoint, expected_login,
                 "case {case:?}: expected the token's registry URL to be \
@@ -447,7 +448,7 @@ async fn a_repository_uri_does_not_move_with_the_endpoint_the_read_arrived_on() 
         let proxy_endpoint = text(endpoint.case, &issued, "/authorizationData/0/proxyEndpoint");
         assert_eq!(
             proxy_endpoint,
-            format!("https://{}", registry_socket_name(&engine, REGION)),
+            format!("https://{}", published_registry_authority(&engine, REGION)),
             "case {:?}: expected the login URL to name this read's own registry, got \
              {proxy_endpoint:?}",
             endpoint.case
@@ -546,12 +547,12 @@ async fn a_pull_at_the_reported_repository_uri_reaches_this_registry() {
 async fn the_login_url_never_names_a_zone_aws_publishes_its_own_endpoints_in() {
     // The half of the rule that cannot be read off one value: WHEREVER the call came from —
     // a host under any of the zones AWS publishes its own endpoints in included — the URL a
-    // `docker login` is pointed at names the registry this emulator issued the token for, in
-    // a zone this emulator answers that registry in, and a client that dials what it was
+    // `docker login` is pointed at is the address this emulator publishes the registry it
+    // issued the token for at, and a client that dials what it was
     // handed reaches this registry's Docker Registry v2 endpoint with the credential it was
     // issued. A name under one of AWS's zones resolves nowhere near this process, so
     // reporting one would send the next client out of the emulated environment entirely. The
-    // repository's own URI is the address serving that same registry, with the repository as
+    // repository's own URI is that same address, with the repository as
     // its path, and this registry's v2 plane answers whatever host a request for it arrived
     // on — so both addresses reach it.
     for endpoint in endpoints() {
@@ -589,7 +590,7 @@ async fn the_login_url_never_names_a_zone_aws_publishes_its_own_endpoints_in() {
             .to_string();
         assert_eq!(
             login_authority,
-            registry_socket_name(&engine, REGION),
+            published_registry_authority(&engine, REGION),
             "case {case:?}: expected proxyEndpoint to name the registry this emulator issued \
              the token for, got {login_authority:?}"
         );
@@ -813,14 +814,13 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                 "case {case:?}: expected the address serving the registry holding the \
                  repository, got {authority:?}"
             );
-            // The two published values address one process: the login URL names the registry
-            // the token was issued for, over the very authority that registry's repositories
-            // are published at, so a client that logs in where the token says and pushes
-            // where the repository URI says stays inside this emulator and inside one
-            // registry.
+            // The two published values address one process: the login URL is the very
+            // authority that registry's repositories are published at, so a client that logs
+            // in where the token says and pushes where the repository URI says stays inside
+            // this emulator and inside one registry.
             assert_eq!(
                 dialled,
-                registry_socket_name(&engine, region),
+                published_registry_authority(&engine, region),
                 "case {case:?}: expected the login URL to name that Region's own registry, \
                  got {dialled:?}"
             );

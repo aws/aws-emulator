@@ -12,13 +12,15 @@
 //! number of milliseconds and nothing finer, whatever precision the host clock carries —
 //! and its
 //! `proxyEndpoint` is the registry URL a `docker login` is pointed at
-//! ("The Amazon ECR registry URL format is `https://aws_account_id.dkr.ecr.region.amazonaws.com`"):
-//! the REGISTRY the token was issued for, named by its own registry id, the fixed `dkr` and
-//! `ecr` labels and the Region the call was signed for, over a zone this emulator answers that
-//! registry in — AWS's own zone resolves nowhere near this process
-//! (`service/registry_v2.rs` is what serves a registry request at the address those labels
-//! stand over). Which registry the token speaks FOR is therefore read off the URL as well as
-//! recorded with the issue — a pull presenting it reaches that Region's registry.
+//! ("The registry URL to use for this authorization token in a `docker login` command"):
+//! `https://` followed by the AUTHORITY the registry the token was issued for is PUBLISHED at,
+//! which is the address this emulator answers that registry's registry API on and the same
+//! authority `Repository$repositoryUri` carries — a client DIALS the value as it stands, so a
+//! name composed by writing the registry's documented labels over a zone would resolve nowhere
+//! off this process and AWS's own zone resolves at genuine Amazon ECR
+//! (`service/registry_v2.rs` is what serves a registry request at the published address).
+//! Which registry the token speaks FOR is recorded with the issue — a pull presenting it
+//! reaches that Region's registry.
 //! An entry's `registryIds` VALUE changes nothing about what is issued for it, because the
 //! member is `@deprecated` — "specifying a registry ID doesn't change the permissions scope
 //! of the authorization token" — so what the list decides is HOW MANY entries come back,
@@ -40,6 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::wire::{
     assert_login_registry_url, call, emulator, ok, ok_in_region, registry_get, REGION, REGISTRY_ID,
 };
+
 
 /// The user half of the `user:password` pair the token decodes to, as the handler's
 /// `AUTHORIZATION_TOKEN_USER` documents it from `AuthorizationData$authorizationToken`:
@@ -125,14 +128,7 @@ async fn issue(
         .iter()
         .enumerate()
         .map(|(index, data)| {
-            assert_one_entry(
-                &format!("{case} (entry {index})"),
-                region,
-                &body,
-                data,
-                before,
-                after,
-            )
+            assert_one_entry(&format!("{case} (entry {index})"), &body, data, before, after)
         })
         .collect()
 }
@@ -143,7 +139,6 @@ async fn issue(
 /// epoch.
 fn assert_one_entry(
     case: &str,
-    region: &str,
     body: &Value,
     data: &Value,
     before: f64,
@@ -214,9 +209,9 @@ fn assert_one_entry(
     let proxy_endpoint = data[MEMBER_PROXY]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a string proxyEndpoint in {body}"));
-    // The registry URL names the registry this call was signed for, in the spelling this
-    // emulator serves that registry under (`crate::wire`'s one reading of the member).
-    let authority = assert_login_registry_url(case, region, proxy_endpoint);
+    // The registry URL is the address this emulator publishes the registry this call was
+    // signed for at (`crate::wire`'s one reading of the member).
+    let authority = assert_login_registry_url(case, proxy_endpoint);
 
     (token, authority)
 }
@@ -391,12 +386,12 @@ async fn two_independent_registries_issue_different_tokens() {
     );
 }
 
-/// The registry URL a token names is the registry it was issued for, named by its own labels
-/// over a zone this emulator answers that registry in, whatever Region the call was signed
-/// for — so a client reads the registry id and the Region out of it and still reaches the
-/// registry API by it. The rows span the published Region naming forms rather than one
-/// recorded Region, and each one's URL is then dialled with the credential that token carries
-/// — so the value is proved to be served rather than merely well shaped.
+/// The registry URL a token names is the address this emulator publishes the registry it was
+/// issued for at, whatever Region the call was signed for — so a client dials the value as it
+/// was handed over and reaches the registry API by it. The rows span the published Region
+/// naming forms rather than one recorded Region, and each one's URL is then dialled with the
+/// credential that token carries — so the value is proved to be served rather than merely well
+/// shaped.
 #[tokio::test]
 async fn the_proxy_endpoint_names_the_registry_the_token_was_issued_for() {
     // Regions spanning the naming forms AWS publishes: a classic three-part name, a
@@ -416,7 +411,7 @@ async fn the_proxy_endpoint_names_the_registry_the_token_was_issued_for() {
             .as_str()
             .unwrap_or_else(|| panic!("case {region:?}: expected a string proxyEndpoint in {body}"))
             .to_string();
-        let authority = assert_login_registry_url(region, region, &endpoint);
+        let authority = assert_login_registry_url(region, &endpoint);
         let token = body["authorizationData"][0][MEMBER_TOKEN]
             .as_str()
             .unwrap_or_else(|| panic!("case {region:?}: expected a token in {body}"))

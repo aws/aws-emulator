@@ -44,7 +44,7 @@ use crate::wire::{
     assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
     ok_in_region, published_registry_authority,
-    published_repository_prefix, registry_get, registry_socket_name, REGISTRY_ID,
+    published_repository_prefix, registry_get, REGISTRY_ID,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -290,16 +290,15 @@ async fn a_pull_at_the_published_address_reaches_the_image_this_registry_holds()
             .await;
 
             // The `docker login` credential this registry issued that caller, and the URL it
-            // is pointed at: the registry the token was issued for, named over the very
-            // authority the repository's own URI is published at.
+            // is pointed at: the very authority the repository's own URI is published at.
             let issued = call(&router, &case, region, "GetAuthorizationToken", &json!({})).await;
             let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
             let proxy_endpoint = text(&case, &issued, "/authorizationData/0/proxyEndpoint");
             assert_eq!(
                 proxy_endpoint,
-                format!("https://{}", registry_socket_name(&engine, region)),
-                "case {case:?}: expected the login URL to name the registry this token was \
-                 issued for, got {proxy_endpoint:?}"
+                format!("https://{}", published_registry_authority(&engine, region)),
+                "case {case:?}: expected the login URL to be the address this emulator \
+                 publishes the registry this token was issued for at, got {proxy_endpoint:?}"
             );
 
             let (status, served_body) = registry_get(

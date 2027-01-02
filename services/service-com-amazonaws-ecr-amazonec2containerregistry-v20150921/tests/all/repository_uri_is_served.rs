@@ -36,7 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
     assert_published_registry_authority, at, emulator_served_at_with_engine,
-    published_repository_prefix, published_registry_authority, registry_get, registry_socket_name,
+    published_repository_prefix, published_registry_authority, registry_get,
     REGISTRY_ID,
 };
 
@@ -248,14 +248,15 @@ async fn the_repository_uri_is_the_address_serving_its_registry() {
                 });
                 assert_eq!(
                     dialled,
-                    registry_socket_name(&engine, region),
-                    "case {case:?}: expected the login URL to name the registry this token was \
-                     issued for, got {proxy_endpoint:?}"
+                    published_registry_authority(&engine, region),
+                    "case {case:?}: expected the login URL to be the address this emulator \
+                     publishes the registry this token was issued for at, got \
+                     {proxy_endpoint:?}"
                 );
 
                 // What the addresses are FOR: dialled as they were handed over, with the
-                // credential this call issued, this registry's `/v2` plane answers both at the
-                // address the repository is published at and at the login URL's name.
+                // credential this call issued, this registry's `/v2` plane answers at the
+                // address the repository is published at and at the login URL alike.
                 let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
                 for dialable in [authority.as_str(), dialled] {
                     let (status, answered) =
