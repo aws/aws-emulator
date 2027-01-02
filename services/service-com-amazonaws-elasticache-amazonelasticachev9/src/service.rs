@@ -98,6 +98,15 @@
 //!   parameter, refused as the incompatible set they are BEFORE any member's value is read,
 //!   which is why no handler can decide them.
 //!
+//! # The AUDIT leg of this front door
+//!
+//! Every call this service serves is also a management event of the account
+//! ([`management_events`]): recorded in the account's event history where CloudTrail's
+//! `LookupEvents` reads it, and published from that same record onto the account's default
+//! EventBridge bus while a trail of the Region is logging management calls. It is a property of
+//! SERVING a call and not of any one operation, so it hangs off the routing table the
+//! definition below hands back rather than off any handler.
+//!
 //! # The gate ahead of every operation
 //!
 //! Whether IAM lets the caller perform the action it named is a fact of the CREDENTIAL the
@@ -137,6 +146,7 @@ pub mod enum_value;
 pub mod event_source_type;
 pub mod identifier_length_rules;
 pub mod length_value;
+pub mod management_events;
 pub mod member_path;
 pub mod parameter_combination;
 pub mod pattern_value;

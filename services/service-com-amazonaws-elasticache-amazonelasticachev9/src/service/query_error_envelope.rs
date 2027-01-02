@@ -60,6 +60,7 @@ use std::sync::LazyLock;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
+use service_common::audited_operation::AuditedDefinition;
 use sha2::{Digest, Sha256};
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, ErasedServiceDefinition, OperationContext, OperationRoutingTable,
@@ -305,12 +306,17 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
     }
 }
 
-/// This service's model-derived half, with the framework-level error renderers wrapped so
-/// a routing failure, a transport failure and a pre-dispatch refusal answer in the same
-/// envelope every other error does.
+/// This service's model-derived half, routing through its AUDITED operations and with the
+/// framework-level error renderers wrapped so a routing failure, a transport failure and a
+/// pre-dispatch refusal answer in the same envelope every other error does.
 ///
 /// Identity, the routing table and the protocol come from the generated
-/// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here.
+/// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here. The one
+/// thing the nested [`AuditedDefinition`] answers differently is that routing table: it hands
+/// back the audited one ([`crate::service::management_events::audited_table`]), whose keys are
+/// the same modelled operation names and whose rows record the call they serve, so every layer
+/// that resolves an operation for a request — the router itself and
+/// [`RequestIdEnvelopeOperation`] above — reaches a path that records it.
 ///
 /// The generated entry is reached through the shared statement of an AUTHENTICATION refusal
 /// ([`::service_common::authentication_refusal`]), which restates the verdict the emulator's
@@ -321,7 +327,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
 /// with the `<RequestId>` every other error of this service carries.
 pub struct ElastiCacheDefinition<Eng: Send + Sync + 'static> {
     entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
-        crate::ServiceDefinition<Eng>,
+        AuditedDefinition<crate::ServiceDefinition<Eng>>,
     >,
 }
 
@@ -331,7 +337,12 @@ impl<Eng: Send + Sync + 'static> ElastiCacheDefinition<Eng> {
     pub fn new(engine: std::sync::Arc<Eng>) -> Self {
         Self {
             entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
-                crate::ServiceDefinition::new(engine),
+                AuditedDefinition::new(
+                    crate::ServiceDefinition::new(std::sync::Arc::clone(&engine)),
+                    // Every modelled operation, each constructed from this same shared engine
+                    // and served behind the audit recorder.
+                    crate::service::management_events::audited_table(&engine),
+                ),
                 crate::service::authentication_refusal::AUTHENTICATION_REFUSAL,
             ),
         }
