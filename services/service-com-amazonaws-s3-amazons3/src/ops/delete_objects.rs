@@ -557,6 +557,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
                 });
                 continue;
             }
+            // An entity tag this entry stated EMPTY: a condition is a value to compare against —
+            // "an entity tag (ETag) … makes the request method conditional on `ETags`"
+            // (`ObjectIdentifier$ETag`) — so an element opened and closed around nothing states
+            // no condition at all, which is a FIELD this entry could not state rather than a
+            // comparison to make. S3 refuses that entry for the field
+            // ([`crate::state::INVALID_ARGUMENT_CODE`], under the sentence a condition carried in
+            // a request document earns when it states nothing,
+            // [`crate::state::empty_condition_field_message`]) rather than evaluating it, which
+            // would tell the caller its object had changed. Per KEY, for the reason the refusal
+            // above is: it is one identifier's own field, so nothing of that key is taken away
+            // and the identifiers beside it are carried out in the same batch.
+            if identifier
+                .e_tag
+                .as_deref()
+                .is_some_and(|stated| stated.trim().is_empty())
+            {
+                errors.push(Error {
+                    key: Some(key.to_string()),
+                    version_id: identifier.version_id.clone(),
+                    code: Some(crate::state::INVALID_ARGUMENT_CODE.to_string()),
+                    message: Some(crate::state::empty_condition_field_message(ETAG_FIELD)),
+                });
+                continue;
+            }
             // The conditional members of THIS identifier, judged against the version it
             // addresses before anything is taken away, through the one rule every
             // conditional delete in this service is judged by
@@ -842,6 +866,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObjects<Eng
         Ok(output)
     }
 }
+
+/// The FIELD of one identifier a refused entity-tag condition is reported against: the element
+/// the batch's document carries the condition in
+/// (`smithy_query(query="shape",shape="ObjectIdentifier")` reports `ETag`), which is how S3
+/// names the field in the sentence it refuses an empty one with.
+const ETAG_FIELD: &str = "ETag";
 
 /// How many `Object` elements one `Delete` payload may carry.
 ///

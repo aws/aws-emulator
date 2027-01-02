@@ -6,11 +6,15 @@
 //! `CompleteMultipartUpload`'s payload IS the container, and what it names decides which parts
 //! the assembled object is composed of and which digest each of them is claimed to carry. A
 //! codec reads an element it does not know by IGNORING it, so a document that misspells,
-//! misnests or invents one — or that names a single member of a part twice, or that names
-//! another container of this API as its root — parses to a list MISSING what that element was
-//! meant to carry, and the parsed input no longer says the caller spelled it. What S3 answers
-//! such a document is that the document did not validate, not that the part it parsed to cannot
-//! be found.
+//! misnests or invents one — or that names a single member of a part twice — parses to a list
+//! MISSING what that element was meant to carry, and the parsed input no longer says the caller
+//! spelled it. What S3 answers such a document is that the document did not validate, not that
+//! the part it parsed to cannot be found.
+//!
+//! The container's own NAME is not part of what this payload's schema states: a body whose root
+//! element names something else still states the parts its children spell, and S3 resolves them
+//! against the upload (recorded behaviour) — so the CONTENTS are what is judged here
+//! ([`super::document_contents_fault`]).
 //!
 //! Read from the BYTES the request carried (`crate::service::wire::request_document`), which is
 //! the only place an element the codec ignored still exists, and walked by the one reading of
@@ -74,8 +78,10 @@ const COMPLETED_UPLOAD_DOCUMENT: DocumentSchema = DocumentSchema {
 };
 
 /// Whether S3 would refuse the completion's parts list `document` for its SHAPE: an element the
-/// published schema does not declare where it arrived — a root naming another container
-/// included — or a single member of a part named twice.
+/// published schema does not declare where it arrived, or a single member of a part named twice.
+///
+/// The root element's own NAME is not judged ([`document_contents_fault`]): see this module's
+/// own header for why.
 ///
 /// The refusal such a document earns is the one S3 answers every document that does not validate
 /// ([`MALFORMED_XML_CODE`] at [`MALFORMED_XML_STATUS`], under that code's own FIXED published
@@ -83,5 +89,5 @@ const COMPLETED_UPLOAD_DOCUMENT: DocumentSchema = DocumentSchema {
 /// refusal — exactly as [`ownership_controls_document_is_malformed`] does.
 #[must_use]
 pub fn completed_upload_document_is_malformed(document: &[u8]) -> bool {
-    document_fault(&COMPLETED_UPLOAD_DOCUMENT, document).is_some()
+    document_contents_fault(&COMPLETED_UPLOAD_DOCUMENT, document).is_some()
 }

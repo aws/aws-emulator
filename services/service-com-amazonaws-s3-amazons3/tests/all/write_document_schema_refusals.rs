@@ -102,6 +102,15 @@ fn admitted_tagging_documents() -> Vec<Row> {
              </TagSet></Tagging>"
                 .to_string(),
         ),
+        // The CONTAINER's own name is not part of what this payload's schema states: S3 reads
+        // the tag set the children spell under whatever name the root carries, which
+        // [`super::request_document_root_elements`] pins end to end.
+        (
+            "a root naming another container of this API",
+            "<OwnershipControls><TagSet><Tag><Key>team</Key><Value>s3</Value></Tag></TagSet>\
+             </OwnershipControls>"
+                .to_string(),
+        ),
     ]
 }
 
@@ -143,12 +152,6 @@ fn refused_tagging_documents() -> Vec<Row> {
         (
             "a tag naming no key",
             "<Tagging><TagSet><Tag><Value>s3</Value></Tag></TagSet></Tagging>".to_string(),
-        ),
-        (
-            "a root naming another container of this API",
-            "<OwnershipControls><TagSet><Tag><Key>team</Key><Value>s3</Value></Tag></TagSet>\
-             </OwnershipControls>"
-                .to_string(),
         ),
         (
             "an element left unclosed",

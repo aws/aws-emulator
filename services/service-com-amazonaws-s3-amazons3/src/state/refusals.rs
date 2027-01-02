@@ -294,16 +294,6 @@ pub const INVALID_COPY_SOURCE_URI_MESSAGE: &str = "Invalid copy source URI.";
 pub const INVALID_COPY_SOURCE_KEY_MESSAGE: &str = "Invalid copy source object key";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a copy whose source names a
-/// version id that is not one: the request cannot be carried out as given, and the sentence
-/// states nothing but that.
-///
-/// Fixed text, with nothing of the request in it. It is not the malformed-argument refusal a
-/// `versionId` PARAMETER earns ([`INVALID_VERSION_ID_MESSAGE`]): the version here qualifies a
-/// copy SOURCE reference rather than addressing the resource the request is about, so what
-/// S3 reports is that the request itself is not one it can serve.
-pub const COPY_SOURCE_INVALID_VERSION_MESSAGE: &str = "Invalid Request";
-
-/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a copy whose source names a
 /// DELETE MARKER by version id.
 ///
 /// Fixed text, naming the condition itself: a delete marker holds no bytes to copy, so the
@@ -1298,6 +1288,19 @@ pub const COPY_SOURCE_IF_NONE_MATCH_CONDITION: &str = "x-amz-copy-source-If-None
 /// `<ArgumentName>` of the same document.
 pub fn empty_condition_message(condition: &str) -> String {
     format!("The value provided for the {condition} query parameter cannot be empty for this API.")
+}
+
+/// The same refusal for a condition the request carries as a FIELD of its DOCUMENT rather than
+/// on the request line: the batch delete states each entry's condition in an element of its own
+/// (`ObjectIdentifier$ETag`), and S3 words the sentence about the FIELD there (recorded
+/// behaviour) where a condition delivered as a header or a parameter is worded about the
+/// parameter ([`empty_condition_message`]).
+///
+/// The same rule either way: a condition is a value to compare against, so an element opened and
+/// closed around nothing states no condition at all and is a field the request could not state
+/// rather than a comparison that failed.
+pub fn empty_condition_field_message(condition: &str) -> String {
+    format!("The value provided for the {condition} field cannot be empty for this API.")
 }
 /// See [`IF_MATCH_CONDITION`].
 pub const COPY_SOURCE_IF_MODIFIED_SINCE_CONDITION: &str = "x-amz-copy-source-If-Modified-Since";

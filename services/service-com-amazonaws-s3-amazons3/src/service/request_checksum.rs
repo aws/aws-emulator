@@ -310,6 +310,9 @@ fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::Integrity
     // request declared is the digest it carried, judged below, and the hint names the header
     // that digest arrived on and nothing more ([`HINT_UNJUDGED_OPERATIONS`]).
     if hint_is_judged_by_its_value(operation) && names_an_unpublished_algorithm(req) {
+        if let Some(rejection) = unreadable_declared_checksum(req) {
+            return Some(rejection);
+        }
         return Some(crate::state::IntegrityRejection::UnpublishedChecksumAlgorithm);
     }
     let declared = declared_checksums(req);
@@ -335,6 +338,9 @@ fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::Integrity
             return Some(crate::state::IntegrityRejection::DeclaredAlgorithmWithoutChecksum);
         }
         if hint_is_judged_by_its_value(operation) {
+            if let Some(rejection) = unreadable_declared_checksum(req) {
+                return Some(rejection);
+            }
             return Some(crate::state::IntegrityRejection::ChecksumAlgorithmUnmatchedByValue);
         }
     }
@@ -346,6 +352,33 @@ fn rejection(operation: &str, req: &RtRequest) -> Option<crate::state::Integrity
     // neither answer would be a true statement about the value.
     let body = req.body().bytes()?;
     crate::state::verify_declared_integrity(content_md5(req), &declared, body).err()
+}
+
+/// The rejection a value `req` DECLARED earns for not being a digest AT ALL — text that is not
+/// Base64 of the width its algorithm's digest has — or `None` when every value it carried could
+/// be the digest of something.
+///
+/// Asked ahead of every refusal this module words about the algorithm HINT, and only there: a
+/// value S3 cannot read is a value the request could not state, where the hint naming an
+/// algorithm S3 cannot act on is a statement about a value that IS one — so the refusal names
+/// the header that carried the unreadable value
+/// ([`crate::state::IntegrityRejection::MalformedChecksum`] names it, through
+/// `crate::state::checksum_header_name`) rather than the header that named the algorithm. The
+/// FIRST such value in the model's own member order answers, the way S3's document reports one
+/// fault.
+///
+/// The shape itself is the one every declared checksum of this service is judged by
+/// (`crate::state::verify_declared_checksum_shape`), so this cannot find a different verdict
+/// from the handlers that judge their own members. The `Content-MD5` is not among them: it
+/// carries no algorithm for the hint to correspond to, and what a request states in it is
+/// judged with the payload.
+fn unreadable_declared_checksum(req: &RtRequest) -> Option<crate::state::IntegrityRejection> {
+    declared_checksums(req)
+        .pairs()
+        .into_iter()
+        .find_map(|(algorithm, declared)| {
+            crate::state::verify_declared_checksum_shape(algorithm, declared?).err()
+        })
 }
 
 /// Whether `req` declared the algorithm its request checksum is computed under at all — that

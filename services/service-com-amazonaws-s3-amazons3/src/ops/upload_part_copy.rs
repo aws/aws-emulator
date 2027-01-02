@@ -305,7 +305,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 header,
                 Some(&value),
-                crate::state::unsupported_read_encryption_message(header),
+                crate::state::unsupported_request_header_message(header),
+            ));
+        }
+
+        // And the same for a header that names something about the stored OBJECT which this
+        // write is not the write of: the website redirect is the object's own, chosen by the
+        // writes that create one — the initiation among them — and `UploadPartCopy` binds no
+        // member for it, so a part copy carrying it asks for a redirect no part could record.
+        // Refused for the header, through the catalog and the envelope beside the one above
+        // ([`crate::state::unsupported_part_write_header`]), and in the same place for the same
+        // reason: a 200 here would claim a redirect was recorded when nothing was.
+        if let Some((header, value)) = crate::state::unsupported_part_write_header(ctx.parts()) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_request_header_message(header),
             ));
         }
 
@@ -587,14 +602,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => source_bucket.object(&source.key).cloned(),
             Some(version_id) => {
                 // A `versionId` that is not SHAPED like one cannot name a version of
-                // anything, and here it qualifies the copy SOURCE reference rather than
-                // addressing the resource the request is about — so the request itself is
-                // not one S3 can serve, exactly as `CopyObject` answers the same value.
+                // anything, so the reference the header carries names no source object —
+                // refused against that ARGUMENT exactly as `CopyObject` refuses the same
+                // value ([`crate::scaffolded::Scaffolded::invalid_copy_source_version`]).
                 if !crate::state::version_id_is_well_formed(version_id) {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        crate::state::COPY_SOURCE_INVALID_VERSION_MESSAGE,
+                    return Err(crate::scaffolded::Scaffolded::invalid_copy_source_version(
+                        version_id,
                     ));
                 }
                 let Some(held) = source_bucket.stored_version(&source.key, version_id) else {

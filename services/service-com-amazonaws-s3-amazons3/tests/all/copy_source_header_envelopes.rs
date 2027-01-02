@@ -16,9 +16,11 @@
 //!    is no bucket name, a subresource other than `versionId` — is a bad ARGUMENT: 400
 //!    `InvalidArgument` with `Invalid copy source URI.` and the `<ArgumentName>` /
 //!    `<ArgumentValue>` pair naming the header.
-//! 3. A copy source whose `?versionId=` is not shaped like a version id is a request S3
-//!    cannot serve: 400 `InvalidRequest` with `Invalid Request` — where a WELL-FORMED id the
-//!    bucket holds no version for stays the 404 `NoSuchVersion` that reports the version.
+//! 3. A copy source whose `?versionId=` is not shaped like a version id is a bad ARGUMENT of
+//!    the header it arrived on: 400 `InvalidArgument` with `Invalid version id specified` and
+//!    the `<ArgumentName>` / `<ArgumentValue>` pair naming `x-amz-copy-source` and the
+//!    offending token — where a WELL-FORMED id the bucket holds no version for stays the 404
+//!    `NoSuchVersion` that reports the version.
 //! 4. A copy source naming a DELETE MARKER by version id is 400 `InvalidRequest` with `The
 //!    source of a copy request may not specifically refer to a delete marker by version
 //!    id.`, which names the condition the version id created.
@@ -65,8 +67,12 @@ const INVALID_COPY_SOURCE_URI: &str = "Invalid copy source URI.";
 /// The published sentence a copy source that names a bucket and no object key earns.
 const INVALID_COPY_SOURCE_KEY: &str = "Invalid copy source object key";
 
-/// The published sentence a copy source whose version id is not one earns.
-const COPY_SOURCE_INVALID_VERSION: &str = "Invalid Request";
+/// The published sentence a copy source whose version id is not one earns — the one sentence S3
+/// words for a version id that is not one, whichever field carried it.
+const COPY_SOURCE_INVALID_VERSION: &str = "Invalid version id specified";
+
+/// The field such a refusal names: the header the reference arrived on.
+const COPY_SOURCE_ARGUMENT: &str = "x-amz-copy-source";
 
 /// The published sentence a copy source naming a delete marker by version id earns.
 const COPY_SOURCE_DELETE_MARKER: &str =
@@ -448,7 +454,7 @@ async fn a_copy_source_that_names_no_object_is_refused_against_the_header() {
 }
 
 #[tokio::test]
-async fn a_copy_source_version_that_is_not_a_version_id_is_refused_as_a_bad_request() {
+async fn a_copy_source_version_that_is_not_a_version_id_is_refused_as_a_bad_argument() {
     let router = router();
     let origin = "copy-version-origin";
     let destination = "copy-version-target";
@@ -462,25 +468,34 @@ async fn a_copy_source_version_that_is_not_a_version_id_is_refused_as_a_bad_requ
 
     // The tokens that are not version ids, each with the reason: a version id is an opaque
     // token of the published width and alphabet
-    // (`state::version_id_is_well_formed`), and no issuer mints the zero one.
+    // (`state::version_id_is_well_formed`), and no issuer mints the zero one. The third column
+    // is the token the envelope echoes, which is the one the reference DECODED to: the member
+    // "must be URL-encoded", so the version id S3 read is what the refusal names.
     let published_width = "a".repeat(VERSION_ID_CHARS);
-    let malformed: Vec<(&str, String)> = vec![
-        ("a word that is no id", "not-a-version".to_string()),
+    let malformed: Vec<(&str, String, String)> = vec![
+        (
+            "a word that is no id",
+            "not-a-version".to_string(),
+            "not-a-version".to_string(),
+        ),
         (
             "one character short of the published minimum",
+            published_width[..VERSION_ID_CHARS - 1].to_string(),
             published_width[..VERSION_ID_CHARS - 1].to_string(),
         ),
         (
             "standard Base64's slash, which the shape excludes",
             format!("{}%2F", &published_width[..VERSION_ID_CHARS - 1]),
+            format!("{}/", &published_width[..VERSION_ID_CHARS - 1]),
         ),
         (
             "the zero token, which no issuer mints",
             "A".repeat(VERSION_ID_CHARS),
+            "A".repeat(VERSION_ID_CHARS),
         ),
     ];
 
-    for (case, version_id) in &malformed {
+    for (case, version_id, echoed) in &malformed {
         let copy_source = format!("copy-version-origin/held.txt?versionId={version_id}");
         let refused = copy_object(
             &router,
@@ -494,9 +509,10 @@ async fn a_copy_source_version_that_is_not_a_version_id_is_refused_as_a_bad_requ
             &refused,
             case,
             400,
-            INVALID_REQUEST,
+            INVALID_ARGUMENT,
             COPY_SOURCE_INVALID_VERSION,
         );
+        assert_names_argument(&refused, case, COPY_SOURCE_ARGUMENT, echoed);
 
         let upload_id = initiate(&router, destination, "copies/version-parts.txt").await;
         let part = upload_part_copy(
@@ -507,13 +523,15 @@ async fn a_copy_source_version_that_is_not_a_version_id_is_refused_as_a_bad_requ
             &copy_source,
         )
         .await;
+        let part_case = format!("{case}/UploadPartCopy");
         assert_refused(
             &part,
-            &format!("{case}/UploadPartCopy"),
+            &part_case,
             400,
-            INVALID_REQUEST,
+            INVALID_ARGUMENT,
             COPY_SOURCE_INVALID_VERSION,
         );
+        assert_names_argument(&part, &part_case, COPY_SOURCE_ARGUMENT, echoed);
     }
 
     // A WELL-FORMED id the bucket holds no version for is the other condition, and keeps

@@ -1816,6 +1816,16 @@ pub const METHOD_NOT_ALLOWED_STATUS: u16 = 405;
 /// [`crate::scaffolded::Scaffolded::method_not_allowed`].
 pub const TORRENT_RESOURCE_TYPE: &str = "TORRENT";
 
+/// The `<ResourceType>` of the same document for a request refused against a resource's ACCESS
+/// CONTROL LIST: the `?acl` sub-resource the method was refused against, which is what a grant
+/// naming an email grantee is refused against whether the ACL arrived as that sub-resource's own
+/// document or in the `x-amz-grant-*` headers of an object write.
+///
+/// The same token the sub-resource addressing seam spells that resource out as
+/// (`crate::service::subresource_addressing::resource_type("acl")`), stated here because the
+/// refusal is made where the ACL is judged rather than where an address is.
+pub const ACL_RESOURCE_TYPE: &str = "ACL";
+
 /// The `<ResourceType>` of the same document for a call addressed at a version that is a
 /// DELETE MARKER: "if the specified version is a delete marker, the response returns a 405
 /// Method Not Allowed error" (`GetObject`'s own documentation, whose options `HeadObject`

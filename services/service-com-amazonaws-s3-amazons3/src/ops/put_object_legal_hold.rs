@@ -213,28 +213,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`PutObjectLegalHoldRequest$LegalHold`) and carries one member, the `Status`, so a
         // request that names no status describes no configuration to apply — refused rather
         // than read as one of the two states, which would apply a hold nobody asked for or
-        // take one off nobody asked to lift. No error code of this model says that, so it
-        // goes out through the framework's 400 refusal channel.
+        // take one off nobody asked to lift. In a DOCUMENT that is a document the schema S3
+        // publishes for this payload does not accept — the container states none of the one
+        // element it is about — which is what `MalformedXML` reports, under that code's own
+        // fixed published sentence ([`malformed_legal_hold_document`]).
         let Some(status) = input
             .legal_hold
             .as_ref()
             .and_then(|hold| hold.status.as_deref())
         else {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "LegalHold names no Status: a legal hold configuration names the status to \
-                 apply, one of {:?}",
-                super::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES
-            )));
+            return Err(malformed_legal_hold_document());
         };
         // `Status` targets the `ObjectLockLegalHoldStatus` enum, whose values the boundary
         // validator already refuses anything outside; checked again here because what is
         // stored is the hold a later reader reports, so an unknown status must never reach
-        // the store.
+        // the store — and answered with the same schema refusal, the element's text being
+        // outside the vocabulary the published schema declares for it.
         if !super::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES.contains(&status) {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "LegalHold.Status {status:?} is not one of {:?}",
-                super::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES
-            )));
+            return Err(malformed_legal_hold_document());
         }
         let held = status == crate::state::LEGAL_HOLD_ON_STATUS;
 
@@ -371,6 +367,20 @@ const ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 /// `http {method: "PUT", uri: "/{Bucket}/{Key+}?legal-hold"}`) — what a `MethodNotAllowed`
 /// document reports as the `<Method>` it refused.
 const LEGAL_HOLD_WRITE_METHOD: &str = "PUT";
+
+/// The refusal a `LegalHold` container the API's published schema does not accept is answered
+/// with: HTTP [`crate::state::MALFORMED_XML_STATUS`] [`crate::state::MALFORMED_XML_CODE`]
+/// carrying that code's own FIXED published sentence
+/// ([`crate::state::MALFORMED_XML_MESSAGE`]) and nothing of this request — the answer every
+/// document of this service that does not validate earns, which is what
+/// `PutObjectRetention` answers its own half-stated `Retention` with.
+fn malformed_legal_hold_document() -> PutObjectLegalHoldError {
+    crate::scaffolded::Scaffolded::unmodeled(
+        crate::state::MALFORMED_XML_CODE,
+        crate::state::MALFORMED_XML_STATUS,
+        crate::state::MALFORMED_XML_MESSAGE,
+    )
+}
 
 /// The 404 for an address whose bucket this emulator holds but whose object version it does
 /// not: the version the request NAMED is missing (`NoSuchVersion`), or the key holds nothing

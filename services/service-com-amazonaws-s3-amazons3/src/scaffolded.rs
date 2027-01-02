@@ -2424,12 +2424,27 @@ impl<E> Scaffolded<E> {
     /// `<ArgumentValue>` pair naming the grantee the caller must change
     /// ([`crate::state::AclRejection::argument`]).
     ///
+    /// A rejection S3 answers with the code HTTP itself defines a status for — an email grantee
+    /// in a Region where that form is discontinued, which is a 405 — carries the
+    /// `<Method>` / `<ResourceType>` pair instead: that code's sentence is fixed and names
+    /// neither, so the pair is the whole of what says which method was refused and what it was
+    /// refused against. The METHOD is the verb the request was made with
+    /// (`crate::service::wire::request_method`) and the resource type is the access control
+    /// list ([`crate::state::ACL_RESOURCE_TYPE`]), whichever way the ACL arrived — as the
+    /// `?acl` sub-resource's own document or in an object write's `x-amz-grant-*` headers.
+    ///
     /// ONE place, so every ACL this service judges is refused alike: a bucket's, an object's,
     /// the one a create names in its grant headers and the target grants of a logging status
     /// are answered with the same code and the same sentence for the same broken rule, whether
     /// the ACL arrived in a document, in the `x-amz-grant-*` headers or as a canned ACL.
     pub fn acl_rejection(rejection: crate::state::AclRejection) -> Self {
         let refusal = Self::unmodeled(rejection.code(), rejection.status(), rejection.message());
+        if rejection.code() == crate::state::METHOD_NOT_ALLOWED_CODE {
+            return refusal.naming(ErrorDetail::Method {
+                method: crate::service::wire::request_method().unwrap_or_default(),
+                resource_type: Some(crate::state::ACL_RESOURCE_TYPE.to_string()),
+            });
+        }
         match rejection.argument() {
             Some((name, value)) => refusal.naming(ErrorDetail::Argument {
                 name: name.to_string(),
@@ -2572,6 +2587,28 @@ impl<E> Scaffolded<E> {
             crate::state::COPY_SOURCE_ARGUMENT,
             Some(crate::state::COPY_SOURCE_ARGUMENT),
             fault.message(),
+        )
+    }
+
+    /// The refusal every operation that takes an `x-amz-copy-source` answers a reference whose
+    /// VERSION is not a version id with: the `InvalidArgument` above carrying the one sentence
+    /// S3 words for a version id that is not one
+    /// ([`crate::state::INVALID_VERSION_ID_MESSAGE`]), and the `<ArgumentName>` /
+    /// `<ArgumentValue>` pair naming the header the reference arrived on and echoing the
+    /// version id it carried.
+    ///
+    /// The VALUE half is the version id rather than the whole reference: the reference reads as
+    /// a reference and it is the version qualifying it that names nothing, so that token is what
+    /// the caller has to change — where a reference that reads as no reference at all names the
+    /// header in both halves ([`Self::invalid_copy_source`]), there being no part of it to
+    /// point at.
+    ///
+    /// One place, so both copies refuse the same value identically.
+    pub fn invalid_copy_source_version(version_id: &str) -> Self {
+        Self::invalid_argument(
+            crate::state::COPY_SOURCE_ARGUMENT,
+            Some(version_id),
+            crate::state::INVALID_VERSION_ID_MESSAGE,
         )
     }
 

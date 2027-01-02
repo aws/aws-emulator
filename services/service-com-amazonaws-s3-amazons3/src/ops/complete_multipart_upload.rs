@@ -556,9 +556,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // And whether the parts list VALIDATES against the schema S3 publishes for this
         // payload, judged from the bytes the request carried: a codec reads an element it does
         // not know by ignoring it, so a list that misspells, misnests or invents one — or that
-        // names a single member of a part twice, or names another container of this API as its
-        // root — parses to a list missing what that element was meant to carry, and what S3
-        // answers such a document is that the document did not validate
+        // names a single member of a part twice — parses to a list missing what that element was
+        // meant to carry, and what S3 answers such a document is that the document did not
+        // validate
         // ([`crate::state::completed_upload_document_is_malformed`]), not that the part it
         // parsed to cannot be found. Before the upload is addressed, for the reason the element
         // check below is.

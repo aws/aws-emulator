@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The SERVER-SIDE ENCRYPTION headers an operation that CHOOSES no encryption may not carry,
-//! and the refusal one that does earns.
+//! the OBJECT-METADATA header a PART write may not carry, and the refusal one that does earns.
 //!
 //! The encryption an object is stored under is chosen by the WRITE that stored it: `PutObject`,
 //! the copies and `CreateMultipartUpload` bind `x-amz-server-side-encryption` and the three
@@ -27,6 +27,15 @@
 //!
 //! ONE catalog and one reading, so every operation of this service that binds none of them
 //! refuses the same header alike.
+//!
+//! The same holds for a header that names something about the stored OBJECT which a part of a
+//! multipart upload is not the write of: the website redirect a write records on an object is
+//! chosen by `PutObject`, the copies and the upload's INITIATION
+//! (`smithy_query(query="operation",operation="PutObject,CreateMultipartUpload")` reports
+//! `WebsiteRedirectLocation: {httpHeader: "x-amz-website-redirect-location"}`), and neither
+//! `UploadPart` nor `UploadPartCopy` binds it at all — so a part write carrying it asks for a
+//! redirect no part could record, which earns the same refusal for the same reason
+//! ([`unsupported_part_write_header`], recorded behaviour).
 
 /// The `x-amz-server-side-encryption` header a WRITE names the encryption to apply in, which a
 /// read does not bind.
@@ -62,7 +71,51 @@ const WRITE_ONLY_ENCRYPTION_HEADERS: [&str; 4] = [
 pub fn unsupported_read_encryption_header(
     parts: &::http::request::Parts,
 ) -> Option<(&'static str, String)> {
-    WRITE_ONLY_ENCRYPTION_HEADERS.iter().find_map(|header| {
+    carried_header(parts, &WRITE_ONLY_ENCRYPTION_HEADERS)
+}
+
+/// The `<Message>` S3 answers such a header with.
+///
+/// The sentence is fixed for the class and names the OFFENDING HEADER, which is the one thing
+/// about it that varies: the caller has to drop that header, and the pair beside the sentence
+/// carries the value it was sent with.
+///
+/// ONE sentence for every header an operation does not take, whichever catalog read it
+/// ([`unsupported_read_encryption_header`], [`unsupported_part_write_header`]): the class is
+/// "this operation takes no such header", and the header's own name is all that tells two of
+/// them apart.
+pub fn unsupported_request_header_message(header: &str) -> String {
+    format!("{header} header is not supported for this operation.")
+}
+
+/// Every header a write binds the stored object's WEBSITE REDIRECT from, which a part write
+/// does not bind.
+///
+/// Source: the `@httpHeader` members of `PutObject`'s input
+/// (`smithy_query(query="operation",operation="PutObject")` reports
+/// `WebsiteRedirectLocation: {httpHeader: "x-amz-website-redirect-location"}`), which neither
+/// `UploadPart` nor `UploadPartCopy` carries — the redirect belongs to the OBJECT, and the
+/// object a multipart upload assembles gets it from the initiation that created the upload.
+const PART_WRITE_ONLY_OBJECT_HEADERS: [&str; 1] = [super::WEBSITE_REDIRECT_LOCATION_HEADER];
+
+/// The header of [`PART_WRITE_ONLY_OBJECT_HEADERS`] `parts` carries and the value it carries it
+/// with, or `None` for a request carrying none of them — the question
+/// [`unsupported_read_encryption_header`] answers for a read's encryption headers, over this
+/// catalog and under the same two rules: the FIRST one in the catalog's order answers, and a
+/// header present with an empty value states nothing and is not one.
+pub fn unsupported_part_write_header(
+    parts: &::http::request::Parts,
+) -> Option<(&'static str, String)> {
+    carried_header(parts, &PART_WRITE_ONLY_OBJECT_HEADERS)
+}
+
+/// The first header of `catalog` `parts` carries with a value, and that value — the one reading
+/// behind both catalogs above, so neither can read a header the other way.
+fn carried_header(
+    parts: &::http::request::Parts,
+    catalog: &[&'static str],
+) -> Option<(&'static str, String)> {
+    catalog.iter().find_map(|header| {
         parts
             .headers
             .get(*header)
@@ -71,15 +124,6 @@ pub fn unsupported_read_encryption_header(
             .filter(|value| !value.is_empty())
             .map(|value| (*header, value.to_string()))
     })
-}
-
-/// The `<Message>` S3 answers such a header with.
-///
-/// The sentence is fixed for the class and names the OFFENDING HEADER, which is the one thing
-/// about it that varies: the caller has to drop that header, and the pair beside the sentence
-/// carries the value it was sent with.
-pub fn unsupported_read_encryption_message(header: &str) -> String {
-    format!("{header} header is not supported for this operation.")
 }
 
 #[cfg(test)]
@@ -110,7 +154,7 @@ mod tests {
     #[test]
     fn a_read_may_carry_no_write_only_encryption_header() {
         // (case, the headers the read carried, the header the refusal must name)
-        let rows: [HeaderRow<'_>; 8] = [
+        let rows: [HeaderRow<'_>; 9] = [
             ("no encryption header at all", &[], None),
             (
                 "the customer-provided key members a read does bind",
@@ -156,6 +200,11 @@ mod tests {
                 &[("x-amz-server-side-encryption", "")],
                 None,
             ),
+            (
+                "the object's website redirect is no encryption header",
+                &[("x-amz-website-redirect-location", "/elsewhere")],
+                None,
+            ),
         ];
         for (case, headers, expected) in rows {
             let refused = unsupported_read_encryption_header(&parts(headers));
@@ -168,6 +217,58 @@ mod tests {
                 assert_eq!(
                     header, expected.unwrap_or_default(),
                     "case {case:?}: the refusal names the header it refused"
+                );
+                assert!(
+                    !value.is_empty(),
+                    "case {case:?}: the pair echoes the value as sent, got {value:?}"
+                );
+            }
+        }
+    }
+
+    /// The object-metadata header a PART write binds no member of is refused on one, and the
+    /// headers a part write does take are not.
+    #[test]
+    fn a_part_write_may_carry_no_object_only_header() {
+        // (case, the headers the part write carried, the header the refusal must name)
+        let rows: [HeaderRow<'_>; 5] = [
+            ("no such header at all", &[], None),
+            (
+                "the object's website redirect",
+                &[("x-amz-website-redirect-location", "/elsewhere")],
+                Some("x-amz-website-redirect-location"),
+            ),
+            (
+                "an absolute redirect is the same header",
+                &[(
+                    "x-amz-website-redirect-location",
+                    "https://example.invalid/page",
+                )],
+                Some("x-amz-website-redirect-location"),
+            ),
+            (
+                "a header present with no value states no redirect",
+                &[("x-amz-website-redirect-location", "")],
+                None,
+            ),
+            (
+                "the integrity header a part write does bind",
+                &[("x-amz-checksum-crc64nvme", "AAAAAAAAAAA=")],
+                None,
+            ),
+        ];
+        for (case, headers, expected) in rows {
+            let refused = unsupported_part_write_header(&parts(headers));
+            assert_eq!(
+                refused.as_ref().map(|(header, _)| *header),
+                expected,
+                "case {case:?}: expected {expected:?}, got {refused:?}"
+            );
+            if let Some((header, value)) = &refused {
+                assert_eq!(
+                    unsupported_request_header_message(header),
+                    format!("{header} header is not supported for this operation."),
+                    "case {case:?}: the sentence names the header it refused, got {refused:?}"
                 );
                 assert!(
                     !value.is_empty(),

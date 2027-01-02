@@ -1168,16 +1168,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             None => source_bucket.object(&source.key).cloned(),
             Some(version_id) => {
                 // A `versionId` that is not SHAPED like one cannot name a version of
-                // anything — and here it QUALIFIES the copy source reference rather than
-                // addressing the resource the request is about, so what S3 reports is that
-                // the request itself is not one it can serve
-                // ([`crate::state::COPY_SOURCE_INVALID_VERSION_MESSAGE`]) rather than the
-                // malformed-argument refusal a `versionId` PARAMETER earns.
+                // anything, so the reference the header carries names no source object —
+                // which S3 reports against that ARGUMENT, in the one sentence it words for a
+                // version id that is not one, with the header and the offending token in the
+                // pair beside it ([`crate::scaffolded::Scaffolded::invalid_copy_source_version`],
+                // the one seam both copies answer this value through).
                 if !crate::state::version_id_is_well_formed(version_id) {
-                    return Err(crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_REQUEST_CODE,
-                        crate::state::INVALID_REQUEST_STATUS,
-                        crate::state::COPY_SOURCE_INVALID_VERSION_MESSAGE,
+                    return Err(crate::scaffolded::Scaffolded::invalid_copy_source_version(
+                        version_id,
                     ));
                 }
                 // A `versionId` naming no version the source bucket holds is

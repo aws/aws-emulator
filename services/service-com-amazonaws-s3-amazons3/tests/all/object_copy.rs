@@ -1103,13 +1103,12 @@ async fn a_copy_the_emulator_cannot_serve_is_refused_with_the_code_s3_answers() 
             destination_key: "copies/malformed-version.csv",
             copy_source: "copy-refusal-origin/source.csv?versionId=no-such-version",
             headers: Vec::new(),
-            // The version QUALIFIES the source reference rather than addressing the
-            // resource the request is about, so what S3 reports is that the request itself
-            // is not one it can serve — see
-            // `state::COPY_SOURCE_INVALID_VERSION_MESSAGE`, and
-            // `super::copy_source_header_envelopes` for the sentence.
+            // A token that is no version id names no version of anything, so the reference
+            // the header carries names no source object: a bad ARGUMENT of that header, with
+            // the token the envelope echoes — see
+            // `super::copy_source_header_envelopes` for the sentence and the pair.
             status: 400,
-            code: "InvalidRequest",
+            code: "InvalidArgument",
         },
         RefusalRow {
             case: "a copy source naming no bucket at all",

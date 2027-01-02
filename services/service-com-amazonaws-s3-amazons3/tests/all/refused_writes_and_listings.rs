@@ -555,8 +555,10 @@ async fn a_parts_list_outside_the_published_schema_is_refused() {
         .expect("a part upload must report an ETag header");
 
     // Rows spanning the families of fault this document can carry: an element the schema
-    // declares nowhere, a single member of a part named twice, and a root naming another
-    // container of this API.
+    // declares nowhere, a single member of a part named twice, and a part misnested inside
+    // another part. The CONTAINER's own name is not one of them — S3 reads this payload under
+    // whatever name the document spells its root with, which
+    // [`super::request_document_root_elements`] pins.
     let documents: [(&str, String); 3] = [
         (
             "a part naming an element the schema does not declare",
@@ -573,10 +575,10 @@ async fn a_parts_list_outside_the_published_schema_is_refused() {
             ),
         ),
         (
-            "a list whose root names another container",
+            "a part misnested inside another part",
             format!(
-                "<CompletedMultipartUpload><Part><PartNumber>1</PartNumber><ETag>{etag}</ETag>\
-                 </Part></CompletedMultipartUpload>"
+                "<CompleteMultipartUpload><Part><Part><PartNumber>1</PartNumber>\
+                 <ETag>{etag}</ETag></Part></Part></CompleteMultipartUpload>"
             ),
         ),
     ];

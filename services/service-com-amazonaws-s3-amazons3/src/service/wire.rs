@@ -3753,13 +3753,32 @@ pub(crate) const METADATA_REQUEST_REFUSAL_STATUS: u16 = 404;
     /// response carries representation metadata for a body it does not send is a fact of the
     /// METHOD.
     static ANSWERING_HEAD_REQUEST: ::std::cell::Cell<bool> = const { ::std::cell::Cell::new(false) };
+
+    /// The HTTP method the request this thread is answering was made with, as it spelled it.
+    ///
+    /// The same request-scoped note, kept as the VERB rather than as one question about it,
+    /// because a refusal of the class HTTP itself defines a status for has to NAME the method
+    /// it refused: S3's `MethodNotAllowed` document carries a `<Method>`, and the refusal an
+    /// ACL naming an email grantee earns is made where the ACL is judged — a shared validator
+    /// handed the grants and not the request (`crate::state::AclRejection`) — so this is where
+    /// that answer reads the verb from. Recorded for EVERY request this service deserializes,
+    /// so the verb a refusal names is always its own request's.
+    static REQUEST_METHOD: ::std::cell::RefCell<Option<String>> =
+        const { ::std::cell::RefCell::new(None) };
+}
+
+/// The HTTP method the request this thread is answering was made with, or `None` when nothing
+/// recorded one — see [`REQUEST_METHOD`].
+pub(crate) fn request_method() -> Option<String> {
+    REQUEST_METHOD.with(|method| method.borrow().clone())
 }
 
 /// Record whether the request now being read asked for its target's metadata alone — see
-/// [`ANSWERING_HEAD_REQUEST`].
+/// [`ANSWERING_HEAD_REQUEST`] — and the verb it was made with, see [`REQUEST_METHOD`].
 fn remember_request_method(method: &str) {
     let head = method.eq_ignore_ascii_case(HEAD_REQUEST_METHOD);
     ANSWERING_HEAD_REQUEST.with(|slot| slot.set(head));
+    REQUEST_METHOD.with(|slot| *slot.borrow_mut() = Some(method.to_string()));
 }
 
 /// Whether the response now being serialized answers a `HEAD`.

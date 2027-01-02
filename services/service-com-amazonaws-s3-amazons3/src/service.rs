@@ -1072,6 +1072,17 @@ fn s3_refusal(violation: &Violation) -> Refused {
             message: crate::state::MISSING_REQUEST_BODY_MESSAGE.to_string(),
         };
     }
+    // And a body that is no XML DOCUMENT at all — bytes the grammar does not admit, or a
+    // character the XML character set does not hold ([`violation_is_about_the_document_itself`])
+    // — is reported against the DOCUMENT, ahead of any sentence S3 publishes for one FIELD of
+    // it: nothing was read out of such a body, so no field of it was refused and a sentence
+    // about one would tell the caller to change a value it never sent. WHICH refusal that is
+    // belongs to the API FAMILY the payload is part of, exactly as it does for a document the
+    // codec could build nothing from ([`unreadable_body_refusal`]).
+    if violation_is_in_request_document(violation) && violation_is_about_the_document_itself(violation)
+    {
+        return unreadable_body_refusal(violation);
+    }
     if let Some(published) = published_refusal(violation) {
         return published;
     }
@@ -1086,6 +1097,41 @@ fn s3_refusal(violation: &Violation) -> Refused {
         message: violation.message(),
     }
 }
+
+/// The refusal the API FAMILY of the document `violation` is about answers a body it could read
+/// NOTHING out of with: the code and the fixed sentence that family publishes, chosen from the
+/// input member the document arrived on.
+///
+/// The same three answers the wrapper in front of an operation gives a document its published
+/// schema cannot read ([`readable_document::unreadable_document_refusal`], which is the catalog
+/// keyed by OPERATION): the two ACL writes answer the ACL that did not validate, the
+/// metadata-configuration family answers its own terse `InvalidRequest` for every request it
+/// cannot carry out as given, and every other payload answers the schema refusal. Keyed by the
+/// MEMBER here because that is what a boundary violation names; the two catalogs are about one
+/// document each, so a payload cannot be answered one way by the wrapper and another way here.
+fn unreadable_body_refusal(violation: &Violation) -> Refused {
+    let member = violation.path.split('.').next().unwrap_or_default();
+    let unreadable = if METADATA_CONFIGURATION_DOCUMENTS.contains(&member) {
+        readable_document::TERSE_REFUSAL
+    } else if ACL_DOCUMENT_MEMBERS.contains(&member) {
+        readable_document::ACL_REFUSAL
+    } else {
+        readable_document::SCHEMA_REFUSAL
+    };
+    Refused {
+        code: unreadable.code.to_string(),
+        message: unreadable.message.to_string(),
+    }
+}
+
+/// The input member that carries an `AccessControlPolicy` document: the payload of the two
+/// writes that replace a resource's access control list, which the model binds under one name
+/// (`smithy_query(query="operation",operation="PutBucketAcl,PutObjectAcl")` reports
+/// `AccessControlPolicy` as the `@httpPayload` of each).
+///
+/// The member-keyed counterpart of [`readable_document::ACL_DOCUMENT_CALLS`], which names the
+/// same two calls.
+const ACL_DOCUMENT_MEMBERS: [&str; 1] = ["accessControlPolicy"];
 
 /// The input members that carry a document of the S3 METADATA CONFIGURATION family: the
 /// `MetadataConfiguration` a create settles a configuration with and the three table documents

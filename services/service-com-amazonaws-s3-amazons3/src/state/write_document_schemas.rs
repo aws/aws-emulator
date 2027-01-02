@@ -222,12 +222,17 @@ const TAGGING_DOCUMENT: DocumentSchema = DocumentSchema {
 /// [`encryption_document_is_malformed`] answers for the default-encryption document, over the
 /// schema both tag-set writes publish.
 ///
-/// Whether S3 would refuse the tag-set `document` for its SHAPE — the question
-/// [`encryption_document_is_malformed`] answers for the default-encryption document, over the
-/// schema both tag-set writes publish.
+/// The CONTENTS are what is judged: the tag-set container's own NAME is not part of what this
+/// payload's schema states, so a body whose root element names something else still states the
+/// tag set its children spell and S3 carries the write out (recorded behaviour, for both tag-set
+/// writes). Walked by [`document_contents_fault`] for that reason, where a document whose
+/// container S3 does name is walked by [`document_fault`]; everything else about the document —
+/// an element the schema does not declare where it arrived, a member of a tag named twice, a tag
+/// naming none of the key or value it owes, and bytes no XML reader can walk — is judged exactly
+/// as it is for every other document of this service.
 #[must_use]
 pub fn tagging_document_is_malformed(document: &[u8]) -> bool {
-    document_fault(&TAGGING_DOCUMENT, document).is_some()
+    document_contents_fault(&TAGGING_DOCUMENT, document).is_some()
 }
 
 /// Every element the published `Retention` schema declares, with the elements each one may

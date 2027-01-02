@@ -346,7 +346,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::invalid_argument(
                 header,
                 Some(&value),
-                crate::state::unsupported_read_encryption_message(header),
+                crate::state::unsupported_request_header_message(header),
+            ));
+        }
+
+        // And the same for a header that names something about the stored OBJECT which this
+        // write is not the write of: the website redirect is the object's own, chosen by the
+        // writes that create one — the initiation among them — and `UploadPart` binds no
+        // member for it, so a part write carrying it asks for a redirect no part could record.
+        // Refused for the header, through the catalog and the envelope beside the one above
+        // ([`crate::state::unsupported_part_write_header`]), and in the same place for the same
+        // reason.
+        if let Some((header, value)) = crate::state::unsupported_part_write_header(ctx.parts()) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                header,
+                Some(&value),
+                crate::state::unsupported_request_header_message(header),
             ));
         }
 

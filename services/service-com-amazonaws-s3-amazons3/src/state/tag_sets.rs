@@ -317,11 +317,13 @@ pub const TAG_REJECTION_STATUS: u16 = 400;
 /// reporting the first restriction it breaks.
 ///
 /// ONE rule for every tag set S3 holds: the count against the resource's own published
-/// maximum, then each key and value against the character bounds every tag set shares, then
-/// each key against the prefix AWS keeps for the tags it generates itself
-/// ([`RESERVED_TAG_KEY_PREFIX`]), and the key-uniqueness the set itself has. The count is
-/// checked before the per-tag rules so an enormous set is refused for what it is rather than
-/// for whichever of its tags happens to come first, and a key's own bounds are checked
+/// maximum and the key-uniqueness the set itself has, then each key and value against the
+/// character bounds every tag set shares, then each key against the prefix AWS keeps for the
+/// tags it generates itself
+/// ([`RESERVED_TAG_KEY_PREFIX`]). The restrictions on the SET are checked before the per-tag
+/// rules so an enormous set, and one that names a key twice, are refused for what they are
+/// rather than for whichever of their tags happens to come first, and a key's own bounds are
+/// checked
 /// before the reservation so the key the refusal NAMES is one within those bounds.
 ///
 /// The reservation is the one rule of the set that depends on WHO stated the key: a tag in
@@ -359,7 +361,22 @@ pub fn validate_tag_set(
     if tags.len() > limits.max_tags {
         return refuse_set(TagSetRejectionCause::TooManyTags { count: tags.len() });
     }
-    let mut seen: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    // The set's own KEY UNIQUENESS, judged with the count and ahead of the per-tag rules: a
+    // mapping from key to value cannot name one key twice, so a set that does is not a tag set
+    // at all whatever any of its tags carries — which is why it is refused before the
+    // restrictions an individual key or value breaks (recorded behaviour: a set naming one key
+    // twice is refused for the duplicate even where that key is one a requester may not write).
+    // The key the refusal NAMES is the duplicated one, carried in the error document's own
+    // member ([`TagSetRejection::tag_key`]).
+    let mut named: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    if let Some(duplicated) = tags.iter().find(|tag| !named.insert(tag.key.as_str())) {
+        return refuse_tag(
+            TagSetRejectionCause::DuplicateKey {
+                key: duplicated.key.clone(),
+            },
+            duplicated,
+        );
+    }
     for tag in tags {
         if tag.key.is_empty() {
             return refuse_tag(TagSetRejectionCause::EmptyKey, tag);
@@ -413,14 +430,6 @@ pub fn validate_tag_set(
                 TagSetRejectionCause::DisallowedCharacter {
                     field: TAG_VALUE_FIELD,
                     character,
-                },
-                tag,
-            );
-        }
-        if !seen.insert(tag.key.as_str()) {
-            return refuse_tag(
-                TagSetRejectionCause::DuplicateKey {
-                    key: tag.key.clone(),
                 },
                 tag,
             );
