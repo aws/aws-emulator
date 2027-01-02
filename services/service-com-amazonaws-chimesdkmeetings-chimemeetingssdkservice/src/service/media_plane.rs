@@ -6,9 +6,9 @@
 //! `MediaPlacement` is "A set of endpoints used by clients to connect to the media service
 //! group for an Amazon Chime SDK meeting"
 //! (`smithy_query(query="shape",shape="MediaPlacement")`), so every member of it is an
-//! address a client is INVITED to open a session on — and each of them is composed on the
-//! address this emulator was REACHED at ([`crate::state::media_placement`]), because an
-//! address under another party's domain, or on a port this deployment is not reached at, would
+//! address a client is INVITED to open a session on — and each of them is composed on an
+//! address this process ACCEPTS A CONNECTION at ([`crate::state::media_placement`]), because an
+//! address under another party's domain, or on a port this process does not accept on, would
 //! send the client, holding this emulator's join token, off this emulator entirely. An address
 //! this service publishes therefore arrives HERE, and nothing
 //! else of this emulator can place such a request: it names no modelled operation of any
@@ -54,8 +54,8 @@
 //! plane published, so a client that dials what `CreateMeeting` handed it learns which of
 //! those four situations it is in instead of a transport error.
 //!
-//! WHERE it is answered is this emulator's own front door — the address the caller that read
-//! the meeting reached it at, which is the address published to it
+//! WHERE it is answered is this emulator's own front door — the socket this process accepts
+//! connections on, which is the address published to every caller
 //! ([`crate::state::announced_authority`]) — whose requests are dispatched through the router,
 //! and so through the two seams above, whatever fields they carry. The crate's own suites
 //! drive that path on a socket as well as in process (`tests/all/meeting_projection.rs` and

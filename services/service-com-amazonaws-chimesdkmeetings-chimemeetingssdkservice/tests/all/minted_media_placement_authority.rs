@@ -7,14 +7,14 @@
 //! request signed for the `chime` signing name — so what is asserted is what an AWS SDK
 //! client would see, not an internal return value.
 //!
-//! The rule under test: every member of a meeting's `MediaPlacement` is an address on the
-//! `host[:port]` this emulator was REACHED at by the request being answered — the endpoint
-//! of this emulator's own the request addressed, else the address this process reports it is
-//! served at for a caller that addressed one of AWS's own hosts instead. A client dials these
-//! values as given, so the authority has to be the one it is already talking to: a deployment
-//! reached through a port mapping or a forwarding front end answers nowhere else. What is a
-//! function of the meeting alone is the rest of each value — its scheme, its path and its
-//! query — so two addressings of one meeting differ in their authority and in nothing else.
+//! The rule under test: every member of a meeting's `MediaPlacement` is an address this
+//! process ACCEPTS A CONNECTION at — the socket it is served on, or a spelling of that same
+//! socket the request itself carried (the same port, on a host its listeners answer) — and
+//! never an address the request merely states about itself. A client dials these values as
+//! given, so a member composed on a port nothing of this process binds opens no session at
+//! all. What is a function of the meeting alone is the rest of each value — its scheme, its
+//! path and its query — so two addressings of one meeting differ in their authority and in
+//! nothing else.
 //!
 //! What `meeting_projection.rs` pins is the FORM of each member and that the addresses are
 //! SERVED; what is pinned here is that the MINT itself — the one place both creates build the
@@ -24,9 +24,10 @@
 //!
 //! The table spans what the rule generalises over: the base this emulator reports it is
 //! served at (none at all, a loopback address with a port, an IPv6 literal with a port, a
-//! name with a port), the address the request reached this emulator at (a loopback address, a
-//! loopback name, an IPv6 literal, one of AWS's own hostnames, none at all), and which of the
-//! two operations that mint a meeting was used.
+//! name with a port), the address the request states about itself (the socket this process
+//! accepts on, another spelling of it, a port nothing of this process binds, an IPv6 literal
+//! of another interface, one of AWS's own hostnames, none at all), and which of the two
+//! operations that mint a meeting was used.
 
 use std::sync::Arc;
 
@@ -161,7 +162,9 @@ struct Addressed {
     /// The host the request was addressed by, or `None` for an SDK client that names only
     /// this service's published endpoint on the request URI.
     host: Option<&'static str>,
-    /// The authority every member of the answer must name.
+    /// The authority every member of the answer must name: an address this process accepts a
+    /// connection at, which is the one it is served on unless the request itself named that
+    /// same socket.
     authority: &'static str,
 }
 
@@ -189,16 +192,16 @@ fn cases() -> Vec<Case> {
             minter: Minter::CreateMeeting,
             created_by: Addressed {
                 host: Some("127.0.0.1:40305"),
-                authority: "127.0.0.1:40305",
+                // An emulator served on no port accepts a connection nowhere, so no address a
+                // request states about itself is a socket of this process either: the one
+                // base such a deployment has is announced.
+                authority: "emulator.invalid",
             },
             read_by: &[
                 Addressed {
                     host: Some("127.0.0.1:40305"),
-                    authority: "127.0.0.1:40305",
+                    authority: "emulator.invalid",
                 },
-                // A caller that resolves AWS's own hosts states no address of this
-                // emulator's, and an unserved emulator reports no port of its own either, so
-                // the one base such a deployment has is announced.
                 Addressed {
                     host: Some("meetings-chime.eu-west-1.amazonaws.com"),
                     authority: "emulator.invalid",
@@ -220,7 +223,7 @@ fn cases() -> Vec<Case> {
             read_by: &[
                 Addressed {
                     host: Some("localhost:9297"),
-                    authority: "localhost:9297",
+                    authority: "emulator.invalid",
                 },
                 Addressed {
                     host: None,
@@ -237,9 +240,17 @@ fn cases() -> Vec<Case> {
                 authority: "127.0.0.1:40305",
             },
             read_by: &[
+                // The same socket under the name RFC 6761 reserves for that interface: this
+                // process answers there, so the reader is handed the address it is talking to.
+                Addressed {
+                    host: Some("localhost:40305"),
+                    authority: "localhost:40305",
+                },
+                // A port nothing of this process binds — what a replayed or proxied request
+                // states about itself — leaves the socket this process is served on standing.
                 Addressed {
                     host: Some("127.0.0.1:9297"),
-                    authority: "127.0.0.1:9297",
+                    authority: "127.0.0.1:40305",
                 },
                 Addressed {
                     host: Some("meetings-chime.eu-west-1.amazonaws.com"),
@@ -247,7 +258,7 @@ fn cases() -> Vec<Case> {
                 },
                 Addressed {
                     host: Some("[::1]:9443"),
-                    authority: "[::1]:9443",
+                    authority: "127.0.0.1:40305",
                 },
                 Addressed {
                     host: None,
@@ -261,12 +272,12 @@ fn cases() -> Vec<Case> {
             minter: Minter::CreateMeetingWithAttendees,
             created_by: Addressed {
                 host: Some("localhost:9297"),
-                authority: "localhost:9297",
+                authority: "127.0.0.1:40305",
             },
             read_by: &[
                 Addressed {
                     host: Some("localhost:9297"),
-                    authority: "localhost:9297",
+                    authority: "127.0.0.1:40305",
                 },
                 Addressed {
                     host: None,
@@ -279,8 +290,10 @@ fn cases() -> Vec<Case> {
             served_at: Some("https://[::1]:9443"),
             minter: Minter::CreateMeeting,
             created_by: Addressed {
+                // An address of an interface this process does not answer on, at the port it
+                // is served at: the host is as much of an address as the port is.
                 host: Some("[fe80::1]:9443"),
-                authority: "[fe80::1]:9443",
+                authority: "[::1]:9443",
             },
             read_by: &[
                 Addressed {
@@ -298,6 +311,8 @@ fn cases() -> Vec<Case> {
             served_at: Some("https://emulator.test:8443"),
             minter: Minter::CreateMeetingWithAttendees,
             created_by: Addressed {
+                // The loopback interface at the port this process is served on: an address
+                // its listeners answer, so it is announced as reached.
                 host: Some("127.0.0.1:8443"),
                 authority: "127.0.0.1:8443",
             },
@@ -349,16 +364,16 @@ fn member_without_its_authority(case: &str, member: &str, value: &str) -> String
     value.replacen(&authority, "<authority>", 1)
 }
 
-/// Every member of `placement` names `authority`, which is the address this caller reached
-/// this emulator at.
+/// Every member of `placement` names `authority`, which is the address this process accepts a
+/// connection at for this addressing.
 fn assert_announced_on(case: &str, placement: &Value, authority: &str) {
     for member in MEDIA_PLACEMENT_MEMBERS {
         let value = string_member(placement, member);
         let announced = announced_authority_of(case, member, &value);
         assert_eq!(
             announced, authority,
-            "case {case:?}: expected {member} to name the address this caller reached this \
-             emulator at ({authority:?}), got authority {announced:?} in {value:?}"
+            "case {case:?}: expected {member} to name an address this process accepts a \
+             connection at ({authority:?}), got authority {announced:?} in {value:?}"
         );
     }
 }
@@ -379,12 +394,12 @@ fn assert_same_endpoints(case: &str, placement: &Value, announced: &Value) {
     }
 }
 
-/// The rule: a minted meeting's `MediaPlacement` is composed on the address the request
-/// being answered reached this emulator at, so the create, a replay of that create and every
-/// read are each told the address they are already talking to — with the scheme, path and
-/// query of every member unchanged.
+/// The rule: a minted meeting's `MediaPlacement` is composed on an address this process
+/// accepts a connection at, so the create, a replay of that create and every read each name a
+/// socket this emulator answers on — with the scheme, path and query of every member
+/// unchanged.
 #[tokio::test]
-async fn a_minted_meetings_endpoints_name_the_address_each_caller_reached() {
+async fn a_minted_meetings_endpoints_name_a_socket_this_process_accepts_on() {
     for (index, case) in cases().into_iter().enumerate() {
         let Case {
             name,
@@ -420,7 +435,8 @@ async fn a_minted_meetings_endpoints_name_the_address_each_caller_reached() {
         );
 
         // The same create REPLAYED, and the meeting READ, each through an addressing of its
-        // own: every one of them is told the address IT reached, on the same endpoints.
+        // own: every one of them is told a socket this process answers on, on the same
+        // endpoints.
         for addressed in read_by {
             let replay_case = format!("{name} (replayed, addressed by {:?})", addressed.host);
             let replayed = emulator

@@ -1536,6 +1536,68 @@ pub fn announced_bound_emulator_authority(
     )
 }
 
+/// [`announced_emulator_authority`] for an address a client OPENS A CONNECTION ON — a session
+/// endpoint a media, signalling or streaming client dials — where what the request states about
+/// where it was dialled is taken only when this process ACCEPTS A CONNECTION there
+/// ([`accepts_a_connection_at`]), and otherwise the address this process is SERVED at stands.
+///
+/// The reading above takes the address the request states about itself ahead of the served one,
+/// because a client configured with one local endpoint resolves nothing else. That is the right
+/// answer for a value such a client merely READS — a URL it fetches over the connection it
+/// already has — and the wrong one for a value it DIALS: a `Host` is a string the client wrote,
+/// while the connection that carried it arrived on the port this process bound, so a stated
+/// address naming any other port names a socket nothing here accepts on, and every session
+/// opened on it fails at the transport instead of anywhere this emulator can answer. A
+/// forwarded or replayed request is where the two diverge, and it is exactly the request whose
+/// stated address is stale.
+///
+/// So this reading keeps the served address unless the stated one is an address this process
+/// answers at — its own port, on a host its listeners are bound on — which is what lets a client
+/// that reached a WILDCARD bind from another machine, or that dialled the loopback interface by
+/// name, be announced the address it is already talking to rather than a spelling of it that
+/// resolves somewhere else. An emulator served on no port at all ACCEPTS NOWHERE, so the base it
+/// reports for itself is what stands, a host nothing resolves.
+///
+/// [`announced_bound_emulator_authority`] narrows the same first leg by HOST alone, for a stored
+/// address handed to a later caller; this reading narrows it by the whole address, because what
+/// it composes is dialled.
+#[must_use]
+pub fn announced_accepting_emulator_authority(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
+    let served = served_endpoint_authority(served_base);
+    let reached = reached_emulator_endpoint_of_parts(parts).filter(|reached| {
+        served
+            .as_deref()
+            .is_some_and(|served| accepts_a_connection_at(reached, served))
+    });
+    reached
+        .or(served)
+        .unwrap_or_else(|| url_authority(served_base).trim_end_matches('/').to_string())
+}
+
+/// Whether this process ACCEPTS A CONNECTION at `authority`, given the address it is SERVED at
+/// (`served`, the authority [`served_endpoint_authority`] reads) — the reading behind
+/// [`announced_accepting_emulator_authority`], and the one to ask of any address this emulator
+/// is about to announce for a client to dial.
+///
+/// Both halves of the address have to hold, because both are dialled:
+///
+/// * the PORT is the one this process is served at, since a socket answers on the port it bound
+///   and on no other — an authority naming another port, or naming none where this process is
+///   served at one, names a socket nothing here accepts on;
+/// * the HOST is one this process answers to: the host it is served at itself, or any host
+///   naming the interface its listeners are bound on ([`host_names_the_bound_interface`]) —
+///   the loopback interface by any of its spellings, the address an operator bound, or any host
+///   at all under a wildcard bind, where the operator exposed the port deliberately.
+#[must_use]
+pub fn accepts_a_connection_at(authority: &str, served: &str) -> bool {
+    addressed_port(Some(authority)) == addressed_port(Some(served))
+        && (host_only(authority).eq_ignore_ascii_case(host_only(served))
+            || host_names_the_bound_interface(authority))
+}
+
 /// The two readings above over what a request says about where the client reached this
 /// emulator, so the composition behind both is stated once: `forwarded` is the endpoint a
 /// forwarding FRONT END states the client dialled, `stated` the one the request states about
@@ -3265,6 +3327,153 @@ mod tests {
                 "case {case:?} (served at {served:?}, carrying {headers:?}): expected \
                  {expected:?}, got {announced:?}"
             );
+        }
+    }
+
+    /// RULE: an address announced for a client to OPEN A CONNECTION on carries an address this
+    /// process accepts a connection at — the port it is served at, on a host its listeners
+    /// answer — so what a request states about where it was dialled is taken only where this
+    /// process answers there, and the served address stands for every other request.
+    #[test]
+    fn an_accepting_announced_authority_is_one_this_process_answers_on() {
+        /// The base the rows' process is served at, and so the only port it accepts on.
+        const SERVED: &str = "https://127.0.0.1:46365";
+
+        /// One row: what it is about, the headers the request carries, whether the row's
+        /// process is served at [`SERVED`], and the authority an announced session address
+        /// carries.
+        type AcceptingRow = (
+            &'static str,
+            &'static [(&'static str, &'static str)],
+            bool,
+            &'static str,
+        );
+
+        // The rows differ along what the request states about where it arrived: nothing, the
+        // very socket this process accepts on (as a literal, as the name RFC 6761 reserves for
+        // that interface, and bracketed IPv6), a port nothing here binds (the replayed or
+        // proxied request, stated about itself and stated by a front end), the socket stated by
+        // a front end, one of AWS's own hosts (plain and dialled at another port), an address
+        // of an interface this process does not answer on, a value that is no host — crossed
+        // with a process served at no address at all, which accepts nowhere.
+        let rows: &[AcceptingRow] = &[
+            ("no address of this emulator stated", &[], true, "127.0.0.1:46365"),
+            (
+                "the socket the client dialled",
+                &[("host", "127.0.0.1:46365")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "the name RFC 6761 reserves for that interface, at that port",
+                &[("host", "localhost:46365")],
+                true,
+                "localhost:46365",
+            ),
+            (
+                "the bracketed IPv6 loopback at that port",
+                &[("host", "[::1]:46365")],
+                true,
+                "[::1]:46365",
+            ),
+            (
+                // The replayed or proxied request: the address it states about itself is one
+                // nothing of this process accepts on, so a session opened there opens nothing.
+                "a port nothing of this process binds",
+                &[("host", "127.0.0.1:37623")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "the loopback name at a port nothing of this process binds",
+                &[("host", "localhost:37623")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "no port at all, where this process is served at one",
+                &[("host", "localhost")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a front end stating a front door nothing of this process accepts on",
+                &[("host", "127.0.0.1:46365"), ("x-forwarded-host", "localhost:8443")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a front end stating the very socket this process accepts on",
+                &[("host", "127.0.0.1:46365"), ("x-forwarded-host", "localhost:46365")],
+                true,
+                "localhost:46365",
+            ),
+            (
+                "one of AWS's own hosts",
+                &[("host", "chime.us-east-1.amazonaws.com")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "one of AWS's own hosts dialled at a port nothing of this process binds",
+                &[("host", "chime.us-east-1.amazonaws.com:37623")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "an address of an interface this process does not answer on",
+                &[("host", "10.0.0.7:46365")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a stated value that is no host",
+                &[("host", "not a host")],
+                true,
+                "127.0.0.1:46365",
+            ),
+            (
+                "a process served at no address, stating a socket of its own",
+                &[("host", "127.0.0.1:37623")],
+                false,
+                "emulator.invalid",
+            ),
+            (
+                "a process served at no address, stating one of AWS's own hosts",
+                &[("host", "chime.us-east-1.amazonaws.com")],
+                false,
+                "emulator.invalid",
+            ),
+        ];
+        for (case, headers, is_served, expected) in rows {
+            let served = match *is_served {
+                true => SERVED,
+                false => ::smithy_server_runtime::UNSERVED_URL_BASE,
+            };
+            let mut builder = ::http::Request::builder().uri("/v1/resource");
+            for (name, value) in *headers {
+                builder = builder.header(*name, *value);
+            }
+            let (parts, ()) = builder
+                .body(())
+                .expect("the row is a well-formed request")
+                .into_parts();
+            let announced = announced_accepting_emulator_authority(&parts, served);
+            assert_eq!(
+                announced.as_str(),
+                *expected,
+                "case {case:?} (served at {served:?}, carrying {headers:?}): expected \
+                 {expected:?}, got {announced:?}"
+            );
+            // The invariant behind every row: an announced session address is one this process
+            // accepts a connection at, which for a served process means its own port.
+            if *is_served {
+                assert!(
+                    accepts_a_connection_at(&announced, url_authority(served)),
+                    "case {case:?}: expected the announced {announced:?} to be an address this \
+                     process accepts a connection at (served at {served:?})"
+                );
+            }
         }
     }
 

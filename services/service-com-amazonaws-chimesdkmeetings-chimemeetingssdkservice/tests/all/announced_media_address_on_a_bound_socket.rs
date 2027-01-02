@@ -1,32 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The `MediaPlacement` a meeting announces, read off an emulator that is SERVED ON A REAL
-//! SOCKET whose address is NOT the base this process reports for itself — and then DIALLED
-//! at the address it announced.
+//! SOCKET — and then DIALLED at the address it announced, whatever the request that asked for
+//! it stated about where it was sent.
 //!
-//! The RULE asserted here: every member of an announced `MediaPlacement` carries the
-//! `host[:port]` the request being answered REACHED this emulator at — what a forwarding
-//! front end states its client dialled it at, else the address the request states about
-//! itself — and otherwise, for a caller that addressed one of AWS's own endpoint hosts and so
-//! stated no address of this emulator, the base this process reports it is served at. A
-//! client does exactly one thing with these values: it dials them, so an address composed on
-//! a port this deployment is not reached at opens no session at all.
+//! The RULE asserted here: every member of an announced `MediaPlacement` carries a
+//! `host[:port]` this process ACCEPTS A CONNECTION at — the socket it is served on, or a
+//! spelling of that same socket the request itself carried — and never an address the request
+//! merely states about itself. A client does exactly one thing with these values: it dials
+//! them, so an address composed on a port nothing of this process binds opens no session at
+//! all.
 //!
 //! What this suite adds to the in-process cover of the same rule
 //! (`minted_media_placement_authority.rs`, over the addressings a call can carry and the bases
-//! a process can be served at) is the one thing in-process dispatch cannot show: the base this
-//! process reports for itself and the socket a client actually reaches are DIFFERENT here —
-//! which is what a port mapping or a forwarding front end in front of this process makes them
-//! — so a member composed on the reported base names a port nothing on this machine accepts,
-//! and the assertion fails at the CONNECTION rather than at a comparison of text. The port the
-//! socket is served on is the one the operating system assigned this process, not a base a
-//! test wrote.
+//! a process can be served at) is the one thing in-process dispatch cannot show: the announced
+//! address is DIALLED here, on a socket the operating system assigned this process, so every
+//! row's assertion is made at the CONNECTION rather than at a comparison of text. A row whose
+//! request states some other address — a replayed or proxied request, or a front end's
+//! statement — is the case the announcement must not follow, because nothing of this process
+//! answers there.
 //!
-//! The rows differ along how the client reaches the socket: its own address, the loopback NAME
-//! a resolver answers with that interface, a front end that re-addresses the request while
-//! stating the address its own client dialled, and one of AWS's own endpoint hosts (which
-//! states no address of this emulator at all, so the reported base stands and nothing is
-//! dialled). Nothing here waits a span out: every step is a call this suite makes.
+//! The rows differ along what the request states about where it was dialled: the socket's own
+//! address, the loopback NAME a resolver answers with that interface, a port nothing of this
+//! process binds, a front end stating an address of its own, and one of AWS's own endpoint
+//! hosts. Nothing here waits a span out: every step is a call this suite makes.
 
 use std::sync::Arc;
 
@@ -43,12 +40,12 @@ const SIGNED_FOR_CHIME: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDTESTCHIME/20260101/us-east-1/chime/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
-/// The port the base this process REPORTS for itself names: the emulator's own documented
-/// default data port, which is below the range the operating system assigns an ephemeral
-/// listener (Linux's `ip_local_port_range`, 32768 upwards), so it can never be the socket
-/// bound here. It is deliberately not the socket a client reaches, which is what a deployment
-/// behind a port mapping or a forwarding front end looks like from inside this process.
-const REPORTED_PORT: u16 = 9297;
+/// A port nothing of this process binds, which the rows that state an address of their own
+/// carry: the emulator's own documented default data port, which is below the range the
+/// operating system assigns an ephemeral listener (Linux's `ip_local_port_range`, 32768
+/// upwards), so it can never be the socket bound here. A request stating it is what a replayed
+/// or proxied request looks like from inside this process.
+const UNBOUND_PORT: u16 = 9297;
 
 /// The header a forwarding front end states the host its client dialled it at in.
 const FORWARDED_HOST: &str = "x-forwarded-host";
@@ -234,13 +231,12 @@ fn announced_authority_of(case: &str, member: &str, value: &str) -> String {
 }
 
 /// This service over one engine, SERVED on a socket the operating system assigns, with the
-/// base this process REPORTS for itself naming another port entirely.
+/// base this process reports for itself naming that same socket — which is what the long-lived
+/// serve path does, announcing the POST-BIND address its data listener accepted on
+/// (`emulator_server::EmulatorService::serving_at`).
 ///
-/// The long-lived serve path hands the router the base it is published at when it binds
-/// (`emulator_server::EmulatorService::serving_at`); here that base is set to a port nothing
-/// binds, which is what this process is told it is served at when a mapping or a front end
-/// stands in front of it. Returns the port the socket really accepts on, and the router, which
-/// the caller keeps alive for as long as the socket is to answer.
+/// Returns the port the socket really accepts on, and the router, which the caller keeps alive
+/// for as long as the socket is to answer.
 async fn served_on_a_socket() -> (u16, MultiServiceRouter) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
@@ -253,30 +249,28 @@ async fn served_on_a_socket() -> (u16, MultiServiceRouter) {
         .and_then(|port| port.parse().ok())
         .unwrap_or_else(|| panic!("setup: an endpoint with a port, got {endpoint:?}"));
     assert_ne!(
-        port, REPORTED_PORT,
-        "setup: the socket must differ from the port this process reports for itself"
+        port, UNBOUND_PORT,
+        "setup: the port the rows state about themselves must be one nothing here binds"
     );
     served.set_url_base(
-        smithy_server_runtime::EndpointUrl::parse(&format!("https://127.0.0.1:{REPORTED_PORT}"))
+        smithy_server_runtime::EndpointUrl::parse(&format!("https://127.0.0.1:{port}"))
             .expect("a base URL the router accepts"),
     );
     (port, served)
 }
 
-/// One row: how the client reaches the socket, the authority every announced member must then
-/// name, and whether that authority is one this process can dial back.
+/// One row: what the request states about where it was dialled, and the authority every
+/// announced member must then name — which every row dials, because every row's answer is an
+/// address this process accepts a connection at.
 struct Row {
     case: &'static str,
-    /// The `Host` the request carries, with `{port}` standing for the port bound here.
+    /// The `Host` the request carries, with `{port}` standing for the port bound here and
+    /// `{unbound}` for a port nothing here binds.
     host: &'static str,
     /// What a front end states about the address its client dialled it at, if anything.
     stated: &'static [(&'static str, &'static str)],
-    /// The authority every member must name, with `{port}` the port bound here and
-    /// `{reported}` the port this process reports for itself.
+    /// The authority every member must name, with the same substitutions.
     announced: &'static str,
-    /// Whether the announced authority names the socket bound here, in which case the
-    /// announced session addresses are DIALLED and must be answered by the media plane.
-    dialable: bool,
 }
 
 const ROWS: &[Row] = &[
@@ -285,50 +279,53 @@ const ROWS: &[Row] = &[
         host: "127.0.0.1:{port}",
         stated: &[],
         announced: "127.0.0.1:{port}",
-        dialable: true,
     },
     Row {
         case: "a client that dialled this socket by its loopback name",
         host: "localhost:{port}",
         stated: &[],
         announced: "localhost:{port}",
-        dialable: true,
     },
     Row {
-        case: "a front end re-addressing the request, stating the address its client dialled",
-        host: "127.0.0.1:{reported}",
-        stated: &[(FORWARDED_HOST, "localhost:{port}")],
-        announced: "localhost:{port}",
-        dialable: true,
+        // A replayed or proxied request: the address it states about itself is one nothing of
+        // this process accepts on, so the socket this process is served on stands.
+        case: "a client stating a port nothing of this process binds",
+        host: "127.0.0.1:{unbound}",
+        stated: &[],
+        announced: "127.0.0.1:{port}",
     },
     Row {
+        // A front end's statement is a statement about where ITS client dialled IT, and this
+        // process accepts no connection there either.
+        case: "a front end stating an address of its own",
+        host: "127.0.0.1:{port}",
+        stated: &[(FORWARDED_HOST, "localhost:{unbound}")],
+        announced: "127.0.0.1:{port}",
+    },
+    Row {
+        // Such a caller states no address of this emulator at all; the socket this process is
+        // served on is what it is handed, as every caller is.
         case: "a caller that resolves AWS's own endpoint hosts",
         host: "meetings-chime.us-east-1.amazonaws.com",
         stated: &[],
-        // Such a caller states no address of this emulator at all, so the base this process
-        // reports for itself stands. It reached this process through a resolution of that
-        // name — a hosts-file entry, a front end answering for it — which this process cannot
-        // see past, so nothing of it is dialled here.
-        announced: "127.0.0.1:{reported}",
-        dialable: false,
+        announced: "127.0.0.1:{port}",
     },
 ];
 
-/// `{port}` and `{reported}` filled in: the socket bound for this run, and the port this
-/// process reports for itself.
+/// `{port}` and `{unbound}` filled in: the socket bound for this run, and a port nothing here
+/// binds.
 fn filled(template: &str, port: u16) -> String {
     template
         .replace("{port}", &port.to_string())
-        .replace("{reported}", &REPORTED_PORT.to_string())
+        .replace("{unbound}", &UNBOUND_PORT.to_string())
 }
 
 /// RULE, end to end over a bound socket: every member of an announced `MediaPlacement` carries
-/// the address the request being answered reached this emulator at — never the port this
-/// process merely reports for itself — and every session address announced on the socket bound
-/// here is ANSWERED there by this service's media plane when its attendee's join token is
-/// presented.
+/// an address this process ACCEPTS A CONNECTION at — never a port a request merely states — and
+/// every session address it announces is ANSWERED there by this service's media plane when its
+/// attendee's join token is presented.
 #[tokio::test]
-async fn every_announced_media_address_names_the_socket_this_process_is_reached_at() {
+async fn every_announced_media_address_names_a_socket_this_process_accepts_on() {
     let (port, _served) = served_on_a_socket().await;
 
     for (index, row) in ROWS.iter().enumerate() {
@@ -369,8 +366,8 @@ async fn every_announced_media_address_names_the_socket_this_process_is_reached_
             let announced = announced_authority_of(case, member, &value);
             assert_eq!(
                 announced, expected,
-                "case {case:?}: expected {member} to name the address this request reached \
-                 this emulator at ({expected:?}), got authority {announced:?} in {value:?}"
+                "case {case:?}: expected {member} to name an address this process accepts a \
+                 connection at ({expected:?}), got authority {announced:?} in {value:?}"
             );
         }
 
@@ -393,12 +390,9 @@ async fn every_announced_media_address_names_the_socket_this_process_is_reached_
             read["Meeting"]["MediaPlacement"]
         );
 
-        if !row.dialable {
-            continue;
-        }
-
-        // What the values are FOR: the attendee dials them. The join token is the credential
-        // the plane authenticates a media session with.
+        // What the values are FOR: the attendee dials them, and every row's announcement is an
+        // address this process accepts a connection at, so every row dials. The join token is
+        // the credential the plane authenticates a media session with.
         let attendee = call_on_the_socket(
             case,
             port,

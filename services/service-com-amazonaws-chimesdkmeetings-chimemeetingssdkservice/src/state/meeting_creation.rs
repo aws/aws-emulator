@@ -158,11 +158,10 @@ pub fn create_meeting(
     let meeting = Meeting {
         // Server-owned: the ARN is DERIVED from the minted id, never taken from the
         // request. `MediaPlacement` is NOT stored: every one of its members is an address
-        // this emulator is REACHED at, which is a property of the request being answered
-        // rather than of the meeting — so the set is composed at projection time
-        // (`StoredMeeting::announced_meeting`) on the address that request carried
-        // (`announced_authority`), and a reader that reached this emulator through a port
-        // mapping or a front end is told an address it can actually dial.
+        // this process ACCEPTS A CONNECTION at, which is a property of the deployment
+        // answering rather than of the meeting — so the set is composed at projection time
+        // (`StoredMeeting::announced_meeting`) on that address (`announced_authority`), so
+        // that every reader is told an address it can actually dial.
         media_placement: None,
         meeting_arn: Some(arn.clone()),
         meeting_id: Some(meeting_id.clone()),
