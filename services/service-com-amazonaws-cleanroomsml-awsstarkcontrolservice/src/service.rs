@@ -25,8 +25,8 @@
 //!   generated routing table. THIS SERVICE takes it for authorization, which Clean Rooms ML
 //!   settles ahead of the handler: a call that names the IAM role this service acts
 //!   as, and carries none, is answered `AccessDeniedException` (403) there (see
-//!   [`role_arn_authorization`]), and so is a call whose own shape is sound and that
-//!   references a resource this endpoint resolves to nothing (see
+//!   [`role_arn_authorization`]), and so is a call that references a resource this
+//!   endpoint resolves to nothing, whatever else its input breaks (see
 //!   [`resource_authorization`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS SERVICE takes it: every clause of its validation report
@@ -59,9 +59,9 @@ use std::sync::Arc;
 /// names no role is an authorization failure, not a validation one.
 mod role_arn_authorization;
 
-/// The referenced-resource authorization this service takes before it resolves a request's
-/// resources: a call naming a resource this endpoint resolves to nothing is an authorization
-/// failure, not a validation one — but only once the request's own shape is sound.
+/// The referenced-resource authorization this service takes before the modelled walk judges a
+/// request's shape: a call naming a resource this endpoint resolves to nothing is an
+/// authorization failure, not a validation one.
 mod resource_authorization;
 
 /// How this service words a request the framework refused before any handler ran.
@@ -154,16 +154,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Authorization comes before the handler: a call that names the IAM role this
-        // service acts as, and carries none, has no principal whose policies could allow it,
-        // and a call whose shape is sound and that references a resource this endpoint holds
-        // none of has no resource-based policy that could allow it — so both are refused
-        // `AccessDeniedException` (403) here rather than reaching the operation. A request
-        // that breaks one of the model's own rules about its input is NOT one of them: it is
-        // answered the modelled constraint rejection (400) by the centralized walk, which is
-        // what the reference gate stands aside for. See [`role_arn_authorization`] and
-        // [`resource_authorization`]. Every other request resolves through the generated
-        // routing table.
+        // Authorization comes before the handler, and before the centralized walk judges the
+        // request's shape: a call that names the IAM role this service acts as, and carries
+        // none, has no principal whose policies could allow it, and a call that references a
+        // resource this endpoint holds none of has no resource-based policy that could allow
+        // it — so both are refused `AccessDeniedException` (403) here rather than reaching the
+        // operation, even when another member of the request is outside its declared bound or
+        // absent altogether. A request whose reference DOES resolve is left to the walk, which
+        // answers it the modelled constraint rejection (400) naming the member and the rule it
+        // broke. See [`role_arn_authorization`] and [`resource_authorization`]. Every other
+        // request resolves through the generated routing table.
         if self.names_no_role_to_act_as(req) {
             return Some(&self.deny_absent_role_arn as _);
         }

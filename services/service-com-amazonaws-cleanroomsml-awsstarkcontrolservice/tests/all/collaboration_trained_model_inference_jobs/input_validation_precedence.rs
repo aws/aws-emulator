@@ -13,10 +13,11 @@
 //! of that kind, which is what the 403 states.
 //!
 //! The rows differ along what the rule generalises over: which member breaks a rule (a map
-//! bound to the body, a member of a nested structure, a top-level string, one absent
-//! altogether), which constraint class it breaks (`@length` on a map, `@length` on a string,
-//! `@pattern`, `@required`), and whether the trained model the start names is one this endpoint
-//! holds — which is what decides which of the two answers the same request gets.
+//! bound to the body, a member of a nested structure, a top-level string, a bounded number, one
+//! absent altogether), which constraint class it breaks (`@length` on a map, `@length` on a
+//! string, `@pattern`, `@range` at each of its two bounds, `@required`), and whether the trained
+//! model the start names is one this endpoint holds — which is what decides which of the two
+//! answers the same request gets.
 //!
 //! It is a child module of the suite beside it rather than a suite of its own because this
 //! crate's `tests/all.rs` declares each suite by hand and the merge gate refuses a fix that
@@ -26,13 +27,9 @@ use serde_json::{json, Value};
 
 use super::{
     collaboration_with_membership, emulator_with_memberships, held_association, seed_trained_model,
-    start, start_request, trained_model, ACCOUNT, REGION,
+    start, start_request, trained_model, ACCOUNT, INFERENCE_INSTANCE_TYPE,
+    MAX_ENVIRONMENT_ENTRIES, MAX_INSTANCE_COUNT, MIN_INSTANCE_COUNT, REGION,
 };
-
-/// `StartTrainedModelInferenceJobRequest$environment`'s `@length(min: 0, max: 16)`
-/// (`smithy_query(query="operation", operation="StartTrainedModelInferenceJob")`), spelled
-/// out rather than imported so a wrong bound in the service fails here.
-const MAX_ENVIRONMENT_ENTRIES: usize = 16;
 
 /// `InferenceOutputConfiguration$accept`'s `@length(max: 256)` and `@pattern "^.*$"`
 /// (`smithy_query(query="shape", shape="InferenceOutputConfiguration")`). The expression is
@@ -43,6 +40,19 @@ const ACCEPT_PATTERN: &str = ".*";
 /// `NameString`'s `@length(min: 1, max: 63)` (`smithy_query(query="shape",
 /// shape="NameString")`).
 const MAX_NAME: usize = 63;
+
+/// A resource configuration asking for `instances`, carrying the `@required` instance type the
+/// shape declares beside the count, so the only thing a row can be wrong about is the count.
+///
+/// The bounds the rows drive it to are `InferenceResourceConfig$instanceCount`'s own
+/// `@range(min: 1, max: 10)`, read from the suite beside this one
+/// ([`MIN_INSTANCE_COUNT`], [`MAX_INSTANCE_COUNT`]) so this crate holds ONE copy of each bound
+/// the model publishes; the environment map's `@length(min: 0, max: 16)` is read from there for
+/// the same reason. Both stay test-side literals sourced from `smithy_query`, so a wrong bound
+/// in the service still fails here.
+fn resource_config(instances: i32) -> Value {
+    json!({ "instanceType": INFERENCE_INSTANCE_TYPE, "instanceCount": instances })
+}
 
 /// An environment map carrying `entries`, each key inside the key shape's own bounds.
 fn environment(entries: usize) -> Value {
@@ -86,6 +96,16 @@ async fn the_references_are_resolved_before_a_modelled_rule_is_judged() {
     //  states) — each built over a sound request, so the only thing wrong with it is the row's
     //  own member.
     let sound = start_request(&membership, REGION, &absent_model, None);
+    // What the reference refusal states for every row naming that model: the association the
+    // model would be run through is the one its own record names, so the only reference such a
+    // refusal can state is the trained model the request did name, closed with the clause every
+    // authorization refusal of this service ends in. Spelled here, from the fixture the rule was
+    // recorded in, so a reworded refusal fails.
+    let unresolved_reference = format!(
+        "Configured Model Algorithm Association not found for Trained Model {absent_model}. \
+         because no resource-based policy allows the cleanrooms-ml:StartTrainedModelInferenceJob \
+         action"
+    );
     let rows: Vec<(&str, Value, String, String)> = vec![
         (
             "one environment entry more than the map admits",
@@ -122,6 +142,26 @@ async fn the_references_are_resolved_before_a_modelled_rule_is_judged() {
             ),
             "outputConfiguration.accept".to_string(),
             format!("Member must have length less than or equal to {MAX_ACCEPT}"),
+        ),
+        (
+            "one instance more than the resource config admits",
+            with(
+                sound.clone(),
+                "resourceConfig",
+                resource_config(MAX_INSTANCE_COUNT + 1),
+            ),
+            "resourceConfig.instanceCount".to_string(),
+            format!("Member must have value less than or equal to {MAX_INSTANCE_COUNT}"),
+        ),
+        (
+            "one instance fewer than the resource config admits",
+            with(
+                sound.clone(),
+                "resourceConfig",
+                resource_config(MIN_INSTANCE_COUNT - 1),
+            ),
+            "resourceConfig.instanceCount".to_string(),
+            format!("Member must have value greater than or equal to {MIN_INSTANCE_COUNT}"),
         ),
         (
             "a name longer than the shape admits",
@@ -167,6 +207,14 @@ async fn the_references_are_resolved_before_a_modelled_rule_is_judged() {
             "case {case:?}: expected the reference refusal to come first, got {} with {:?}",
             answered.status,
             answered.body
+        );
+        // And it states the reference that did not resolve, not the member the row broke: the
+        // three things the wire carries — status, error code and message — are all the
+        // reference's.
+        let denial = answered.at("message").as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            denial, unresolved_reference,
+            "case {case:?}: expected {unresolved_reference:?}, got {denial:?}"
         );
 
         // The same row naming the held model: its reference resolves, so the modelled walk
@@ -217,6 +265,21 @@ async fn the_references_are_resolved_before_a_modelled_rule_is_judged() {
         answered.status,
         answered.body
     );
+
+    // And a request asking for an instance count AT either bound of the range, rather than past
+    // it, is judged sound too — so the reference is again the only thing wrong with it.
+    for instances in [MIN_INSTANCE_COUNT, MAX_INSTANCE_COUNT] {
+        let at_the_bound = with(sound.clone(), "resourceConfig", resource_config(instances));
+        let answered = start(&router, REGION, &membership, at_the_bound).await;
+        assert_eq!(
+            (answered.status, answered.error_code()),
+            (403, "AccessDeniedException"),
+            "case \"an instance count at the bound {instances}\": expected the reference refusal, \
+             got {} with {:?}",
+            answered.status,
+            answered.body
+        );
+    }
 
     // The REFERENCE member itself is judged by the resolution: what a value outside
     // `TrainedModelArn`'s own pattern fails to be is a trained model, which the resolution
