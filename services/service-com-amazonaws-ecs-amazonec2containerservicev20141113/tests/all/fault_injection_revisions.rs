@@ -19,8 +19,8 @@
 //! 2. `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
 //!    task") carries the container-agent capability that SERVES those requests for a revision
 //!    that enables them, while a revision that leaves the feature off carries none of the kind
-//!    — both beside the API version the container-create call for a task's containers is made
-//!    at, which every revision a container instance can run requires whatever it declares.
+//!    — both beside the attributes the network stack its containers are created on asks for,
+//!    and nothing for the bare fact that those containers have to be created.
 //! 3. `TaskDefinition$compatibilities` ("Amazon ECS validates the task definition parameters
 //!    with those supported by the launch type") reports the capacity Amazon ECS provisions and
 //!    operates for a cluster for a revision whose task runs on that same EC2 network stack, so
@@ -52,11 +52,6 @@ const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 
 /// The API floor a task attached to the EC2 network stack needs.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-
-/// The API version the container-create call for a task's containers is made at, which every
-/// revision a container instance can run requires — as these registrations, pinning no launch
-/// type, all are.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 
 /// The agent capability that attaches a task its OWN elastic network interface.
 const TASK_ENI: &str = "ecs.capability.task-eni";
@@ -219,9 +214,8 @@ async fn the_fault_injection_capability_follows_the_member_the_registration_set(
         for (column, suffix, member, expect_capability) in columns {
             let case = &format!("{} with enableFaultInjection {column}", row.case);
             let family = format!("faultinj{index}{suffix}");
-            // The version the revision's containers are created at comes first, whatever
-            // else the revision declares.
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            // The capabilities the revision's own features need, in derivation order.
+            let mut expected: Vec<&str> = Vec::new();
             if expect_capability {
                 // The capability the agent publishes for serving that endpoint comes next.
                 expected.push(FAULT_INJECTION);
@@ -305,7 +299,7 @@ async fn a_mode_that_does_not_serve_fault_injection_refuses_to_enable_it() {
                  revision, got {definition}"
             );
             let actual = required_attributes(&definition, case);
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             expected.extend_from_slice(row.required);
             assert_eq!(
                 actual, expected,

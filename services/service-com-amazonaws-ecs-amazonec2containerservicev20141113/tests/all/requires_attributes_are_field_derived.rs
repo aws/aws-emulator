@@ -15,8 +15,7 @@
 //! > stack the task's containers are created on asks for — and nothing is required of a
 //! > revision for the CAPACITY it may be placed on. So dropping the field an entry is
 //! > derived from drops that entry and leaves the rest of the list as it was, and a revision
-//! > whose fields need nothing requires the version its containers are CREATED at and
-//! > nothing else.
+//! > whose fields need nothing requires NOTHING.
 //!
 //! The first table reads the rule as a DIFFERENCE: each row registers the same revision with
 //! and without one field and names the attributes that field contributes, so an entry the
@@ -321,7 +320,7 @@ const DIFFERENCE_ROWS: &[DifferenceRow] = &[
         case: "hosts-file entries appended to one container",
         declared: with_extra_hosts,
         dropped: plain_bridge,
-        contributes: &[],
+        contributes: &[DOCKER_1_21],
     },
     DifferenceRow {
         case: "a namespaced kernel parameter",
@@ -541,24 +540,17 @@ const LIST_ROWS: &[ListRow] = &[
     ListRow {
         case: "a task-sized awsvpc revision declaring nothing further",
         request: awsvpc_task_sized,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     ListRow {
         case: "an awsvpc revision pulling an image as its execution role",
         request: awsvpc_ecr_image_with_execution_role,
-        expected: &[
-            DOCKER_1_21,
-            ECR_AUTH,
-            EXECUTION_ROLE_ECR_PULL,
-            DOCKER_1_18,
-            TASK_ENI,
-        ],
+        expected: &[ECR_AUTH, EXECUTION_ROLE_ECR_PULL, DOCKER_1_18, TASK_ENI],
     },
     ListRow {
         case: "an awsvpc revision shipping one container's output with awslogs",
         request: awsvpc_awslogs,
         expected: &[
-            DOCKER_1_21,
             DRIVER_AWSLOGS,
             EXECUTION_ROLE_AWSLOGS,
             DOCKER_1_19,
@@ -570,7 +562,6 @@ const LIST_ROWS: &[ListRow] = &[
         case: "an awsvpc revision with a probed container and one that waits for it",
         request: awsvpc_probe_and_wait,
         expected: &[
-            DOCKER_1_21,
             CONTAINER_HEALTH_CHECK,
             CONTAINER_ORDERING,
             DOCKER_1_18,
@@ -581,23 +572,23 @@ const LIST_ROWS: &[ListRow] = &[
     ListRow {
         case: "an awsvpc revision pinned to the caller's own capacity",
         request: awsvpc_pinned_to_ec2,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     ListRow {
         case: "a bridge revision whose only feature is a probe",
         request: with_health_check,
-        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_29],
     },
     ListRow {
         case: "a bridge revision declaring nothing at all",
         request: plain_bridge,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
 ];
 
 /// RULE, read as the WHOLE list: each attribute is reported at the position the derivation
-/// puts it — the version the revision's containers are CREATED at first, then the
-/// capabilities each container's own fields need, container by container,
+/// puts it — the
+/// capabilities each container's own fields need first, container by container,
 /// then the revision's own, the network stack its containers are created on, and last the
 /// runtime API version a probe and the startup-ordering feature are carried by.
 #[tokio::test]

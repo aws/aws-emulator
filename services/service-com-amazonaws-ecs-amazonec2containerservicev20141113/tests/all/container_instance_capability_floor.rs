@@ -9,13 +9,13 @@
 //! The rule under test:
 //!
 //! > `TaskDefinition$requiresAttributes` is "the container instance attributes required by
-//! > your task", so every entry beyond the container-runtime API version the task's
-//! > containers are CREATED at stands for something the revision DECLARES: nothing is
-//! > required of it for the CAPACITY it may be placed on. A revision whose fields need no
-//! > capability requires the create version alone, whichever launch types it is validated
-//! > against, and that version is required ONCE however many of its fields are carried by
-//! > it — a container's own host entries (`ContainerDefinition$extraHosts`, which "maps to
-//! > `ExtraHosts` in the docker container create command") among them.
+//! > your task", so EVERY entry stands for something the revision DECLARES: nothing is
+//! > required of it for the CAPACITY it may be placed on, nor for the bare fact that its
+//! > containers have to be CREATED. A revision whose fields need no
+//! > capability requires NOTHING, whichever launch types it is validated
+//! > against, and a container-runtime API version two of its fields are carried by is
+//! > required ONCE — a container's own host entries (`ContainerDefinition$extraHosts`, which
+//! > "maps to `ExtraHosts` in the docker container create command") being one such field.
 //!
 //! The rows span what the rule generalises over: pinning
 //! nothing, pinning each launch type that places on instances
@@ -181,8 +181,8 @@ fn pinned_to_fargate_and_ec2() -> Value {
     })
 }
 
-/// A Fargate-pinned revision whose container declares a feature of its own, so the features and
-/// the create version are read apart from each other.
+/// A Fargate-pinned revision whose container declares a feature of its own, so a container's
+/// own capabilities and its network stack's are read apart from each other.
 fn pinned_to_fargate_with_a_feature() -> Value {
     json!({
         "networkMode": "awsvpc",
@@ -194,14 +194,21 @@ fn pinned_to_fargate_with_a_feature() -> Value {
 }
 
 /// A revision whose container is created with HOST ENTRIES of its own, the container field the
-/// runtime's create call carries only from API version 1.21 on.
+/// runtime's create call carries only from API version 1.21 on, declared TWICE over two
+/// containers so the version is read once.
 fn bridge_with_host_entries() -> Value {
     json!({
         "networkMode": "bridge",
-        "containerDefinitions": [container(
-            "app",
-            json!({ "extraHosts": [{ "hostname": "db.internal", "ipAddress": "10.0.0.8" }] }),
-        )],
+        "containerDefinitions": [
+            container(
+                "app",
+                json!({ "extraHosts": [{ "hostname": "db.internal", "ipAddress": "10.0.0.8" }] }),
+            ),
+            container(
+                "sidecar",
+                json!({ "extraHosts": [{ "hostname": "cache.internal", "ipAddress": "10.0.0.9" }] }),
+            ),
+        ],
     })
 }
 
@@ -219,58 +226,58 @@ const ROWS: &[Row] = &[
     Row {
         case: "no launch type pinned, in the documented default mode",
         request: pinned_to_nothing,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "no launch type pinned, with one privileged container",
         request: bridge_with_a_feature,
-        expected: &[DOCKER_1_21, PRIVILEGED_CONTAINER],
+        expected: &[PRIVILEGED_CONTAINER],
     },
     Row {
         case: "pinned to the EC2 launch type, with a probed container on the host stack",
         request: pinned_to_ec2,
-        expected: &[DOCKER_1_21, CONTAINER_HEALTH_CHECK, DOCKER_1_18, DOCKER_1_29],
+        expected: &[CONTAINER_HEALTH_CHECK, DOCKER_1_18, DOCKER_1_29],
     },
     Row {
         case: "pinned to the external launch type",
         request: pinned_to_external,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "pinned to the capacity Amazon ECS operates for a cluster",
         request: pinned_to_managed_instances,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone",
         request: pinned_to_fargate,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate beside the caller's own capacity",
         request: pinned_to_fargate_and_ec2,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     Row {
         case: "pinned to Fargate alone, with one privileged container",
         request: pinned_to_fargate_with_a_feature,
-        expected: &[DOCKER_1_21, PRIVILEGED_CONTAINER, DOCKER_1_18, TASK_ENI],
+        expected: &[PRIVILEGED_CONTAINER, DOCKER_1_18, TASK_ENI],
     },
     Row {
-        case: "a container created with host entries of its own",
+        case: "two containers created with host entries of their own",
         request: bridge_with_host_entries,
         expected: &[DOCKER_1_21],
     },
     Row {
         case: "a revision whose containers accept fault-injection requests",
         request: host_with_fault_injection,
-        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18],
+        expected: &[FAULT_INJECTION, DOCKER_1_18],
     },
 ];
 
-/// RULE: every attribute a revision requires beyond the version its containers are CREATED at
-/// stands for a field it DECLARES — so no revision requires an API version for the capacity it
-/// may be placed on, and the create version is required once, whatever else needs it.
+/// RULE: every attribute a revision requires stands for a field it DECLARES — so no revision
+/// requires an API version for the capacity it may be placed on or for creating its containers
+/// at all, and a version two of its fields need is required once.
 #[tokio::test]
 async fn the_required_api_versions_follow_the_fields_the_revision_declares() {
     let router = service();

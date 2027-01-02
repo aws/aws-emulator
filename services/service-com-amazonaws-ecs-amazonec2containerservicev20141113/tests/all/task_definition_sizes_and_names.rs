@@ -56,9 +56,6 @@ const IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 /// The Amazon ECS container-agent capability names this suite asserts on, as the agent
 /// publishes them.
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-/// The version a revision's containers are CREATED at, which every revision requires and
-/// reports first, whatever else it declares.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const DOCKER_1_22: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.22";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const DRIVER_SPLUNK: &str = "com.amazonaws.ecs.capability.logging-driver.splunk";
@@ -351,10 +348,9 @@ async fn linux_parameter_mounts_require_the_docker_api_version_that_carries_them
         });
         let family = format!("mountcap{index}");
         for (source, definition) in register_and_read(&router, &family, request, case).await {
-            // The capabilities a row's features need are the WHOLE list, behind the version
-            // its containers are CREATED at and beside the one the
+            // The capabilities a row's features need are the WHOLE list, beside the one the
             // network stack its containers are created on needs.
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             expected.extend(row.expected.iter().copied());
             let actual = required_attributes(&definition, case);
             assert_eq!(

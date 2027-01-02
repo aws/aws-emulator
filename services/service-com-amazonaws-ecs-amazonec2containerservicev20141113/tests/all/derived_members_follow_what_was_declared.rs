@@ -4,14 +4,13 @@
 //! actually declared:
 //!
 //! 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//!    your task") carries the container-runtime API version the task's containers are
-//!    CREATED at, one container-agent capability per FEATURE the revision declares
+//!    your task") carries one container-agent capability per FEATURE the revision declares
 //!    and the attributes the network stack
 //!    its containers are created on needs (that stack's own version for `host`, that version
 //!    and the interface capability for `awsvpc`, nothing further for the virtualized stack
 //!    `bridge`, the documented default, and `none` give it) — and NOTHING else, so a revision
 //!    that
-//!    declares no such feature on the virtualized stack requires the create version alone. A
+//!    declares no such feature on the virtualized stack requires NOTHING. A
 //!    revision
 //!    whose containers accept fault-injection requests
 //!    (`RegisterTaskDefinition$enableFaultInjection`: "Enables fault injection ... and
@@ -57,7 +56,6 @@ const PRIVILEGED: &str = "com.amazonaws.ecs.capability.privileged-container";
 const SECRETS_ASM_ENVIRONMENT: &str = "ecs.capability.secrets.asm.environment-variables";
 const FAULT_INJECTION: &str = "ecs.capability.fault-injection";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 
 /// The two values `AvailabilityZoneRebalancing` declares.
@@ -121,7 +119,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     AttributeRow {
         case: "bridge, with no feature declared",
@@ -129,7 +127,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     AttributeRow {
         case: "none, with no feature declared",
@@ -137,7 +135,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     AttributeRow {
         case: "host, whose task is attached to the instance's own network stack",
@@ -145,7 +143,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21, DOCKER_1_18],
+        expected: &[DOCKER_1_18],
     },
     AttributeRow {
         case: "awsvpc, whose task is allocated an interface of its own",
@@ -153,7 +151,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21, DOCKER_1_18, TASK_ENI],
+        expected: &[DOCKER_1_18, TASK_ENI],
     },
     AttributeRow {
         case: "one Secrets Manager secret and nothing else",
@@ -161,7 +159,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: asm_secret,
         execution_role: true,
         fault_injection: false,
-        expected: &[DOCKER_1_21, SECRETS_ASM_ENVIRONMENT],
+        expected: &[SECRETS_ASM_ENVIRONMENT],
     },
     AttributeRow {
         case: "one privileged container and nothing else",
@@ -169,7 +167,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: privileged,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21, PRIVILEGED],
+        expected: &[PRIVILEGED],
     },
     AttributeRow {
         case: "an image a registry serves only to an authenticated principal",
@@ -177,7 +175,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: ecr_image,
         execution_role: false,
         fault_injection: false,
-        expected: &[DOCKER_1_21, ECR_AUTH],
+        expected: &[ECR_AUTH],
     },
     AttributeRow {
         case: "fault injection on a task attached to the instance's own network stack",
@@ -185,7 +183,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: true,
-        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18],
+        expected: &[FAULT_INJECTION, DOCKER_1_18],
     },
     AttributeRow {
         case: "fault injection on a task with an interface of its own",
@@ -193,7 +191,7 @@ const ATTRIBUTE_ROWS: &[AttributeRow] = &[
         declares: plain,
         execution_role: false,
         fault_injection: true,
-        expected: &[DOCKER_1_21, FAULT_INJECTION, DOCKER_1_18, TASK_ENI],
+        expected: &[FAULT_INJECTION, DOCKER_1_18, TASK_ENI],
     },
 ];
 
@@ -211,10 +209,9 @@ fn required_attributes(definition: &Value, case: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// RULE 1: every attribute a revision requires beyond the version its containers are CREATED
-/// at is one a feature it declares needs or one the
+/// RULE 1: every attribute a revision requires is one a feature it declares needs or one the
 /// network stack its containers are created on needs, and a revision that declares no such
-/// feature requires the create version alone; read back through BOTH projections of the
+/// feature requires NOTHING; read back through BOTH projections of the
 /// stored revision.
 #[tokio::test]
 async fn a_revision_requires_the_capabilities_its_features_need_and_no_others() {

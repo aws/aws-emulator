@@ -13,9 +13,8 @@
 //!   capability per feature, reported in the order the derivation takes them — each
 //!   container's own features first, container by container, then
 //!   the revision's own — and
-//!   deduplicated, behind the container-runtime API version the task's containers are
-//!   CREATED at. Nothing else a revision does not declare is required, so a row whose
-//!   features need no capability requires that create version alone.
+//!   deduplicated. Nothing a revision does not declare is required, so a row whose
+//!   features need no capability requires NOTHING.
 //!   The features tabled here
 //!   are the
 //!   ones an IMAGE PULL and a LOG
@@ -48,10 +47,6 @@ const EXECUTION_ROLE_ECR_PULL: &str = "ecs.capability.execution-role-ecr-pull";
 const EXECUTION_ROLE_AWSLOGS: &str = "ecs.capability.execution-role-awslogs";
 const DOCKER_1_18: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.18";
 const DOCKER_1_19: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.19";
-/// The version a revision's containers are CREATED at, which every revision requires of the
-/// instance it is placed on, whatever else it declares — reported as the first entry of the
-/// list, so every row below carries it.
-const DOCKER_1_21: &str = "com.amazonaws.ecs.capability.docker-remote-api.1.21";
 const TASK_ENI: &str = "ecs.capability.task-eni";
 const TASK_IAM_ROLE: &str = "com.amazonaws.ecs.capability.task-iam-role";
 const DRIVER_AWSLOGS: &str = "com.amazonaws.ecs.capability.logging-driver.awslogs";
@@ -150,12 +145,10 @@ struct PullRow {
     expected: Vec<&'static str>,
 }
 
-/// The WHOLE list a row's revision requires: the version its containers are CREATED at, then
-/// the capabilities the row's own fields need.
-fn with_create_version(declared: &[&'static str]) -> Vec<&'static str> {
-    let mut expected = vec![DOCKER_1_21];
-    expected.extend(declared.iter().copied());
-    expected
+/// The WHOLE list a row's revision requires: the capabilities the row's own fields need, and
+/// nothing for the bare fact that its containers have to be created.
+fn derived_list(declared: &[&'static str]) -> Vec<&'static str> {
+    declared.to_vec()
 }
 
 #[tokio::test]
@@ -169,7 +162,7 @@ async fn image_pull_capabilities_follow_the_registry_and_the_execution_role() {
     // that run such an image, and whether an execution role is named. Every row stays in
     // the default `bridge` network mode and declares no other feature, so the list is the
     // pull capabilities alone — and a row whose images every registry serves
-    // unauthenticated requires the create version alone.
+    // unauthenticated requires nothing at all.
     let rows: Vec<PullRow> = vec![
         PullRow {
             case: "an ECR image of this account with no execution role",
@@ -236,7 +229,7 @@ async fn image_pull_capabilities_follow_the_registry_and_the_execution_role() {
         let family = format!("pullcap{index}");
         for (source, definition) in register_and_read(&router, &family, request, case).await {
             let actual = required_attributes(&definition, case);
-            let expected = with_create_version(&row.expected);
+            let expected = derived_list(&row.expected);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \
@@ -422,7 +415,7 @@ async fn a_log_configuration_requires_the_docker_api_versions_its_members_need()
         let family = format!("logcap{index}");
         for (source, definition) in register_and_read(&router, &family, request, case).await {
             let actual = required_attributes(&definition, case);
-            let expected = with_create_version(&row.expected);
+            let expected = derived_list(&row.expected);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: {source} expected requiresAttributes {expected:?}, got \

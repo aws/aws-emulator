@@ -9,7 +9,7 @@
 //! The rule under test:
 //!
 //! > `TaskDefinition$requiresAttributes` ("The container instance attributes required by your
-//! > task") carries the container-runtime API version the task's containers are CREATED at,
+//! > task") carries
 //! > one container-agent capability per FEATURE the revision declares that
 //! > only an instance publishing that capability can serve, and nothing a revision does not
 //! > declare. The one further thing the network
@@ -231,8 +231,7 @@ const FEATURES: &[FeatureRow] = &[
 /// RULE: the stack a task's containers are created on is the one thing the mode contributes,
 /// so one revision's list is the same under every mode but for that stack — the EC2 one
 /// `host` and `awsvpc` attach the task to — and a revision that declares no feature at all on
-/// the virtualized stack requires the API version its containers are created at and nothing
-/// else.
+/// the virtualized stack requires nothing at all.
 #[tokio::test]
 async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() {
     let router = service();
@@ -244,11 +243,10 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
             if let Some(declared) = mode.declared {
                 request["networkMode"] = json!(declared);
             }
-            // The WHOLE list: the version the revision's containers are CREATED at, then what
-            // the container's feature needs, then what the
+            // The WHOLE list: what the container's feature needs, then what the
             // task's own network stack needs, and
             // last the version a probe is carried by — one entry per capability, in that order.
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             for name in feature
                 .attributes
                 .iter()
@@ -274,12 +272,13 @@ async fn the_network_mode_contributes_the_stack_its_containers_are_created_on() 
 }
 
 /// RULE, from the other side: a member the container runtime's CREATE call carries for a
-/// container asks for no API version beyond the one that container is CREATED at — neither the
-/// hosts-file
+/// container asks only for the API version that carries THAT member — the hosts-file
 /// entries one container is created with (`ContainerDefinition$extraHosts` "maps to
-/// `ExtraHosts` in the docker container create command") nor the soft memory limit it
-/// is reserved (`$memoryReservation` "maps to `MemoryReservation`" in the same command), for
-/// which no instance publishes a capability at all — so the list is the same under every mode
+/// `ExtraHosts` in the docker container create command") ask for the version carrying them,
+/// while the soft memory limit it
+/// is reserved (`$memoryReservation` "maps to `MemoryReservation`" in the same command) asks
+/// for nothing, no instance publishing a capability for it at all — so the list is the same
+/// under every mode
 /// but for the stack that mode attaches the task to.
 #[tokio::test]
 async fn create_call_members_contribute_only_the_api_version_they_need() {
@@ -310,7 +309,7 @@ async fn create_call_members_contribute_only_the_api_version_they_need() {
                 "networkMode": mode,
                 "containerDefinitions": [container(declares)],
             });
-            let mut expected: Vec<&str> = vec![DOCKER_1_21];
+            let mut expected: Vec<&str> = Vec::new();
             for name in feature_attributes.iter() {
                 if !expected.contains(name) {
                     expected.push(name);

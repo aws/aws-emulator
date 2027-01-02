@@ -9,18 +9,19 @@
 //! The rules under test:
 //!
 //! > 1. `TaskDefinition$requiresAttributes` ("The container instance attributes required by
-//! >    your task") reports FIRST the container-runtime API version the task's containers are
-//! >    CREATED at, which every revision requires of the instance it is placed on: the version
+//! >    your task") reports FIRST the container-runtime API version the NAMESPACES the task's
+//! >    containers are created in are set at, where the revision sets one: the version
 //! >    that carries the IPC namespace such a task's containers share
 //! >    (`TaskDefinition$ipcMode`, "maps to `IpcMode` in the docker container create command")
 //! >    where the revision sets one, else the version that carries their PROCESS namespace
-//! >    (`$pidMode`) where it sets that, else the version a container is created at with
+//! >    (`$pidMode`) where it sets that, and no such version at all where it sets
 //! >    neither. A revision that sets either namespace also requires the agent capability that
 //! >    arranges them, and one that sets neither requires nothing of the kind.
 //! > 2. A task given a DOCKER volume requires the runtime API version the agent creates one
 //! >    through and, where the volume names a DRIVER (`DockerVolumeConfiguration$driver`, whose
 //! >    value "must match the driver name provided by Docker because it is used for task
-//! >    placement"), the capability of that PLUGIN, completed by the driver's own name — volume
+//! >    placement"), the version that carries that create-call option and the capability of
+//! >    that PLUGIN, completed by the driver's own name — volume
 //! >    by volume, in the order the revision declares them, once per capability. A volume that
 //! >    is a plain bind mount of a host path asks for neither.
 //!
@@ -210,8 +211,8 @@ fn same_driver_twice() -> Value {
     })
 }
 
-/// A Docker volume on a revision that also shares a namespace: the create version is the
-/// namespace's, and the volume's capabilities follow it.
+/// A Docker volume on a revision that also shares a namespace: the namespace's version comes
+/// first, and the volume's capabilities follow it.
 fn docker_volume_with_pid_mode() -> Value {
     json!({
         "pidMode": "task",
@@ -224,9 +225,9 @@ fn docker_volume_with_pid_mode() -> Value {
 
 const ROWS: &[Row] = &[
     Row {
-        case: "neither namespace member, so the containers are created at the plain version",
+        case: "neither namespace member, so no version is required for one",
         declares: no_namespace,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "the process namespace confined to the task",
@@ -261,7 +262,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a volume that is a plain bind mount of a host path",
         declares: bind_mount,
-        expected: &[DOCKER_1_21],
+        expected: &[],
     },
     Row {
         case: "a Docker volume created through the driver Docker ships",
@@ -276,7 +277,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a Docker volume naming no driver at all",
         declares: docker_volume_without_driver,
-        expected: &[DOCKER_1_21, DOCKER_1_25],
+        expected: &[DOCKER_1_25],
     },
     Row {
         case: "two Docker volumes with a bind mount between them, in the declared order",
@@ -298,6 +299,7 @@ const ROWS: &[Row] = &[
         declares: docker_volume_with_pid_mode,
         expected: &[
             DOCKER_1_24,
+            DOCKER_1_21,
             DOCKER_PLUGIN_LOCAL,
             DOCKER_1_25,
             PID_IPC_NAMESPACE_SHARING,
@@ -305,9 +307,9 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// RULES 1 and 2: the version a revision's containers are created at follows the namespaces it
-/// sets, and its volumes contribute the capabilities the agent needs to create them — read back
-/// through BOTH projections of the stored revision.
+/// RULES 1 and 2: the version a revision requires for the namespaces it sets follows those
+/// members, and its volumes contribute the capabilities the agent needs to create them — read
+/// back through BOTH projections of the stored revision.
 #[tokio::test]
 async fn namespace_and_volume_capabilities_follow_the_members_the_registration_declared() {
     let router = service();
