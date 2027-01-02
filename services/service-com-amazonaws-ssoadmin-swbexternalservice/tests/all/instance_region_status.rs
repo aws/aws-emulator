@@ -36,6 +36,7 @@ use service_com_amazonaws_ssoadmin_swbexternalservice::ops::types::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::instance_create::hold_activation;
 use crate::ssoadmin_permission_sets::{
     as_organization_instance, call_in_region, router_over, with_store,
 };
@@ -50,15 +51,6 @@ fn empty_account() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
         store.ambient_instance_enabled = true;
     });
     (router_over(Arc::clone(&engine)), engine)
-}
-
-/// Move the stored activation instant of every instance to `due_at`.
-fn hold_activation(engine: &Arc<engine::InMemoryEngine>, due_at: SystemTime) {
-    with_store(engine, |store| {
-        for instance in store.instances.values_mut() {
-            instance.active_due = Some(due_at);
-        }
-    });
 }
 
 /// Move the stored removal instant of every instance being deleted to `due_at`.
@@ -192,7 +184,9 @@ async fn region_status_is_never_an_instance_status_through_the_lifecycle() {
 
         // PHASE 1 — the creation is in flight: the instance is CREATE_IN_PROGRESS and its
         // Regions' enablement is ADDING, which is what `RegionStatus` has for a workflow
-        // in progress.
+        // in progress. `CreateInstance` answers with an instance that is already ACTIVE
+        // (`instance_active_on_first_read.rs`), so this phase is seeded through the shared
+        // activation helper and only the due INSTANT is this test's doing.
         hold_activation(&engine, SystemTime::now() + Duration::from_secs(3_600));
         for (reader, status, region_statuses) in reported(&router, region, &instance_arn).await {
             let case = format!("{region} / {reader} / creation in flight");

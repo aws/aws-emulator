@@ -158,8 +158,16 @@ pub fn request_region(parts: &::http::request::Parts) -> String {
 /// ACTIVE`, and a seeded instance is ready, so it is `ACTIVE` and stays `ACTIVE`.
 pub const STATUS_ACTIVE: &str = "ACTIVE";
 
-/// `InstanceStatus::CREATE_IN_PROGRESS` — the status a freshly created instance carries
-/// until the clock makes its activation due (see [`INSTANCE_ACTIVATION_SPAN`]).
+/// `InstanceStatus::CREATE_IN_PROGRESS` — the status of an instance whose creation has
+/// not finished, which `DescribeInstance` documents as serving only that operation and
+/// `DeleteInstance`.
+///
+/// `CreateInstance` does not mint an instance in it: the instance that call creates is
+/// already usable when its response is served, so the first read after it reports
+/// [`STATUS_ACTIVE`] ([`Instance::active`]). A record that does carry this status — one
+/// whose activation is still owed ([`Instance::active_due`]) — is reported as it stands
+/// and withholds the rest of the instance's surface
+/// ([`instance_creation_in_progress_message`]).
 pub const STATUS_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
 
 /// `InstanceStatus::DELETE_IN_PROGRESS` — the status an instance carries between the
@@ -183,7 +191,7 @@ pub const STATUS_REMOVING: &str = "REMOVING";
 /// How long after `DeleteInstance` the instance stops existing.
 ///
 /// AWS publishes no duration for it, so this span is the emulator's own CHOSEN one, on
-/// the same footing as [`INSTANCE_ACTIVATION_SPAN`]: it is never zero, so a caller that
+/// the same footing as [`REGION_REMOVAL_SPAN`]: it is never zero, so a caller that
 /// describes the instance straight after deleting it still observes the
 /// `DELETE_IN_PROGRESS` status the model declares and the operation documents, and it is
 /// short enough that a test can wait it out. It is held as the instant the removal falls
@@ -191,13 +199,13 @@ pub const STATUS_REMOVING: &str = "REMOVING";
 /// [`ComAmazonawsSsoadminSwbexternalserviceState::materialize_due`] — nothing sleeps.
 pub const INSTANCE_DELETION_SPAN: Duration = Duration::from_millis(500);
 
-/// How long after `CreateInstance` the new instance's move from `CREATE_IN_PROGRESS` to
-/// `ACTIVE` falls due.
+/// How long after an instance's creation STARTED its move from `CREATE_IN_PROGRESS` to
+/// `ACTIVE` falls due, for a record whose creation is in flight ([`Instance::creating`]).
 ///
-/// AWS documents no duration for it, so this span is the emulator's own CHOSEN one: it
-/// is never zero, so a caller that reads the instance straight after creating it still
-/// observes the transient status the model declares, and it is short enough that the
-/// instance is usable within one test. It is stored as a due instant and materialised by
+/// `CreateInstance` does not start such a window: the instance it creates is `ACTIVE` as
+/// of the response to that create, because that is the instance the service serves to the
+/// first read after it. This span is therefore what an activation still OWED on a record
+/// is owed by, never a wait the create imposes. It is held as a due instant and applied by
 /// [`ComAmazonawsSsoadminSwbexternalserviceState::materialize_due`] — nothing sleeps.
 pub const INSTANCE_ACTIVATION_SPAN: Duration = Duration::from_millis(500);
 
@@ -1603,7 +1611,10 @@ pub struct Instance {
 impl Instance {
     /// An instance in its terminal `ACTIVE` status, owned by the emulator's account and
     /// enabled in `region` alone — what an instance looks like once its creation has
-    /// finished.
+    /// finished, and therefore what `CreateInstance` mints: the instance that call creates
+    /// carries its identity store and its primary Region settled as of the response it
+    /// answers with, so the first `DescribeInstance` after it reports a usable instance
+    /// with nothing owed on it.
     ///
     /// `region` is the Region the instance was ENABLED in (for a create, the Region of
     /// the request that created it — [`request_region`]), which is what
@@ -1656,8 +1667,14 @@ impl Instance {
         }
     }
 
-    /// A just-created instance: `CREATE_IN_PROGRESS`, enabled in `region`, with its
-    /// activation owed [`INSTANCE_ACTIVATION_SPAN`] after `now`.
+    /// An instance whose CREATION is still in flight: `CREATE_IN_PROGRESS`, enabled in
+    /// `region`, with its activation owed [`INSTANCE_ACTIVATION_SPAN`] after `now`.
+    ///
+    /// No operation of this API mints one — `CreateInstance` answers with an instance that
+    /// is already `ACTIVE` ([`Self::active`]) — so this is how a record in the modelled
+    /// non-terminal status comes about at all: what the service REPORTS for such a record,
+    /// and the surface it withholds on it
+    /// ([`instance_creation_in_progress_message`]), is served from here.
     pub fn creating(
         instance_id: &str,
         identity_store_id: &str,

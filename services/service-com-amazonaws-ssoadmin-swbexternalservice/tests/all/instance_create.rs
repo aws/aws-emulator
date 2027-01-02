@@ -12,9 +12,9 @@
 //!    (`crate::scaffolded::modeled_error_status`) — and the instance it holds is left
 //!    untouched, whatever the request carries;
 //! 2. a create on an account that holds none stores the instance and every later read
-//!    answers from that record: it starts `CREATE_IN_PROGRESS` and is `ACTIVE` once the
-//!    clock makes its activation due, it is an ACCOUNT instance (so it serves no
-//!    permission sets), and it echoes the `Name` and `Tags` the request set;
+//!    answers from that record: it is `ACTIVE` as of the create's own response, with
+//!    nothing owed on it, it is an ACCOUNT instance (so it serves no permission sets), and
+//!    it echoes the `Name` and `Tags` the request set;
 //! 3. `ClientToken` is `@idempotencyToken`: the same token with the same parameters
 //!    answers with the instance that token created, and with different parameters is the
 //!    modelled `ConflictException`.
@@ -53,14 +53,37 @@ pub(crate) fn empty_account_router() -> (MultiServiceRouter, Arc<engine::InMemor
     (router_over(Arc::clone(&engine)), engine)
 }
 
-/// Move the stored activation instant of every instance to `due_at`, so the status the
-/// clock owes can be observed on both sides of it without the test sleeping. The
-/// transition itself is still applied by the service's own `materialize_due`, exactly as
-/// in production.
+/// Put every instance the account holds into the modelled `CREATE_IN_PROGRESS` window
+/// with its activation owed at `due_at`, so the status the clock owes can be observed on
+/// both sides of that instant without the test sleeping.
+///
+/// `CreateInstance` mints no such window — the instance it creates is `ACTIVE` as of its
+/// response (`instance_active_on_first_read.rs`) — so a suite whose subject IS that window
+/// seeds it here, through the state's own constructor for a creation in flight
+/// (`state::Instance::creating`), and everything it then asserts goes over the wire. With
+/// `due_at` in the past the activation is already owed, so the next call applies it: the
+/// transition itself is still the service's own `materialize_due`, exactly as in
+/// production.
+///
+/// An instance a `DeleteInstance` has started removing is left alone: it is on its way out,
+/// and no creation is owed on it.
 pub(crate) fn hold_activation(engine: &Arc<engine::InMemoryEngine>, due_at: SystemTime) {
     with_store(engine, |store| {
         for instance in store.instances.values_mut() {
+            if instance.deleted_due.is_some() {
+                continue;
+            }
+            instance.status = state::STATUS_CREATE_IN_PROGRESS.to_string();
             instance.active_due = Some(due_at);
+            // The instance-level status is `CREATE_IN_PROGRESS`; each Region whose own
+            // enablement is part of that creation carries the `RegionStatus` value for an
+            // extension workflow in flight. A Region a `RemoveRegion` is removing keeps its
+            // own status: nothing about the instance's creation says anything about it.
+            for region in &mut instance.regions {
+                if region.removed_due.is_none() {
+                    region.start_addition();
+                }
+            }
         }
     });
 }
@@ -199,7 +222,6 @@ async fn the_created_instance_is_stored_and_read_back() {
         if let Some(tags) = &tags {
             request["Tags"] = tags.clone();
         }
-        let opened_at = SystemTime::now();
         let (status, created) = call(&router, "CreateInstance", &request).await;
         let closed_at = SystemTime::now();
         assert_eq!(
@@ -222,45 +244,33 @@ async fn the_created_instance_is_stored_and_read_back() {
             "case {label:?}: ListInstances must report exactly the created instance"
         );
 
-        // The create owes the instance its activation: a due INSTANT one span out, not a
-        // status that was already terminal before the caller could observe it.
-        let due_at = with_store(&engine, |store| {
+        // The create owes the instance NOTHING: it is usable as of the response this call
+        // answered with, so no stored instant can move its status out from under the first
+        // read. `instance_active_on_first_read.rs` is the suite that owns that rule.
+        let owed = with_store(&engine, |store| {
             store
                 .instance(&instance_arn)
                 .unwrap_or_else(|| panic!("case {label:?}: the instance was not stored"))
                 .active_due
-        })
-        .unwrap_or_else(|| panic!("case {label:?}: the create owed no activation instant"));
-        assert!(
-            state::INSTANCE_ACTIVATION_SPAN > Duration::ZERO,
-            "case {label:?}: the activation span must never be zero"
-        );
-        assert!(
-            due_at >= opened_at + state::INSTANCE_ACTIVATION_SPAN
-                && due_at <= closed_at + state::INSTANCE_ACTIVATION_SPAN,
-            "case {label:?}: the activation must fall due one span after the call, got \
-             {due_at:?}"
+        });
+        assert_eq!(
+            owed, None,
+            "case {label:?}: the created instance must have no activation owed, got {owed:?}"
         );
 
-        // Before that instant the instance is in the transient status the model's
-        // `InstanceStatus` enum declares, and its Regions in the one the model's
-        // `RegionStatus` enum declares for an enablement still in flight.
-        hold_activation(&engine, closed_at + Duration::from_secs(3_600));
+        // And the FIRST read reports the terminal status, in the instance and in the
+        // Region it was enabled in.
         let pending = describe(&router, &instance_arn).await;
         assert_eq!(
             pending["Status"].as_str(),
-            Some("CREATE_IN_PROGRESS"),
-            "case {label:?}: a just-created instance is CREATE_IN_PROGRESS, got {:?}",
+            Some("ACTIVE"),
+            "case {label:?}: a just-created instance is ACTIVE, got {:?}",
             pending["Status"]
         );
-        // Its Region carries a `RegionStatus` value, a different enum from the instance's
-        // own `InstanceStatus`: the enablement is in flight, which `RegionStatus` spells
-        // ADDING. `instance_region_status.rs` asserts that over the whole lifecycle.
         assert_eq!(
             pending["Regions"][0]["Status"].as_str(),
-            Some("ADDING"),
-            "case {label:?}: its Region's enablement is in flight, so it is ADDING, got \
-             {:?}",
+            Some("ACTIVE"),
+            "case {label:?}: its Region is enabled with it, got {:?}",
             pending["Regions"]
         );
         // What the request set is echoed from the STORED record, and an absent `Name`
@@ -329,8 +339,8 @@ async fn the_created_instance_is_stored_and_read_back() {
             "case {label:?}: expected the request's tags to be stored, got {stored_tags:?}"
         );
 
-        // Once the clock makes the activation due, the instance is ACTIVE — and stays
-        // ACTIVE, with no further transition owed.
+        // And it STAYS ACTIVE, with no further transition owed: a record whose activation
+        // is already due is ACTIVE on every read that follows.
         hold_activation(&engine, closed_at - Duration::from_secs(1));
         for read in 0..2 {
             let active = describe(&router, &instance_arn).await;

@@ -34,10 +34,15 @@
 //! has stored its instance the account's enablement is settled, so no later read adds an
 //! ambient instance beside it.
 //!
-//! A created instance starts `CREATE_IN_PROGRESS` and becomes `ACTIVE` when the clock
-//! makes that due (`crate::state::INSTANCE_ACTIVATION_SPAN`), so a caller that reads it
-//! straight back observes the transient status the model's `InstanceStatus` enum
-//! declares; nothing sleeps for it.
+//! The instance this call mints is `ACTIVE` as of the response it answers with: its
+//! `IdentityStoreId`/`IdentityStoreArn` are settled and its primary Region is enabled, so
+//! the FIRST `DescribeInstance` a caller issues after the create reports a usable
+//! instance. That is what the service serves — a create-then-use flow needs no poll —
+//! and it is why no activation is owed on the record (`crate::state::Instance::active`).
+//! The model's `InstanceStatus` enum still declares `CREATE_IN_PROGRESS`, and the service
+//! still reports and withholds on a record carrying it
+//! (`crate::state::instance_creation_in_progress_message`); this operation just does not
+//! park the instance it creates in that status.
 //!
 //! ## Shape of an operation
 //!
@@ -282,13 +287,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let instance_id = crate::state::mint_instance_id();
         let identity_store_id = crate::state::mint_identity_store_id();
-        let mut instance = crate::state::Instance::creating(
+        let mut instance = crate::state::Instance::active(
             &instance_id,
             &identity_store_id,
             // What this operation creates: the instance of a standalone account.
             crate::state::InstanceType::Account,
             input.name,
-            now,
+            ::aws_smithy_types::DateTime::from(now),
             &region,
         );
         instance.client_token = input.client_token;
