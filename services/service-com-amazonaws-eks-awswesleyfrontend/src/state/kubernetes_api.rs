@@ -769,17 +769,21 @@ async fn answer(
         // and left owing a further span to the client that polled until the install
         // settled.
         settle_control_plane(&state, SystemTime::now());
-        settle_cluster_workloads(&state, &key, SystemTime::now());
-        settle_pod_clock(&state, &key, SystemTime::now()).await;
-        // And the INSTANCES this cluster's node groups run on, where this service holds
+        // The INSTANCES this cluster's node groups run on, where this service holds
         // none for a group that has one: a cluster's nodes are the instances the Auto
         // Scaling group of each of its node groups holds
         // ([`super::register_missing_nodes`]), so they are asked for before an answer
-        // that reports a node is decided — with no store of this service held, like
-        // every other cross-service step of this address.
+        // that is decided by a node is decided — with no store of this service held,
+        // like every other cross-service step of this address. It runs BEFORE the
+        // convergence below, because that convergence is what places this cluster's
+        // pods ON those nodes: a pass that converged a workload first would answer
+        // from the registry as it stood before the instances arrived, and leave the
+        // placement to the next request.
         if reports_cluster_nodes(&path) {
             super::register_missing_nodes(&state, &key, &callback).await;
         }
+        settle_cluster_workloads(&state, &key, SystemTime::now());
+        settle_pod_clock(&state, &key, SystemTime::now()).await;
         // WHAT the bearer token this request presents IS, as the service that owns
         // its credential's secret answers: the request is sent to that service with
         // this cluster's name bound into it
@@ -969,18 +973,44 @@ fn presented_oidc_identity(
     kubernetes_oidc_identity::oidc_identity(cluster, token, now)
 }
 
+/// The resource a request addresses the cluster's NODES themselves by, and the one it
+/// addresses the pods those nodes take by — the segment each of them is named by in
+/// the core API group and in the metrics group alike.
+const NODES_RESOURCE: &str = "nodes";
+/// See [`NODES_RESOURCE`].
+const PODS_RESOURCE: &str = "pods";
+
 /// Whether the answer to a request addressing `path` is decided by the cluster's
-/// NODES: the node collection and one node of it, and the pods those nodes take —
-/// the scheduler places a pod on a node of the cluster, and what a pod reports about
-/// where it runs is read off that node.
+/// NODES: the node collection and one node of it, the pods those nodes take, and the
+/// WORKLOADS whose replicas those pods are.
+///
+/// A node is a node group's instance, and everything a node carries is read off it:
+/// the scheduler places a pod on a node of the cluster, what a pod reports about
+/// where it runs is read off that node, and what a WORKLOAD reports as running,
+/// ready and available is counted off the pods the nodes took — a daemon set's
+/// desired count IS the node count ([`super::kubernetes_workloads`]), and an
+/// autoscaler's reading is taken over the pods of the workload it targets. So a
+/// client that polls the workload an add-on installed is asking about the nodes just
+/// as much as one that reads the node collection, and is answered against the
+/// instances those node groups really hold rather than against a registry only
+/// another path would have refreshed.
 ///
 /// It is read off the path alone, before the request is routed, because it decides
 /// only whether the instances behind those nodes are asked for
-/// ([`super::register_missing_nodes`]): a path this answers `false` for is served
-/// from what this service already holds, exactly as it was.
+/// ([`super::register_missing_nodes`]): a path this answers `false` for — the
+/// configuration, identity, storage and discovery surfaces, which no node decides
+/// anything about — is served from what this service already holds, exactly as it
+/// was, and costs the request no question to another service. The resources come
+/// from the modules that serve them, so a resource renamed there cannot leave this
+/// reading behind.
 fn reports_cluster_nodes(path: &str) -> bool {
-    path.split('/')
-        .any(|segment| segment == "nodes" || segment == "pods")
+    path.split('/').any(|segment| {
+        segment == NODES_RESOURCE
+            || segment == PODS_RESOURCE
+            || segment == JOBS_RESOURCE
+            || segment == HORIZONTAL_POD_AUTOSCALERS_RESOURCE
+            || WorkloadResource::from_segment(segment).is_some()
+    })
 }
 
 /// One request to a cluster's Kubernetes API address, reduced to what deciding it
@@ -4018,4 +4048,81 @@ fn watch_response(stream: super::kubernetes_watch::WatchStream) -> ::http::Respo
 /// carrying its own `Status` object.
 fn rendered(refusal: &ApiRefusal) -> ::http::Response<ApiBody> {
     json_response(refusal.status, &refusal.to_status_json())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a request whose answer the cluster's NODES decide asks for the instances
+    /// its node groups' Auto Scaling groups hold, and one no node decides anything
+    /// about does not ([`reports_cluster_nodes`]).
+    ///
+    /// The rows differ along what the rule generalises over: WHICH resource the path
+    /// addresses (the nodes themselves, the pods they took, each of the workloads
+    /// whose replicas those pods are, a Job, an autoscaler, and the metrics read off
+    /// a node and off a pod), whether it addresses the collection, one object, or a
+    /// subresource of one — and, on the other side, the configuration, identity,
+    /// storage, namespace and discovery surfaces, whose answers hold no reading of a
+    /// node at all.
+    ///
+    /// The resource names are the ones the modules that serve them publish
+    /// (`kubernetes_workloads::WorkloadResource::from_segment`,
+    /// `kubernetes_jobs::JOBS_RESOURCE`,
+    /// `kubernetes_autoscaling::HORIZONTAL_POD_AUTOSCALERS_RESOURCE`), so a resource
+    /// renamed there cannot leave this reading behind.
+    #[test]
+    fn every_answer_a_node_decides_asks_for_the_node_groups_instances() {
+        // (the path a client addresses, whether its answer is decided by the nodes).
+        let rows: &[(&str, bool)] = &[
+            ("/api/v1/nodes", true),
+            ("/api/v1/nodes/ip-10-0-1-11.us-west-2.compute.internal", true),
+            ("/api/v1/namespaces/default/pods", true),
+            ("/api/v1/namespaces/default/pods/web-0/log", true),
+            (
+                "/apis/apps/v1/namespaces/kube-system/deployments/metrics-server",
+                true,
+            ),
+            (
+                "/apis/apps/v1/namespaces/kube-system/deployments/metrics-server/scale",
+                true,
+            ),
+            (
+                "/apis/apps/v1/namespaces/kube-system/deployments/metrics-server/status",
+                true,
+            ),
+            ("/apis/apps/v1/namespaces/kube-system/daemonsets/kube-proxy", true),
+            ("/apis/apps/v1/namespaces/default/replicasets/web-6d9f", true),
+            ("/apis/apps/v1/deployments", true),
+            ("/apis/batch/v1/namespaces/default/jobs/nightly", true),
+            (
+                "/apis/autoscaling/v2/namespaces/default/horizontalpodautoscalers/web",
+                true,
+            ),
+            ("/apis/metrics.k8s.io/v1beta1/nodes", true),
+            ("/apis/metrics.k8s.io/v1beta1/namespaces/default/pods", true),
+            ("/api/v1/namespaces", false),
+            ("/api/v1/namespaces/kube-system/configmaps/aws-auth", false),
+            ("/api/v1/namespaces/default/secrets/builder", false),
+            ("/api/v1/namespaces/default/serviceaccounts/default", false),
+            ("/api/v1/namespaces/default/services/web", false),
+            ("/api/v1/persistentvolumes", false),
+            ("/apis/storage.k8s.io/v1/storageclasses", false),
+            (
+                "/apis/rbac.authorization.k8s.io/v1/namespaces/default/rolebindings/view",
+                false,
+            ),
+            ("/apis/apps/v1", false),
+            ("/openapi/v3", false),
+            ("/healthz", false),
+        ];
+        for (path, decided) in rows {
+            let asks = reports_cluster_nodes(path);
+            assert_eq!(
+                asks, *decided,
+                "case {path:?}: expected the instances behind the cluster's nodes to be asked \
+                 for: {decided}, got {asks}"
+            );
+        }
+    }
 }

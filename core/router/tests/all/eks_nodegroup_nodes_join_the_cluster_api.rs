@@ -16,7 +16,12 @@
 //!   a node group whose nodes are registered while Amazon EKS holds no instance for
 //!   it is asked again, so an instance a scale made the group hold — one Amazon EKS
 //!   itself did not make — is a Ready node of the cluster too, rather than leaving
-//!   a cluster reporting no node for a node group whose group holds one;
+//!   a cluster reporting no node for a node group whose group holds one; and it is
+//!   asked again for EVERY answer those nodes decide, the WORKLOADS they run
+//!   included — one copy of a bootstrapped DaemonSet runs per node, so a client
+//!   polling a workload of the cluster (which is how an add-on's own workload is
+//!   read) is answered against the instances the group holds rather than against a
+//!   node registry only a read of the node collection would have refreshed;
 //! * a cluster with a dependent node group cannot be deleted: `DeleteCluster` is
 //!   refused 409 `ResourceInUseException` with the sentence
 //!   `Cluster has nodegroups attached`, leaving the cluster and the node group
@@ -125,6 +130,57 @@ fn ready_nodes_until(
     panic!(
         "{what}: expected {wanted} Ready node(s) of {nodegroup:?}, got {:?}",
         ready_nodes(runtime, endpoint, what, nodegroup)
+    );
+}
+
+/// The namespace every add-on Amazon EKS bootstraps a cluster with runs in, and the
+/// DaemonSet one of them installs there — a workload that runs ONE copy per node, so
+/// what it reports as desired IS the number of nodes the cluster holds.
+const KUBE_SYSTEM: &str = "kube-system";
+/// See [`KUBE_SYSTEM`].
+const NODE_LOCAL_WORKLOAD: &str = "kube-proxy";
+
+/// How many copies of that DaemonSet the cluster reports as desired, read through the
+/// workload's own path — a path naming no node and no pod.
+fn desired_copies(runtime: &tokio::runtime::Runtime, endpoint: &str, what: &str) -> u64 {
+    let answered = k8s(
+        runtime,
+        endpoint,
+        what,
+        "GET",
+        &format!("/apis/apps/v1/namespaces/{KUBE_SYSTEM}/daemonsets/{NODE_LOCAL_WORKLOAD}"),
+        None,
+    );
+    assert_eq!(
+        answered.status, 200,
+        "{what}: the bootstrapped DaemonSet must be served, got {answered:?}"
+    );
+    answered.body["status"]["desiredNumberScheduled"]
+        .as_u64()
+        .unwrap_or_else(|| {
+            panic!("{what}: a DaemonSet reports its desired count, got {answered:?}")
+        })
+}
+
+/// Wait until that DaemonSet reports `wanted` copies, reading NOTHING but its own path
+/// in between: a client polling the workload an add-on installed is asking about the
+/// cluster's nodes, so the answer is served against the instances its node groups hold
+/// rather than against a registry only another path would have refreshed.
+fn desired_copies_until(
+    runtime: &tokio::runtime::Runtime,
+    endpoint: &str,
+    what: &str,
+    wanted: u64,
+) {
+    for _ in 0..POLLS {
+        if desired_copies(runtime, endpoint, what) == wanted {
+            return;
+        }
+        look_again(runtime);
+    }
+    panic!(
+        "{what}: expected the {NODE_LOCAL_WORKLOAD} DaemonSet to want {wanted} copy/copies, got {}",
+        desired_copies(runtime, endpoint, what)
     );
 }
 
@@ -353,10 +409,18 @@ fn a_node_groups_nodes_are_the_instances_its_group_holds_whenever_it_came_to_hol
                 // AND SCALED BACK OUT WHERE THE GROUP LIVES, by something that is not
                 // Amazon EKS: the instances it holds afterwards are the cluster's
                 // nodes just the same, each Ready and naming the instance it is.
+                //
+                // The first read after that scale is the WORKLOAD's, not the node
+                // collection's: one copy of a bootstrapped DaemonSet runs per node, so
+                // a client polling a workload of this cluster is asking about its nodes
+                // and is answered against the instances the group holds — which is the
+                // read an add-on's own workload is polled through.
+                let before = desired_copies(&runtime, &endpoint, case);
                 scale_group(&router, &runtime, case, &group_name, scaled_to);
                 let wanted = usize::try_from(scaled_to).unwrap_or_default();
                 let instance_ids =
                     group_instance_ids_until(&router, &runtime, case, &group_name, wanted);
+                desired_copies_until(&runtime, &endpoint, case, before + scaled_to.unsigned_abs());
                 let nodes = ready_nodes_until(&runtime, &endpoint, case, nodegroup, wanted);
                 for instance_id in &instance_ids {
                     assert!(
