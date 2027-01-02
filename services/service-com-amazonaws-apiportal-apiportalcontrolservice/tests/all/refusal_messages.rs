@@ -56,13 +56,16 @@ const RULE_FILTERS_MAX: usize = 6;
 /// `smithy_query(query="operation", operation="ListProducts")`.
 const MAX_RESULTS_CEILING: i64 = 100;
 
-/// `ApiSelectionMode`'s values IN THE ORDER THE MODEL DECLARES THEM, which is the order a
-/// refusal lists them in (`smithy_query(query="shape", shape="ApiSelectionMode")`).
-const DECLARED_API_SELECTION_MODES: &[&str] = &["CUSTOM", "RULE_BASED"];
+/// `ApiSelectionMode`'s values in the order a refusal LISTS them, which is the order the
+/// front door's table of the admissible values is walked and not the order the model declares
+/// them in (`smithy_query(query="shape", shape="ApiSelectionMode")` declares `CUSTOM`,
+/// `RULE_BASED`; see `enum_value_set_order` for that rule).
+const LISTED_API_SELECTION_MODES: &[&str] = &["RULE_BASED", "CUSTOM"];
 
-/// `ResourceOwner`'s values in that same declared order
+/// `ResourceOwner`'s values in that same listed order, which for this type agrees with the
+/// order the model declares them in
 /// (`smithy_query(query="shape", shape="ResourceOwner")`).
-const DECLARED_RESOURCE_OWNERS: &[&str] = &["ALL", "SELF", "OTHER_ACCOUNTS"];
+const LISTED_RESOURCE_OWNERS: &[&str] = &["ALL", "SELF", "OTHER_ACCOUNTS"];
 
 /// The opening AWS puts on a refusal carrying one broken constraint — fixed text, and
 /// the framework's own spelling of it.
@@ -177,7 +180,7 @@ fn constraint_cases() -> Vec<ConstraintCase> {
             member: "apiSelectionConfiguration.apiSelectionMode",
             requirement: format!(
                 "Member must satisfy enum value set: [{}]",
-                DECLARED_API_SELECTION_MODES.join(", ")
+                LISTED_API_SELECTION_MODES.join(", ")
             ),
         },
         ConstraintCase {
@@ -211,7 +214,7 @@ fn constraint_cases() -> Vec<ConstraintCase> {
             member: "resourceOwner",
             requirement: format!(
                 "Member must satisfy enum value set: [{}]",
-                DECLARED_RESOURCE_OWNERS.join(", ")
+                LISTED_RESOURCE_OWNERS.join(", ")
             ),
         },
         ConstraintCase {

@@ -190,6 +190,12 @@ fn element_set(shapes: &[&'static Schema], collection: &str) -> Option<String> {
         .map(|kind| {
             requirement(match kind {
                 ViolationKind::Pattern(pattern) => ViolationKind::Pattern(unanchored(&pattern)),
+                // An element of an enumerated type names the set that type admits in the
+                // order THIS front door lists one ([`super::enum_value_sets`]), the same
+                // order a clause stated at a scalar member of that type lists it in.
+                ViolationKind::EnumValue(declared) => {
+                    ViolationKind::EnumValue(super::enum_value_sets::listed(&declared))
+                }
                 kind => kind,
             })
         })
@@ -216,6 +222,11 @@ fn element_set(shapes: &[&'static Schema], collection: &str) -> Option<String> {
 /// ([`unanchored`]): that pair is the model's way of making the match total, and this
 /// service publishes the expression itself. The CHECK still uses the model's pattern as
 /// written.
+///
+/// An enumerated type's admissible values are listed in the order this front door lists one
+/// ([`super::enum_value_sets`]) rather than in the order the model declares them — applied
+/// here, the one wording body, so the clause stated AT such a member and the one nested for a
+/// collection of that type ([`element_set`]) cannot disagree.
 fn worded(
     stated: &[Violation],
     collections: &HashMap<String, String>,
@@ -224,9 +235,13 @@ fn worded(
     if let Some(sentence) = empty_tags_map_of_a_tagging_write(stated, input_schema) {
         return Some(sentence.to_string());
     }
+    let listed: Vec<Violation> = stated
+        .iter()
+        .map(super::enum_value_sets::as_this_service_states_it)
+        .collect();
     let shapes = collection_shapes(input_schema);
     aws_validation_refusal_over_elements_stating(
-        &Refusal::Invalid(stated.to_vec()),
+        &Refusal::Invalid(listed),
         unanchored,
         |collection| collections.get(collection).cloned(),
         |collection| element_set(&shapes, collection),

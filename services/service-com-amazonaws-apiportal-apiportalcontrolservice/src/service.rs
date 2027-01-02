@@ -31,7 +31,9 @@
 //!   than refuses ([`unapplied_query_collection_bounds`]).
 //! - `override_refusal` — EDITED HERE. How this service words a request the framework
 //!   refused before any handler ran: the modelled `BadRequestException` over the
-//!   framework's own constraint envelope. See the inline note on that method.
+//!   framework's own constraint envelope, with an enumerated type's admissible values listed
+//!   the way this front door lists one ([`enum_value_sets`]). See the inline note on that
+//!   method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -46,6 +48,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod enum_value_sets;
 pub mod portal_preview;
 pub mod resource_owner_scope;
 pub mod submitted_values;
