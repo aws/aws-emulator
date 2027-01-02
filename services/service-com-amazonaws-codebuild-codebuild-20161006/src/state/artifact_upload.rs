@@ -279,6 +279,37 @@ pub fn destination_of(artifacts: &ProjectArtifacts, build_id: &str) -> Option<Ar
     })
 }
 
+/// The artifacts `artifacts` with the name the BUILDSPEC declares in place of the one the
+/// destination was configured with, for a destination that asked for that name — and
+/// `artifacts` unchanged for every other one.
+///
+/// `ProjectArtifacts$overrideArtifactName` is that request: "if this flag is set, a name
+/// specified in the buildspec file overrides the artifact name". The name it names is the
+/// `name` of the buildspec's own artifacts section for this destination, already calculated at
+/// build time (`super::buildspec`), and it takes the place of the configured name in the one
+/// composition that names an object ([`destination_of`]), so it is the `name` part of the key
+/// the build uploads under and of the location it reports — while the `path` and
+/// `namespaceType` around it, and every other member of the destination, stay as they were.
+///
+/// A destination that did not set the flag keeps its configured name, and so does one whose
+/// buildspec declares no name for it: there is then nothing to override it with.
+#[must_use]
+pub fn named_as_declared<'a>(
+    artifacts: &'a ProjectArtifacts,
+    declared: Option<&ArtifactDeclaration>,
+) -> ::std::borrow::Cow<'a, ProjectArtifacts> {
+    let declared_name = declared
+        .filter(|_| artifacts.override_artifact_name.unwrap_or(false))
+        .and_then(|declaration| declaration.name.as_deref());
+    match declared_name {
+        Some(name) => ::std::borrow::Cow::Owned(ProjectArtifacts {
+            name: Some(name.to_string()),
+            ..artifacts.clone()
+        }),
+        None => ::std::borrow::Cow::Borrowed(artifacts),
+    }
+}
+
 /// The KMS key the objects of one upload are SEALED under — `None` for a destination that
 /// opted OUT of encryption, whose objects are written naming no encryption and so take the
 /// bucket's own default.
@@ -840,6 +871,120 @@ mod tests {
             assert_eq!(
                 read, expected,
                 "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: a destination that asked for the buildspec to name its artifact composes its
+    /// object under the name that buildspec's own artifacts section declares, in place of the
+    /// name it was configured with; every other destination — one that did not ask, and one
+    /// whose buildspec declares no name for it — composes its object under the configured name,
+    /// and the `path` and namespace around the name are untouched either way.
+    ///
+    /// The rows differ along what the rule generalises over: whether the flag is set, whether
+    /// the buildspec declares a name, what that name is made of (one segment, a nested prefix,
+    /// a name already resolved from a variable), whether the destination carries a configured
+    /// name at all, and the members composed around it.
+    #[test]
+    fn a_flagged_destination_is_named_by_its_buildspec() {
+        /// One row: the case, the flag, the configured name, the name the buildspec declares,
+        /// and the key the destination then composes.
+        type Row = (
+            &'static str,
+            Option<bool>,
+            Option<&'static str>,
+            Option<&'static str>,
+            &'static str,
+        );
+        let rows: Vec<Row> = vec![
+            (
+                "the flag set and a name declared",
+                Some(true),
+                Some("configured-name"),
+                Some("renamed"),
+                "out/renamed",
+            ),
+            (
+                // The documented per-build folder: the declared name is a whole prefix, and
+                // every segment of it is part of the key.
+                "a declared name of several segments",
+                Some(true),
+                Some("configured-name"),
+                Some("renamed/42/output"),
+                "out/renamed/42/output",
+            ),
+            (
+                "the flag set but no name declared",
+                Some(true),
+                Some("configured-name"),
+                None,
+                "out/configured-name",
+            ),
+            (
+                "a name declared but the flag left off",
+                Some(false),
+                Some("configured-name"),
+                Some("renamed"),
+                "out/configured-name",
+            ),
+            (
+                "a name declared but no flag at all",
+                None,
+                Some("configured-name"),
+                Some("renamed"),
+                "out/configured-name",
+            ),
+            (
+                // Nothing configured the destination with a name, so the declared one is the
+                // only name the artifact has.
+                "the flag set on a destination that carries no name",
+                Some(true),
+                None,
+                Some("renamed/7/output"),
+                "out/renamed/7/output",
+            ),
+            (
+                "no flag and no declaration at all",
+                None,
+                Some("configured-name"),
+                None,
+                "out/configured-name",
+            ),
+        ];
+        for (case, flag, configured, declared, key) in rows {
+            let destination = ProjectArtifacts {
+                override_artifact_name: flag,
+                ..artifacts("out-bucket", Some("out"), None, configured, None)
+            };
+            let declaration = declared.map(|name| ArtifactDeclaration {
+                files: vec!["out.txt".to_string()],
+                name: Some(name.to_string()),
+                ..ArtifactDeclaration::default()
+            });
+            let named = named_as_declared(&destination, declaration.as_ref());
+            let composed = destination_of(&named, BUILD_ID)
+                .map(|destination| destination.key)
+                .unwrap_or_default();
+            assert_eq!(
+                composed, key,
+                "case {case:?}: expected the key {key:?}, got {composed:?}"
+            );
+            // Nothing but the name is taken from the buildspec: the destination the build
+            // runs with keeps every other member it was configured with.
+            assert_eq!(
+                (
+                    named.r#type.as_str(),
+                    named.location.as_deref(),
+                    named.path.as_deref(),
+                    named.override_artifact_name,
+                ),
+                (
+                    destination.r#type.as_str(),
+                    destination.location.as_deref(),
+                    destination.path.as_deref(),
+                    destination.override_artifact_name,
+                ),
+                "case {case:?}: only the artifact's name may be overridden, got {named:?}"
             );
         }
     }

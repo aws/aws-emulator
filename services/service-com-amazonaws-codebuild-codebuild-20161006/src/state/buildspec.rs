@@ -292,6 +292,10 @@ const EXCLUDE_PATHS_KEY: &str = "exclude-paths";
 /// See [`ARTIFACTS_KEY`]: the artifacts "identified by an artifact identifier" each of the
 /// build's secondary destinations takes its files from.
 const SECONDARY_ARTIFACTS_KEY: &str = "secondary-artifacts";
+/// See [`ARTIFACTS_KEY`]: the `name` the section declares for the artifact, which NAMES the
+/// destination of a build that asked for the buildspec to name it
+/// (`super::named_as_declared`).
+const ARTIFACT_NAME_KEY: &str = "name";
 /// The buildspec's `reports` key, whose sections each declare "the report group name or
 /// ARN" one of the build's reports belongs to.
 const REPORTS_KEY: &str = "reports";
@@ -522,6 +526,12 @@ pub struct ArtifactDeclaration {
     /// The `exclude-paths` patterns, in declaration order: a file `files` names and one of
     /// these matches is no part of the artifact. Empty when the section excludes nothing.
     pub exclude_paths: Vec<String>,
+    /// The `name` the section declares for the artifact, with the variables it writes already
+    /// substituted ([`artifact_names_at_build_time`]) — `None` when the section declares none,
+    /// or declares one that came to nothing. It is the name the artifact is STORED under
+    /// wherever the destination asked for the buildspec to name it
+    /// (`super::named_as_declared`).
+    pub name: Option<String>,
 }
 
 /// Read `buildspec` as the phases a build runs, or WHY it could not be read: what the
@@ -719,6 +729,12 @@ fn read_artifacts(declared: &::yaml_rust2::yaml::Hash) -> ArtifactDeclaration {
         // Read exactly as `files` is, down to a single scalar naming one pattern: the two
         // members are the same kind of path list, one selecting and one excluding.
         exclude_paths: declared_patterns(mapping_get(declared, EXCLUDE_PATHS_KEY)),
+        // A name of nothing but whitespace names nothing, the way every other written value
+        // of a specification is read here.
+        name: mapping_get(declared, ARTIFACT_NAME_KEY)
+            .and_then(scalar_string)
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty()),
     }
 }
 
@@ -1175,11 +1191,20 @@ pub fn declared_references(
 const MAX_SUBSTITUTED_VALUE_BYTES: usize = 8 * 1024;
 
 /// `written` with every `$NAME` and `${NAME}` reference replaced by the value `variables`
-/// holds for that name, and by nothing for a name it holds none for.
+/// holds for that name, and by nothing for a name it holds none for ([`substituted_by`]).
+fn substituted_variables(written: &str, variables: &BTreeMap<String, String>) -> String {
+    substituted_by(written, &|name| variables.get(name).cloned())
+}
+
+/// `written` with every `$NAME` and `${NAME}` reference replaced by what `value_of` answers
+/// for that name, and by nothing for a name it answers nothing for — the one reading of a
+/// buildspec value that names variables, whether those are held in a map
+/// ([`substituted_variables`]) or by the build's own session
+/// ([`artifact_names_at_build_time`]).
 ///
 /// One pass over the characters, so a substituted value that itself spells a reference is not
 /// substituted again, and the result is bounded by [`MAX_SUBSTITUTED_VALUE_BYTES`].
-fn substituted_variables(written: &str, variables: &BTreeMap<String, String>) -> String {
+fn substituted_by(written: &str, value_of: &dyn Fn(&str) -> Option<String>) -> String {
     if !written.contains('$') {
         return written.to_string();
     }
@@ -1211,8 +1236,8 @@ fn substituted_variables(written: &str, variables: &BTreeMap<String, String>) ->
             resolved.push('$');
             continue;
         }
-        if let Some(value) = variables.get(&name) {
-            resolved.push_str(value);
+        if let Some(value) = value_of(&name) {
+            resolved.push_str(value.as_str());
         }
         if resolved.len() > MAX_SUBSTITUTED_VALUE_BYTES {
             ::tracing::debug!(
@@ -1546,7 +1571,10 @@ pub fn run_commands(
             log
         },
         exported_variables: exported_variables(&shell, &read),
-        spec: Some(read),
+        // The NAME each artifact section declares is calculated at build time, so it is
+        // resolved here — against the session the build's own commands left behind — rather
+        // than when the document was read ([`artifact_names_at_build_time`]).
+        spec: Some(artifact_names_at_build_time(read, &shell)),
         // Where the last phase that ran left the build's clock, which is where its own
         // finishing work begins.
         ended_millis: clock.at_millis,
@@ -1933,6 +1961,45 @@ fn session_variables(
     variables
 }
 
+/// `read` with the NAME each of its artifact sections declares resolved as the build
+/// CALCULATED it: the references that name writes are worth what `shell` — the session the
+/// build's own commands ran in — holds for them.
+///
+/// The name of an artifact a buildspec declares is not read when the document is: "the name
+/// specified in a buildspec file is calculated at build time"
+/// (`ProjectArtifacts$overrideArtifactName`), so the variables it writes are substituted once
+/// the commands that could set them have run, against the session they left behind — which is
+/// how a reference the specification's own `env` block declares is resolved too
+/// ([`declared_references`]). A name that comes to nothing at all — every reference it writes
+/// unset — declares no name, the way every other written value of a specification is read
+/// here, so the destination keeps the name it was configured with.
+///
+/// The SECONDARY sections are resolved the same way: each one names its own destination, and
+/// the build calculates every one of those names at the same point.
+fn artifact_names_at_build_time(mut read: Buildspec, shell: &BuildShell) -> Buildspec {
+    if let Some(declaration) = read.artifacts.as_mut() {
+        resolve_artifact_name(declaration, shell);
+    }
+    for declaration in read.secondary_artifacts.values_mut() {
+        resolve_artifact_name(declaration, shell);
+    }
+    read
+}
+
+/// One artifact section's declared name, substituted as [`artifact_names_at_build_time`]
+/// states.
+fn resolve_artifact_name(declaration: &mut ArtifactDeclaration, shell: &BuildShell) {
+    let Some(written) = declaration.name.as_deref() else {
+        return;
+    };
+    let resolved = substituted_by(written, &|name| {
+        shell.variable(name).map(str::to_string)
+    });
+    declaration.name = Some(resolved)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+}
+
 /// The variables the buildspec's `exported-variables` named, with the values the build's
 /// session ended holding — `None` when the buildspec named none or the session held a
 /// value for none of them.
@@ -1963,6 +2030,96 @@ mod tests {
         PHASE_STATUS_TIMED_OUT,
     };
     use crate::ops::types::{Build, BuildPhase, ProjectSource};
+
+    /// RULE: the NAME a buildspec's artifacts section declares is read off the document and
+    /// calculated at BUILD TIME — every `$NAME`/`${NAME}` reference it writes is worth what the
+    /// build's own session holds for that name once its commands have run, and nothing for a
+    /// name the session holds none for, leaving a name that came to nothing declaring none.
+    ///
+    /// The rows differ along what the rule generalises over: whether the name writes a
+    /// reference at all, which spelling it writes, which of the build's variables it names (one
+    /// CodeBuild publishes for the build, one a command of the build set), how many references
+    /// one name writes, and a reference nothing holds a value for.
+    #[test]
+    fn a_declared_artifact_name_is_calculated_at_build_time() {
+        /// One row: the case, the `name` the section declares, and the name the build
+        /// calculated for it.
+        type Row = (&'static str, &'static str, Option<&'static str>);
+        let rows: [Row; 7] = [
+            ("a name that writes no reference", "renamed", Some("renamed")),
+            (
+                // The documented per-build folder: the build's own number decides the prefix.
+                "the build's own number",
+                "renamed/$CODEBUILD_BUILD_NUMBER/output",
+                Some("renamed/38/output"),
+            ),
+            (
+                "the braced spelling of the same reference",
+                "renamed/${CODEBUILD_BUILD_NUMBER}",
+                Some("renamed/38"),
+            ),
+            (
+                "the build's own id",
+                "under/$CODEBUILD_BUILD_ID",
+                Some("under/a-project:a-uuid"),
+            ),
+            (
+                "a variable a command of the build set",
+                "bundle-$STAMP",
+                Some("bundle-2026"),
+            ),
+            (
+                "two references in one name",
+                "$STAMP/$CODEBUILD_BUILD_NUMBER",
+                Some("2026/38"),
+            ),
+            (
+                // An unset reference substitutes nothing, which is what a shell substitutes
+                // for one — so this name came to nothing and declares none.
+                "nothing but a reference the build holds no value for",
+                "$NOT_A_BUILD_VARIABLE",
+                None,
+            ),
+        ];
+        for (case, declared, expected) in rows {
+            let build = Build {
+                id: Some("a-project:a-uuid".to_string()),
+                build_number: Some(38),
+                source: Some(ProjectSource {
+                    r#type: "NO_SOURCE".to_string(),
+                    buildspec: Some(format!(
+                        "version: 0.2\nphases:\n  build:\n    commands:\n      \
+                         - export STAMP=2026\nartifacts:\n  files:\n    - out.txt\n  \
+                         name: \"{declared}\"\n"
+                    )),
+                    ..ProjectSource::default()
+                }),
+                ..Build::default()
+            };
+            let run = run_commands(&build, STARTED_MILLIS, DUE_MILLIS, BuildSeed::default(), None);
+            let calculated = run
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.artifacts.as_ref())
+                .and_then(|declaration| declaration.name.clone());
+            assert_eq!(
+                calculated.as_deref(),
+                expected,
+                "case {case:?}: expected the calculated name {expected:?}, got {calculated:?}"
+            );
+            // The rest of the section is read as it was written, whatever the name came to.
+            let files = run
+                .spec
+                .and_then(|spec| spec.artifacts)
+                .map(|declaration| declaration.files)
+                .unwrap_or_default();
+            assert_eq!(
+                files,
+                vec!["out.txt".to_string()],
+                "case {case:?}: the declared files must be read as written, got {files:?}"
+            );
+        }
+    }
 
     /// RULE: an `on-failure` value names the directive it spells, whatever case it is written
     /// in; a retry directive's count is the number written after it, one re-run for a value

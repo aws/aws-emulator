@@ -1223,17 +1223,23 @@ async fn perform<Eng: Send + Sync + 'static>(
     let mut refusal = None;
     let mut uploaded = None;
     if let Some(artifacts) = claimed.artifacts.as_ref() {
-        if let Some(destination) = artifact_upload::destination_of(artifacts, build_id) {
+        // WHICH files go there is the buildspec's `artifacts` section, and for a build that
+        // asked for it that section also NAMES the destination
+        // (`artifact_upload::named_as_declared`), so the key and the location it composes are
+        // the ones the name calculated at build time gives it.
+        let declared = spec.as_ref().and_then(|spec| spec.artifacts.as_ref());
+        let artifacts = artifact_upload::named_as_declared(artifacts, declared);
+        if let Some(destination) = artifact_upload::destination_of(&artifacts, build_id) {
             let reported = claimed.build.artifacts.clone().unwrap_or_default();
             match artifact_upload::upload(
                 callback,
                 region,
                 artifact_upload::UploadTarget {
                     destination: &destination,
-                    sealed_under: artifact_upload::sealing_key(artifacts, build_key),
+                    sealed_under: artifact_upload::sealing_key(&artifacts, build_key),
                 },
                 &reported,
-                spec.as_ref().and_then(|spec| spec.artifacts.as_ref()),
+                declared,
                 &produced,
                 identity.as_ref(),
             )
@@ -1248,14 +1254,20 @@ async fn perform<Eng: Send + Sync + 'static>(
     }
     let mut secondary_artifacts = Vec::new();
     for artifacts in &claimed.secondary_artifacts {
-        let Some(destination) = artifact_upload::destination_of(artifacts, build_id) else {
-            continue;
-        };
         // The identifier is what addresses this destination's own files in the buildspec
         // (`artifacts/secondary-artifacts/<identifier>`), so a destination with none, or
         // one the buildspec declares no section for, has nothing declared to upload —
         // which the upload below reports as the client error it is.
         let identifier = artifacts.artifact_identifier.clone().unwrap_or_default();
+        let declared = spec
+            .as_ref()
+            .and_then(|spec| spec.secondary_artifacts.get(&identifier));
+        // And that same section NAMES this destination where the destination asked for it,
+        // exactly as it names the primary one above.
+        let artifacts = artifact_upload::named_as_declared(artifacts, declared);
+        let Some(destination) = artifact_upload::destination_of(&artifacts, build_id) else {
+            continue;
+        };
         let reported = claimed
             .build
             .secondary_artifacts
@@ -1269,11 +1281,10 @@ async fn perform<Eng: Send + Sync + 'static>(
             region,
             artifact_upload::UploadTarget {
                 destination: &destination,
-                sealed_under: artifact_upload::sealing_key(artifacts, build_key),
+                sealed_under: artifact_upload::sealing_key(&artifacts, build_key),
             },
             &reported,
-            spec.as_ref()
-                .and_then(|spec| spec.secondary_artifacts.get(&identifier)),
+            declared,
             &produced,
             identity.as_ref(),
         )
