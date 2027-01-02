@@ -379,20 +379,20 @@ struct WordingRow {
 /// several products, because what each of them is, is recorded per connector and not shared.
 const WORDING_ROWS: &[WordingRow] = &[
     WordingRow {
-        case: "the user name of a service account of the project",
+        case: "the user name of the account the provider issues for the project",
         connection_type: "MIXPANEL",
         member: "BasicAuthenticationProperties",
         key: "USERNAME",
-        display_name: Some("Service Account Username"),
+        display_name: Some("Mixpanel Username"),
         default_value: None,
         validated: false,
     },
     WordingRow {
-        case: "the secret of that same service account",
+        case: "the password of that same account",
         connection_type: "MIXPANEL",
         member: "BasicAuthenticationProperties",
         key: "PASSWORD",
-        display_name: Some("Service Account Secret"),
+        display_name: Some("Mixpanel Password"),
         default_value: None,
         validated: false,
     },

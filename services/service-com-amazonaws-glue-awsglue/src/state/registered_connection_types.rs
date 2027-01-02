@@ -176,7 +176,13 @@ impl RegisteredConnectionTypeEntry {
         // The options the family publishes, carried as the list the catalog lists them in: the
         // configuration of each compute environment presents the ones its driver takes at their
         // positions, and the map a job writes into is that same list keyed by name.
-        let listed_options = family.listed_connection_options();
+        //
+        // The ENTITY option is published with NO form: what a job may name is an entity the
+        // registration's own REST configuration reaches, and a registration states no pattern
+        // those names are written in, so none is published for it
+        // ([`without_a_published_entity_form`]) — exactly as none is published for a connector the
+        // catalog publishes by the protocol it speaks.
+        let listed_options = without_a_published_entity_form(family.listed_connection_options());
         // A registration declares no configuration of a compute environment's own driver: the
         // connector is configured in every environment with what a REST source's family
         // publishes, so no connector catalog is read for one.
@@ -274,13 +280,18 @@ impl RegisteredConnectionTypeEntry {
         // A connector an account registered is reached by the REST configuration that
         // registration declared, so the stored secret is published the way it is for every
         // connector reached by a key of its own, and the client application the caller
-        // registered with the provider is named by the type's own name.
+        // registered with the provider is named by the type's own name. Every descriptor such a
+        // read answers is published under the LABEL of the name it carries, because the
+        // registration is what the read answers and nothing of it spells a label of its own — so
+        // the credential halves a declared kind calls for are labelled exactly as a declared
+        // property is ([`descriptor_of`]).
         let mut descriptors = authentication_configuration(
             &types,
             CUSTOM_CONNECTION_FAMILY,
             None,
             &self.connection_type,
             true,
+            false,
         )?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
             descriptors.basic_authentication_properties =

@@ -609,6 +609,7 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         profile,
         connection_type_display_name(entry.connection_type),
         entry.rest_integration,
+        entry.rest_integration,
     );
     // Such a connector's credentials are keyed by the key its provider issues the credential
     // under, which is published for the KIND of connector rather than per product, so a row
@@ -1483,11 +1484,13 @@ fn entity_name_validation(connector: &str) -> String {
 /// and states nothing about how it is written.
 ///
 /// The catalog publishes no form for that option on a connector whose own row records that it
-/// publishes none ([`ConnectorProfile::publishes_no_entity_form`]), and on a connector published
+/// publishes none ([`ConnectorProfile::publishes_no_entity_form`]), on a connector published
 /// BY THE PROTOCOL it speaks, whose entities are the ones the configuration of its requests names
-/// one by one rather than whatever a shared pattern matches — while a connector whose row records
-/// a form keeps it ([`ConnectorProfile::connection_options`], read before this is applied).
-fn without_a_published_entity_form(mut options: Vec<Property>) -> Vec<Property> {
+/// one by one rather than whatever a shared pattern matches, and on a type an ACCOUNT REGISTERED,
+/// whose registration states the entities its requests reach and no pattern their names take —
+/// while a connector whose row records a form keeps it
+/// ([`ConnectorProfile::connection_options`], read before this is applied).
+pub(super) fn without_a_published_entity_form(mut options: Vec<Property>) -> Vec<Property> {
     for option in &mut options {
         if option.name == ENTITY_NAME_OPTION {
             // The option is still published WITH its validation list, as every property of this
@@ -1606,12 +1609,20 @@ pub fn takes_stored_credentials(authentication_types: &[&str]) -> bool {
 /// speaks ([`ConnectionTypeEntry::rest_integration`]) rather than under a vendor id of its own,
 /// which is what decides the label and the form of the stored secret
 /// ([`secret_arn_property`]).
+///
+/// `credentials_spelled_as_written` is whether the halves of an account's own credential are
+/// published under the key a create states them under SPELLED AS THAT KEY IS WRITTEN rather than
+/// under the label composed from it ([`display_label`]): the catalog spells them that way for a
+/// connector it publishes by the protocol it speaks, while every descriptor of a type an ACCOUNT
+/// REGISTERED is published under the label of the name it was declared with — the registration is
+/// what such a read answers, and nothing of it spells a label of its own.
 pub fn authentication_configuration(
     authentication_types: &[&str],
     family: ConnectionFamily,
     profile: Option<&ConnectorProfile>,
     connector: &str,
     published_by_protocol: bool,
+    credentials_spelled_as_written: bool,
 ) -> Option<AuthConfiguration> {
     if authentication_types.is_empty() {
         return None;
@@ -1662,7 +1673,7 @@ pub fn authentication_configuration(
             at_credential_phase(basic_authentication_properties(
                 family,
                 profile,
-                published_by_protocol,
+                credentials_spelled_as_written,
             ))
         }),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
@@ -2364,16 +2375,17 @@ const SCOPE_DESCRIPTION: &str =
 /// two connectors reached with an account's own credentials are not answered with one
 /// account of them.
 ///
-/// `published_by_protocol` is whether the catalog publishes this connector BY THE PROTOCOL it
-/// speaks ([`ConnectionTypeEntry::rest_integration`]), whose document writes every name as the
-/// KEY spells it rather than as a label composed from that key's words — the same rule its
-/// credential keys ([`rest_connector_credential_descriptors`]) and the mechanisms it admits
+/// `spelled_as_written` is whether the document this pair is published in writes every name as
+/// the KEY spells it rather than as a label composed from that key's words — what the catalog does
+/// for a connector it publishes BY THE PROTOCOL it speaks
+/// ([`ConnectionTypeEntry::rest_integration`]), the same rule its credential keys
+/// ([`rest_connector_credential_descriptors`]) and the mechanisms it admits
 /// ([`authentication_type_description`]) are published under, so one document spells one name
 /// one way.
 fn basic_authentication_properties(
     family: ConnectionFamily,
     profile: Option<&ConnectorProfile>,
-    published_by_protocol: bool,
+    spelled_as_written: bool,
 ) -> HashMap<String, Property> {
     let mut properties = property_map(
         [
@@ -2383,7 +2395,7 @@ fn basic_authentication_properties(
         .into_iter()
         .map(|(name, description, order)| {
             let mut credential = property(name, description, true, PROPERTY_TYPE_SECRET);
-            if published_by_protocol {
+            if spelled_as_written {
                 credential.display_name = Some(name.to_string());
             }
             if family.reached_by_rest_requests() {

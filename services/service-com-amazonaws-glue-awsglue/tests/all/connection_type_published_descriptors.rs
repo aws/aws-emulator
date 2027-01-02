@@ -385,11 +385,11 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         connection_type: PUBLISHED_TYPE,
         username: Credential {
             key: "USERNAME",
-            // The document of a connector reached by a REST configuration writes every name as
-            // the KEY spells it, which is how its credential keys and the mechanisms it admits
-            // are published too, so a half the registration declared nothing of is labelled with
-            // the key a create states it under rather than with the words of that key.
-            display_name: "USERNAME",
+            // Every descriptor a read of a REGISTERED type answers is published under the LABEL
+            // of the name it carries: the registration is what such a read answers and nothing of
+            // it spells a label of its own, so a half the registration declared nothing of is
+            // labelled exactly as a half it DID declare is.
+            display_name: "Username",
             property_type: "SECRET",
             required: true,
             key_override: Some("username"),
@@ -397,7 +397,7 @@ const CREDENTIAL_ROWS: &[CredentialRow] = &[
         },
         password: Credential {
             key: "PASSWORD",
-            display_name: "PASSWORD",
+            display_name: "Password",
             property_type: "SECRET",
             required: true,
             key_override: Some("password"),

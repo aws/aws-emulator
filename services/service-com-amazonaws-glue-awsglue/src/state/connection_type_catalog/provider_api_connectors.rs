@@ -310,17 +310,19 @@ const AMPLITUDE_EXPERIMENT_ENDPOINTS: &[PublishedValue] = &[
 
 /// The base addresses of the Avalara AvaTax API, one per environment of the product an account
 /// is created against.
+///
+/// RECORDED: this connector's row publishes each address under NO label of its own, so each is
+/// published under the address as written — the label of an admitted value is recorded per
+/// connector, like everything else of its row, and a row recording none names the value itself.
 const AVALARA_ENDPOINTS: &[PublishedValue] = &[
     described_value(
         "https://rest.avatax.com",
         "The production environment of the Avalara AvaTax API.",
-    )
-    .named(PRODUCTION_ENVIRONMENT),
+    ),
     described_value(
         "https://sandbox-rest.avatax.com",
         "The customer's own test environment of the Avalara AvaTax API.",
-    )
-    .named(SANDBOX_ENVIRONMENT),
+    ),
 ];
 
 /// The base addresses of the Honeycomb API, one per region the provider serves an account's own
@@ -359,6 +361,27 @@ const KLAVIYO_API_REVISION: &str = "2024-10-15";
 /// The scheme the Klaviyo API presents a provider-issued key under: the scheme that provider
 /// named after itself, which carries the key in place of the template's placeholder.
 const KLAVIYO_API_KEY_FORMAT: &str = "Klaviyo-API-Key {value}";
+
+/// The scheme the Omnisend API presents a provider-issued key under, under the same rule; see
+/// [`KLAVIYO_API_KEY_FORMAT`].
+const OMNISEND_API_KEY_FORMAT: &str = "Omnisend-API-Key {value}";
+
+/// The scheme the Statuspage API presents a provider-issued key under: the scheme that provider
+/// names its own authorizations by, which carries the key in place of the template's
+/// placeholder.
+const STATUSPAGE_API_KEY_FORMAT: &str = "OAuth {value}";
+
+/// The header the Octopus Deploy API takes a provider-issued key in: the key that provider named
+/// after itself, which is the one header its own requests present the value in.
+const OCTOPUS_API_KEY_HEADER: &str = "X-Octopus-ApiKey";
+
+/// The header the Pinecone API takes a provider-issued key in, under the same rule; see
+/// [`OCTOPUS_API_KEY_HEADER`].
+const PINECONE_API_KEY_HEADER: &str = "Api-Key";
+
+/// The header the Postman API takes a provider-issued key in, under the same rule; see
+/// [`OCTOPUS_API_KEY_HEADER`].
+const POSTMAN_API_KEY_HEADER: &str = "X-Api-Key";
 
 /// The release of the Persona API this connector reads through, which is the version its
 /// requests state under that provider's own header.
@@ -465,12 +488,21 @@ const BITBUCKET_TOKEN_URLS: &[PublishedValue] = &[described_value(
 )];
 
 /// The address the Contentful authorization server sends a user to for an authorization code.
-/// The catalog records no address for the endpoint the code is exchanged at, so that one is the
-/// caller's to write, as every endpoint the catalog publishes no address of is.
 const CONTENTFUL_AUTHORIZATION_URLS: &[PublishedValue] = &[described_value(
     "https://be.contentful.com/oauth/authorize",
     "Contentful auth code URL.",
 )];
+
+/// The address that same server issues tokens at; see [`CONTENTFUL_AUTHORIZATION_URLS`].
+const CONTENTFUL_TOKEN_URLS: &[PublishedValue] = &[described_value(
+    "https://be.contentful.com/oauth/token",
+    "Contentful token URL.",
+)];
+
+/// The environment of a Contentful space this connector reads when a create states none: the
+/// one every space is published with, which is what makes the environment a property a create
+/// may leave unset.
+const CONTENTFUL_ENVIRONMENT: &str = "master";
 
 /// The scheme the dbt Cloud API presents a provider-issued key under: the scheme that provider
 /// named after the token it issues, which carries the key in place of the template's
@@ -674,13 +706,15 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
                 "environment",
                 "Enter the environment of that Contentful space this connection reads.",
                 PROPERTY_LOCATION_PATH,
-            ),
+            )
+            .defaulting_to(CONTENTFUL_ENVIRONMENT),
         ])
         .credentials(&[bearer_credential(
             "accessToken",
             "The access token Contentful issues for your space.",
         )])
-        .authorization_urls(CONTENTFUL_AUTHORIZATION_URLS),
+        .authorization_urls(CONTENTFUL_AUTHORIZATION_URLS)
+        .token_urls(CONTENTFUL_TOKEN_URLS),
     // The CRM whose API takes the key it issues and the ADDRESS of the user it was issued for,
     // each under a header of the provider's own naming, and states the application the key reads
     // through on every request the connector makes.
@@ -965,6 +999,54 @@ pub(super) const PROVIDER_API_CONNECTORS: &[ConnectorProfile] = &[
             "The API key Nuclino issues for your team.",
         )
         .sent_as(AUTHORIZATION_HEADER)]),
+    // The deployment platform, served on the space an account runs its own instance of: that
+    // provider takes the key it issues under a header it named after itself, written into no
+    // template at all — the value is sent as the provider issued it.
+    profile("OCTOPUS").credentials(&[provider_credential(
+        "apiKey",
+        "The API key Octopus Deploy issues for your space.",
+    )
+    .sent_as(OCTOPUS_API_KEY_HEADER)]),
+    // The email-marketing platform served at the one address its provider runs the release this
+    // connector reads through on, read with the key that provider issues presented under the
+    // scheme it named after itself.
+    profile("OMNISEND")
+        .properties(&[published_base_address("https://api.omnisend.com/v3")
+            .published()
+            .required()])
+        .credentials(&[authorization_credential(
+            "api_key",
+            "The API key Omnisend issues for your account.",
+            OMNISEND_API_KEY_FORMAT,
+        )]),
+    // The vector database, read at the one address its provider serves its control plane on:
+    // that provider takes the key it issues under a header of its own naming, carrying the value
+    // in the template the bearer scheme names.
+    profile("PINECONE")
+        .properties(&[published_base_address("https://api.pinecone.io")
+            .published()
+            .required()])
+        .credentials(&[provider_credential(
+            "api_key",
+            "The API key Pinecone issues for your project.",
+        )
+        .sent_as(PINECONE_API_KEY_HEADER)
+        .formatted_as(BEARER_FORMAT)]),
+    // The API platform, read with the key its provider issues under a header of that provider's
+    // own naming, carrying the value in the same template; see the row above.
+    profile("POSTMAN").credentials(&[provider_credential(
+        "api_key",
+        "The API key Postman issues for your account.",
+    )
+    .sent_as(POSTMAN_API_KEY_HEADER)
+    .formatted_as(BEARER_FORMAT)]),
+    // The status-page platform, read with the key its provider issues presented under the scheme
+    // that provider names its own authorizations by.
+    profile("STATUSPAGE").credentials(&[authorization_credential(
+        "api_key",
+        "The API key Statuspage issues for your organization.",
+        STATUSPAGE_API_KEY_FORMAT,
+    )]),
     // The session-replay platform: its API is read with the key its provider issues, presented
     // under the scheme that provider named after the token, and a request addresses the
     // ORGANIZATION and the PROJECT whose sessions it reads through segments of the address, which

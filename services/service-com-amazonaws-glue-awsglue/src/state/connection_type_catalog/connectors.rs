@@ -1150,6 +1150,20 @@ pub(super) const ENTITY_NAME_PATTERN: &str = r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$";
 /// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
 const FRESHSALES_ENTITY_PATTERN: &str = "^(sales_accounts|contacts)$";
 
+/// The form the entity option of the product-analytics platform takes: the PATH that provider's
+/// own API addresses an entity by — the segments of the report the value names and the project
+/// the reading is scoped to — which is what its row records for the option instead of the form
+/// every entity name is written in ([`ENTITY_NAME_PATTERN`]).
+///
+/// RECORDED catalog data, as every connector row is ([`CONNECTOR_PROFILES`]).
+const MIXPANEL_ENTITY_PATTERN: &str =
+    r"^(/[a-z]{6,12})(/[a-z]{4,21})?(/[a-z]{3,6})?(\?project_id=\d+)$";
+
+/// What that form requires of the value, as this connector's own row states it: an entity that
+/// product publishes. Recorded beside the pattern, because the catalog publishes the pair
+/// together.
+const MIXPANEL_ENTITY_VALIDATION: &str = "Entity name must be a valid Mixpanel entity";
+
 /// The form the catalog publishes for the authorization endpoint of the collaboration
 /// platform's own provider: the authorize endpoint of ONE tenant on that provider's identity
 /// host, the tenant being the label of the path a create fills in. Recorded per connector, like
@@ -3518,21 +3532,14 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
     // account's own credential, read one version of that API at a time.
     profile("MIXPANEL")
         .basic_credentials(&[
-            PropertySpec::new(
-                USERNAME_PROPERTY,
-                "The user name of the Mixpanel service account this connection reads the \
-                 project as.",
-            )
-            .required()
-            .credential()
-            .labelled("Service Account Username"),
-            PropertySpec::new(
-                PASSWORD_PROPERTY,
-                "The secret of that Mixpanel service account.",
-            )
-            .required()
-            .credential()
-            .labelled("Service Account Secret"),
+            PropertySpec::new(USERNAME_PROPERTY, "Mixpanel Basic auth login username.")
+                .required()
+                .credential()
+                .labelled("Mixpanel Username"),
+            PropertySpec::new(PASSWORD_PROPERTY, "Mixpanel Basic auth login password.")
+                .required()
+                .credential()
+                .labelled("Mixpanel Password"),
         ])
         .options(&[
             api_version("Select the Mixpanel API version.")
@@ -3540,7 +3547,11 @@ pub const CONNECTOR_PROFILES: &[ConnectorProfile] = &[
                 .admitting(&[value("2.0")])
                 .defaulting_to("2.0")
                 .scoped_to(&[DATA_OPERATION_READ]),
-            entity_name("Select the Mixpanel entity a job reads."),
+            // Recorded: the names this provider publishes its entities under are the paths its
+            // own API addresses them by, so the form the catalog publishes for the option is that
+            // provider's own path form rather than the one a SaaS entity name takes in general.
+            entity_name_of_the_product()
+                .matching(MIXPANEL_ENTITY_PATTERN, MIXPANEL_ENTITY_VALIDATION),
         ]),
     // The stores a FEDERATED CATALOG queries through a connector of this service's own
     // ([`CONNECTION_TYPE_CATALOG`](super::CONNECTION_TYPE_CATALOG) records their rows): the

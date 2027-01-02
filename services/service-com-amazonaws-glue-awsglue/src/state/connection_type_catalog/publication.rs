@@ -243,6 +243,10 @@ pub const CONNECTION_TYPE_DESCRIPTIONS: &[(&str, &str)] = &[
         "MOLLIE",
         "REST connector for Mollie, a European online payments platform.",
     ),
+    (
+        "PINECONE",
+        "Pinecone REST connector \u{2014} indexes, collections and backups.",
+    ),
 ];
 
 /// The connection type the catalog publishes the product of `connection_type` under, where

@@ -422,11 +422,7 @@ const CREDENTIAL_HALVES: &[(&str, &str, &str)] = &[
     ("SNOWFLAKE", "USERNAME", "Enter your username."),
     ("SNOWFLAKE", "PASSWORD", "Enter your password."),
     ("DOCUMENTDB", "USERNAME", "Enter your username."),
-    (
-        "MIXPANEL",
-        "USERNAME",
-        "The user name of the Mixpanel service account this connection reads the project as.",
-    ),
+    ("MIXPANEL", "USERNAME", "Mixpanel Basic auth login username."),
 ];
 
 /// Each half of an account's own credential is published as the catalog states it: the
