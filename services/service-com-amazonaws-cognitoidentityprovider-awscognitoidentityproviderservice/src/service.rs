@@ -115,6 +115,21 @@
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
 //!
+//! ## What an answer tells a BROWSER
+//!
+//! This API is addressed straight from a web page — the sign-in surface is `@optionalAuth`
+//! with no auth scheme, because a client has no credentials until it has signed in — and a
+//! browser hands a cross-origin answer to the page that asked only when the ANSWER states
+//! `Access-Control-Allow-Origin`, and lets it read a response header only when that header is
+//! named in `Access-Control-Expose-Headers`. So the two terms this endpoint's preflight
+//! promises ([`cors_preflight`]) are stated on every answer to a call a browser made, the
+//! refusal as much as the success. The rule is [`browser_answers`]'s, wired at the same two
+//! layers as the report above: [`browser_answers::AnsweringABrowser`] round each row of the
+//! table, and [`browser_answers::SharedWithEveryOrigin`] round the definition. Beside it,
+//! [`error_wire::NamingTheErrorShape`] names the error shape of a failure the FRAMEWORK
+//! rendered in the header a client resolves one from, which is the only place a page can read
+//! a refusal's class at all.
+//!
 //! ## The usage this service meters its own calls into
 //!
 //! An account's API usage is published in the reserved `AWS/Usage` namespace, and a user
@@ -196,6 +211,10 @@ mod representable_integers;
 /// The CORS PREFLIGHT this endpoint answers a browser with, which is the request that
 /// precedes every call a web page makes to this API ([`cors_preflight::answer`]).
 mod cors_preflight;
+
+/// The terms the ANSWER to such a call carries, so the page that asked may read it —
+/// on the refusal as much as on the success ([`browser_answers::answering`]).
+mod browser_answers;
 
 /// The OAuth2 endpoints a pool's DOMAIN serves — its token, user-info and revocation
 /// endpoints — which the pool's own discovery document announces ([`oauth2::answer`]).
@@ -549,11 +568,18 @@ fn resolved_rather_than_refused(operation: &str, violation: &Violation) -> bool 
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers (see the module
-    /// docs), and so that a request presenting NO credential at all is refused in the class
-    /// AWS names for that one failure ([`unsigned_request`]). Identity, the protocol and the
-    /// operations are the generated entry's untouched.
-    entry: RequestIdEnvelopeDefinition<
-        unsigned_request::MissingCredentialDefinition<crate::ServiceDefinition<Eng>>,
+    /// docs), so that a request presenting NO credential at all is refused in the class
+    /// AWS names for that one failure ([`unsigned_request`]), so that such a failure names its
+    /// error shape in the header a client resolves one from
+    /// ([`error_wire::NamingTheErrorShape`]), and so that an answer a BROWSER is waiting for
+    /// carries the terms this API is shared under ([`browser_answers`]).
+    /// Identity, the protocol and the operations are the generated entry's untouched.
+    entry: browser_answers::SharedWithEveryOrigin<
+        error_wire::NamingTheErrorShape<
+            RequestIdEnvelopeDefinition<
+                unsigned_request::MissingCredentialDefinition<crate::ServiceDefinition<Eng>>,
+            >,
+        >,
     >,
     /// The shared engine, so the non-API routes a user-pool endpoint serves
     /// (the pool's JSON Web Key Set and a level's hosted logo image, see
@@ -597,9 +623,11 @@ impl EmulatedService<::engine::InMemoryEngine> {
         // read/write kind of each call are stated once, in [`management_events`].
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(
-                unsigned_request::MissingCredentialDefinition::new(crate::ServiceDefinition::new(
-                    Arc::clone(&engine),
+            entry: browser_answers::SharedWithEveryOrigin::new(
+                error_wire::NamingTheErrorShape::new(RequestIdEnvelopeDefinition::header_only(
+                    unsigned_request::MissingCredentialDefinition::new(
+                        crate::ServiceDefinition::new(Arc::clone(&engine)),
+                    ),
                 )),
             ),
             engine,

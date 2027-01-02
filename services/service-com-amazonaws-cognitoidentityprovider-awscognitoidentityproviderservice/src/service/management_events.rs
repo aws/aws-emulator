@@ -62,6 +62,7 @@ use smithy_server_runtime::{
 };
 
 use super::api_usage::Metered;
+use super::browser_answers::AnsweringABrowser;
 use super::due_user_imports::AfterDueUserImports;
 use super::iam_authorization::IamAuthorized;
 use super::region_scope::AsTheAddressedPoolStands;
@@ -712,8 +713,11 @@ macro_rules! call_kind {
 /// never served;
 /// [`AfterDueUserImports`], so a call is served against the users a started import job's own
 /// clock has already placed ([`super::due_user_imports`]);
-/// and, outermost, [`RequestIdReportingOperation::header`], so every response names the
-/// request it answers — which is the id the record carries.
+/// and, outermost, [`AnsweringABrowser`] around
+/// [`RequestIdReportingOperation::header`], so every response names the
+/// request it answers — which is the id the record carries — and an answer a BROWSER is
+/// waiting for carries the terms this API is shared under ([`super::browser_answers`]),
+/// whichever of the layers above answered it.
 ///
 /// Only the two innermost layers name the operation's own TYPE; everything outside them
 /// takes an operation that is already boxed, so the chain is built by ONE body
@@ -765,8 +769,8 @@ fn behind_the_layers<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
     input_schema: &'static ::aws_smithy_schema::Schema,
     audited: Box<dyn ErasedOperation>,
-) -> RequestIdReportingOperation<BehindWebAcl<Eng>> {
-    RequestIdReportingOperation::header(BehindWebAcl::new(
+) -> AnsweringABrowser<RequestIdReportingOperation<BehindWebAcl<Eng>>> {
+    AnsweringABrowser::new(RequestIdReportingOperation::header(BehindWebAcl::new(
         name,
         Arc::clone(engine),
         Box::new(AfterDueUserImports::new(
@@ -790,7 +794,7 @@ fn behind_the_layers<Eng: Send + Sync + 'static>(
                 )) as Box<dyn ErasedOperation>,
             )) as Box<dyn ErasedOperation>,
         )) as Box<dyn ErasedOperation>,
-    ))
+    )))
 }
 
 /// Every modelled operation of this service, each constructed from the shared engine and

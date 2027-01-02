@@ -93,9 +93,13 @@ const ALLOW_HEADERS_HEADER: &str = "access-control-allow-headers";
 /// endpoint, and the ones it names: the id of the request a response answers, the error
 /// class a refusal carries and its message, and the date the answer was made — the four a
 /// client of this API reads beside the body.
-const EXPOSE_HEADERS_HEADER: &str = "access-control-expose-headers";
+///
+/// Shared with [`super::browser_answers`], which states the same two terms on the ANSWER to
+/// every call of this API a browser makes: what a preflight promises and what the answer it
+/// precedes grants are then one statement rather than two.
+pub(super) const EXPOSE_HEADERS_HEADER: &str = "access-control-expose-headers";
 /// See [`EXPOSE_HEADERS_HEADER`].
-const EXPOSE_HEADERS: &str = "x-amzn-RequestId,x-amzn-ErrorType,x-amzn-ErrorMessage,Date";
+pub(super) const EXPOSE_HEADERS: &str = "x-amzn-RequestId,x-amzn-ErrorType,x-amzn-ErrorMessage,Date";
 
 /// The response header saying how long a browser may cache this answer, and the value this
 /// endpoint answers it with, in seconds.
