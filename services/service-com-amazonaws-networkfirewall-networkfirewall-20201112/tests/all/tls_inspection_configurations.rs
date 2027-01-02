@@ -41,8 +41,12 @@ const DELETE_IN_USE_MESSAGE: &str = "Unable to delete the object because it is s
 
 /// What a configuration that does not carry exactly one server certificate
 /// configuration is refused with.
-const EXACTLY_ONE_MESSAGE: &str =
-    "TLS inspection configuration must have exactly one server certificate configuration";
+const EXACTLY_ONE_MESSAGE: &str = "Exactly one ServerCertificateConfiguration must be set";
+
+/// What an update that would give a firewall policy a TLS inspection
+/// configuration it did not have, or take the one it had away, is refused with.
+const BINDING_MESSAGE: &str =
+    "TLS inspection configuration can't be added or removed when updating your firewall policy";
 
 /// How long a poll for a transition the clock owes waits before giving up.
 ///
@@ -65,6 +69,32 @@ fn configuration_arn(name: &str) -> String {
 /// `ServerCertificateConfiguration$CertificateAuthorityArn` each name.
 fn acm_certificate(index: u8) -> String {
     format!("arn:aws:acm:{REGION}:{ACCOUNT}:certificate/{index:08x}-1111-1111-1111-111111111111")
+}
+
+/// A minimal `FirewallPolicy` document that names the TLS inspection
+/// configuration `configuration`, or names none when it is `None`.
+fn policy_document_using(configuration: Option<&str>) -> Value {
+    let mut document = minimal_policy_document();
+    if let Some(configuration) = configuration {
+        document["TLSInspectionConfigurationArn"] = json!(configuration_arn(configuration));
+    }
+    document
+}
+
+/// One update of a firewall policy's TLS inspection configuration binding, named
+/// for the transition it stands for.
+struct BindingCase {
+    label: &'static str,
+    /// The firewall policy the row creates and then updates.
+    policy: &'static str,
+    /// The TLS inspection configuration the policy is CREATED naming, if any.
+    stored: Option<&'static str>,
+    /// The one the update's `FirewallPolicy` document names, if any.
+    submitted: Option<&'static str>,
+    /// Whether the update asks for a dry run.
+    dry_run: bool,
+    /// Whether the rule refuses this transition.
+    refused: bool,
 }
 
 /// One TLS inspection configuration document, named for the class of document it
@@ -834,4 +864,161 @@ async fn a_configuration_is_recorded_as_using_every_certificate_it_names() {
         "expected the deleted configuration's CA certificate released, still used by {:?}",
         consumers(&harness, &acm_certificate(2))
     );
+}
+
+/// RULE: whether a firewall policy inspects TLS is fixed when the policy is
+/// created — an update may only SWAP one TLS inspection configuration ARN for
+/// another, never introduce the binding on a policy that has none nor strip it
+/// from a policy that has one — and a refused update leaves the stored policy's
+/// binding and its `UpdateToken` exactly as they were.
+///
+/// The rows span the transitions the rule separates: both shapes it refuses
+/// (introducing and removing), each with and without `DryRun`, and both shapes it
+/// serves (a swap to another configuration, and the same ARN named again).
+#[tokio::test]
+async fn a_firewall_policy_tls_inspection_binding_can_only_be_swapped() {
+    let harness = Harness::new();
+    for name in ["tls-bind-a", "tls-bind-b"] {
+        harness
+            .ok(
+                "CreateTLSInspectionConfiguration",
+                &json!({
+                    "TLSInspectionConfigurationName": name,
+                    "TLSInspectionConfiguration": json!({
+                        "ServerCertificateConfigurations": [{
+                            "ServerCertificates": [{ "ResourceArn": acm_certificate(30) }],
+                        }],
+                    }),
+                }),
+            )
+            .await;
+    }
+
+    let rows = [
+        BindingCase {
+            label: "adding a configuration to a policy that has none",
+            policy: "tls-bind-add",
+            stored: None,
+            submitted: Some("tls-bind-a"),
+            dry_run: false,
+            refused: true,
+        },
+        BindingCase {
+            label: "adding one under a dry run",
+            policy: "tls-bind-add-dry",
+            stored: None,
+            submitted: Some("tls-bind-a"),
+            dry_run: true,
+            refused: true,
+        },
+        BindingCase {
+            label: "removing the configuration a policy has",
+            policy: "tls-bind-remove",
+            stored: Some("tls-bind-a"),
+            submitted: None,
+            dry_run: false,
+            refused: true,
+        },
+        BindingCase {
+            label: "removing it under a dry run",
+            policy: "tls-bind-remove-dry",
+            stored: Some("tls-bind-a"),
+            submitted: None,
+            dry_run: true,
+            refused: true,
+        },
+        BindingCase {
+            label: "swapping one configuration for another",
+            policy: "tls-bind-swap",
+            stored: Some("tls-bind-a"),
+            submitted: Some("tls-bind-b"),
+            dry_run: false,
+            refused: false,
+        },
+        BindingCase {
+            label: "naming the same configuration again",
+            policy: "tls-bind-same",
+            stored: Some("tls-bind-a"),
+            submitted: Some("tls-bind-a"),
+            dry_run: false,
+            refused: false,
+        },
+    ];
+
+    for BindingCase {
+        label: case,
+        policy,
+        stored,
+        submitted,
+        dry_run,
+        refused,
+    } in rows
+    {
+        let created = harness
+            .ok(
+                "CreateFirewallPolicy",
+                &json!({
+                    "FirewallPolicyName": policy,
+                    "FirewallPolicy": policy_document_using(stored),
+                }),
+            )
+            .await;
+        let token = string_at(&created, &["UpdateToken"]).to_string();
+
+        let (status, body) = harness
+            .call(
+                "UpdateFirewallPolicy",
+                &json!({
+                    "FirewallPolicyName": policy,
+                    "FirewallPolicy": policy_document_using(submitted),
+                    "UpdateToken": token,
+                    "DryRun": dry_run,
+                }),
+            )
+            .await;
+        if refused {
+            assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    error_message(&body).as_str()
+                ),
+                (400, INVALID_REQUEST, BINDING_MESSAGE),
+                "case {case:?}: expected the update refused, got {status} {body:?}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the swap served, got {status} {body:?}"
+            );
+        }
+
+        // Whatever the answer, the policy is read back: a refusal — and a dry run —
+        // leaves the binding and the token as they were, and a served update leaves
+        // the submitted ARN under a freshly minted token.
+        let described = harness
+            .ok(
+                "DescribeFirewallPolicy",
+                &json!({ "FirewallPolicyName": policy }),
+            )
+            .await;
+        let expected = if refused { stored } else { submitted };
+        assert_eq!(
+            described["FirewallPolicy"]["TLSInspectionConfigurationArn"],
+            expected.map_or(Value::Null, |name| json!(configuration_arn(name))),
+            "case {case:?}: expected the policy to name {expected:?}, got {described:?}"
+        );
+        let read_token = string_at(&described, &["UpdateToken"]).to_string();
+        if refused {
+            assert_eq!(
+                read_token, token,
+                "case {case:?}: expected the refused update to leave the token, got {described:?}"
+            );
+        } else {
+            assert!(
+                is_uuid_form(&read_token) && read_token != token,
+                "case {case:?}: expected the served update to mint a token, got {described:?}"
+            );
+        }
+    }
 }

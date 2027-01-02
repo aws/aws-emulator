@@ -90,7 +90,7 @@ pub const SERVER_CERTIFICATE_CONFIGURATIONS: usize = 1;
 /// The defect is a property of the submitted document, so the message names the
 /// member and the count it has to carry and nothing from the request.
 pub const SERVER_CERTIFICATE_CONFIGURATIONS_MESSAGE: &str =
-    "TLS inspection configuration must have exactly one server certificate configuration";
+    "Exactly one ServerCertificateConfiguration must be set";
 
 /// Why the server certificate configurations `configuration` carries cannot be
 /// served, or `None` when it carries exactly one.
@@ -99,6 +99,29 @@ pub fn server_certificate_configurations_breach(
 ) -> Option<String> {
     (server_certificate_configurations(configuration).count() != SERVER_CERTIFICATE_CONFIGURATIONS)
         .then(|| SERVER_CERTIFICATE_CONFIGURATIONS_MESSAGE.to_string())
+}
+
+/// What an update that would give a firewall policy a TLS inspection
+/// configuration it did not have, or take away the one it had, is refused with.
+///
+/// The defect is a property of the transition, not of any value in the request,
+/// so the text carries nothing from it.
+pub const INSPECTION_BINDING_MESSAGE: &str =
+    "TLS inspection configuration can't be added or removed when updating your firewall policy";
+
+/// Why the TLS inspection binding the submitted policy document carries cannot
+/// be served against the `stored` one, or `None` when the update keeps the
+/// binding's PRESENCE as it is.
+///
+/// "You can't add or remove a TLSInspectionConfiguration after you create a
+/// firewall policy. However, you can replace an existing TLS inspection
+/// configuration with another TLSInspectionConfiguration"
+/// (`UpdateFirewallPolicyRequest$FirewallPolicy`): whether a policy inspects TLS
+/// at all is fixed when it is created, so an update may only SWAP one
+/// configuration ARN for another. Only presence is compared — an update naming
+/// another ARN, or the same one again, proceeds.
+pub fn inspection_binding_breach(stored: Option<&str>, submitted: Option<&str>) -> Option<String> {
+    (stored.is_some() != submitted.is_some()).then(|| INSPECTION_BINDING_MESSAGE.to_string())
 }
 
 /// The first list in `configuration` that exceeds

@@ -5,9 +5,11 @@
 //! its description and encryption settings when the request carries them — after
 //! the same document checks the create runs, so a reference the caller dropped
 //! stops counting towards the rule group's `NumberOfAssociations` and one it added
-//! starts counting. The required `UpdateToken` must be the one the policy carries
-//! (`InvalidTokenException` otherwise), and `DryRun` checks the request without
-//! storing anything.
+//! starts counting. The submitted document's TLS inspection configuration binding
+//! may only SWAP one ARN for another (`InvalidRequestException` when the binding
+//! is introduced or removed). The required `UpdateToken` must be the one the
+//! policy carries (`InvalidTokenException` otherwise), and `DryRun` checks the
+//! request without storing anything.
 //!
 //! ## Shape of an operation
 //!
@@ -316,6 +318,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateFirewallPolicyErrorModeled::InvalidTokenException(
                 InvalidTokenException {
                     message: Some(crate::state::INVALID_TOKEN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // Whether this policy inspects TLS at all is fixed when it is created:
+        // "you can't add or remove a TLSInspectionConfiguration after you create
+        // a firewall policy. However, you can replace an existing TLS inspection
+        // configuration with another TLSInspectionConfiguration"
+        // (`UpdateFirewallPolicyRequest$FirewallPolicy`). So the submitted
+        // document's binding is compared with the stored one's by PRESENCE: a
+        // swap proceeds, an introduction or a removal is refused, and the refusal
+        // runs before anything is written — for a dry run too — so the stored
+        // policy keeps (or keeps lacking) the ARN and its `UpdateToken` does not
+        // advance.
+        if let Some(breach) = crate::state::tls_inspection_configurations::inspection_binding_breach(
+            record.policy.tls_inspection_configuration_arn.as_deref(),
+            input
+                .firewall_policy
+                .tls_inspection_configuration_arn
+                .as_deref(),
+        ) {
+            return Err(UpdateFirewallPolicyErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(breach),
                 },
             )
             .into());
