@@ -72,9 +72,9 @@ use crate::ops::get_dimension_values::{ADMISSIBLE_CONTEXTS, CONTEXT_REJECTION_ME
 use crate::ops::types::{
     ACCOUNT_SCOPE_VALUES, GRANULARITY_VALUES, GROUP_DEFINITION_TYPE_VALUES,
     LOOKBACK_PERIOD_IN_DAYS_VALUES, OFFERING_CLASS_VALUES, PAYMENT_OPTION_VALUES,
-    TERM_IN_YEARS_VALUES,
+    SORT_ORDER_VALUES, TERM_IN_YEARS_VALUES,
 };
-use crate::state::{invalid_time_period_date, SERVICE_ARN_PATTERN};
+use crate::state::{invalid_time_period_date, INVALID_QUERY_REFUSAL, SERVICE_ARN_PATTERN};
 
 /// The error code every refusal worded here carries. The framework picks the same code for
 /// a constraint refusal, so a row that only rewords the message keeps the code a client
@@ -125,6 +125,17 @@ const PAGE_SIZE_PATH: &str = "pageSize";
 /// Wholly FIXED text: it names neither the rejected value, nor the group's position in the
 /// request, nor the admissible types, so every rejected group type reads the same.
 pub const GROUP_DEFINITION_TYPE_REFUSAL: &str = "Group Definition type is invalid.";
+
+/// What Cost Explorer answers a sort definition whose `SortOrder` is outside the modelled
+/// `SortOrder` enum.
+///
+/// Wholly FIXED text: it names neither the rejected value nor the definition's position in
+/// the request, so every rejected order reads the same — which is also why the clause it
+/// replaces cannot stand, the generic report naming a position inside the `SortBy` list.
+/// The two values it lists are the whole modelled set (`smithy_query(query="shape",
+/// shape="SortOrder")`), in the order the sentence states them.
+pub const SORT_ORDER_REFUSAL: &str =
+    "Metrics sorting order is not valid, valid value is ASCENDING or DESCENDING";
 
 /// What Cost Explorer answers a resource tag key or value holding a character the tagging
 /// surface does not admit.
@@ -423,6 +434,13 @@ fn service_sentence(violation: &Violation) -> Option<String> {
         ViolationKind::EnumValue(checked) if same_values(GROUP_DEFINITION_TYPE_VALUES, checked) => {
             Some(GROUP_DEFINITION_TYPE_REFUSAL.to_string())
         }
+        // A sort definition's `SortOrder`, wherever in a request's `SortBy` it sits — the
+        // member is a QUERY member, weighed by the service's own query validation rather
+        // than reported as a modelled enum, so neither the element position the generic
+        // clause names nor the value it echoes is part of what the service answers.
+        ViolationKind::EnumValue(checked) if same_values(SORT_ORDER_VALUES, checked) => {
+            Some(SORT_ORDER_REFUSAL.to_string())
+        }
         // The metric list every cost and usage report selects its figures with.
         ViolationKind::MissingRequiredMember if path == METRICS_PATH => {
             Some(MISSING_METRICS_REFUSAL.to_string())
@@ -453,6 +471,21 @@ fn service_sentence(violation: &Violation) -> Option<String> {
                 RECOMMENDATIONS_PAGE_SIZE_RANGE.1
             ))
         }
+        // A value a FILTER matches on, outside the bound the shape behind it declares. A
+        // filter is a QUERY rather than a resource this account holds, and Cost Explorer
+        // weighs a query with its own validation: it answers that the query is invalid
+        // instead of stating the clause the model declares for the value, which is the same
+        // sentence it answers a search term it will not search for
+        // (`crate::state::validate_search_string`). Only the MEASURE of a value is answered
+        // this way — which metadata type a selector names is reported as the out-of-set
+        // value it is, and the same expression STORED as part of a resource (a monitor's
+        // specification, a subscription's threshold, a cost category's rule) keeps the
+        // constraint report, which is what each of those is recorded answering.
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+            if names_a_filter_value(path) =>
+        {
+            Some(INVALID_QUERY_REFUSAL.to_string())
+        }
         // A tag key, a tag value, or an element of a tag-key list: the service explains
         // which characters a tag may hold instead of quoting the pattern.
         ViolationKind::Pattern(pattern) if pattern == RESOURCE_TAG_PATTERN => {
@@ -480,6 +513,31 @@ fn service_sentence(violation: &Violation) -> Option<String> {
 
 /// The validation path of `GetDimensionValuesRequest$Context`.
 const CONTEXT_PATH: &str = "context";
+
+/// The input member a cost and usage QUERY carries its filter expression in, as a validation
+/// path spells it (`Filter`, lowerCamel as every path segment is).
+const FILTER_PATH: &str = "filter";
+
+/// The member of a filter selector holding the values it matches on (`Values` of
+/// `DimensionValues`, `TagValues`, `CostCategoryValues` and `ProductAttributeValues` — the
+/// one member all four declare beside their key and match options,
+/// `smithy_query(query="shape", shape="Expression")`).
+const SELECTOR_VALUES_PATH: &str = "values";
+
+/// Whether `path` names the values a selector of a request's own FILTER matches on.
+///
+/// Read off the path rather than listed per operation for two reasons: an `Expression` nests
+/// through any number of `And`, `Or` and `Not` steps, so no finite list covers the positions
+/// a selector arrives at; and what decides the sentence is the member the expression arrived
+/// in — a `Filter` is a query, while the same expression reached through a monitor's
+/// specification, a subscription's threshold or a cost category's rule is part of a resource
+/// this account holds. The steps a validating walk takes THROUGH a list are dropped first
+/// ([`modelled_path`]), so an element's own position is no part of the reading.
+fn names_a_filter_value(path: &str) -> bool {
+    let named = modelled_path(path);
+    let mut segments = named.split('.');
+    segments.next() == Some(FILTER_PATH) && named.rsplit('.').next() == Some(SELECTOR_VALUES_PATH)
+}
 
 /// Whether `path` names the key list whose empty element Cost Explorer words itself
 /// ([`EMPTY_TAG_KEY_PATHS`]).

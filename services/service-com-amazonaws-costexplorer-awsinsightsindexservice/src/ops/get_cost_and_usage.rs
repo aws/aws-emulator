@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCostAndUsage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCostAndUsage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCostAndUsage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the cost and usage accrued over the requested window, cut into the periods the
+//! requested granularity names, for each metric the request selects.
+//!
+//! LIMITATION, stated rather than left to be discovered: the figures themselves come from
+//! the cost and usage this emulator has recorded, which is NONE — nothing here meters usage
+//! or prices it ([`crate::state::INCURRED_AMOUNT`]) — so every period is reported with a
+//! zero amount in the unit that metric is given in. That is the answer the real service
+//! gives for a window in which nothing was charged and for a filter that selects no cost,
+//! and it is why a `Filter` needs no cost data to be honoured here: selecting a subset of no
+//! cost leaves no cost, whatever the filter says, so no request is answered as though a
+//! filter had been applied that was not. What the request DOES decide is everything else
+//! about the report — the periods, the metrics each period states, the groups it is broken
+//! down by, and the page of periods answered.
 //!
 //! ## Shape of an operation
 //!
@@ -138,6 +143,16 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::HashMap;
+
+/// The input member this report's page cursor arrives in.
+///
+/// From the model (`smithy_query(query="operation", operation="GetCostAndUsage")` — the
+/// input member `NextPageToken`, which the output repeats). A report read names this member
+/// in the refusal it answers a cursor it cannot read with, so the name comes from the model
+/// rather than from the request.
+pub const CURSOR_MEMBER: &str = "NextPageToken";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -212,18 +227,102 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCostAndUsage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCostAndUsageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCostAndUsage"))
+        let _ = (ctx, &self.engine);
+
+        // "Sets the start date and end date for retrieving Amazon Web Services costs. The
+        // start date is inclusive, but the end date is exclusive." The window, the order of
+        // its two ends and how far forward a report may reach are the shared rules every
+        // report over incurred cost and usage in this service is held to
+        // (`crate::state::report_period_window`), so two reads asked for the same period
+        // cannot answer differently.
+        let (from, to) = crate::state::report_period_window(&input.time_period)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // The filter is judged by Cost Explorer's own query rule over each selector's key
+        // and values (`crate::state::validate_filter_expression`) — not by the constraints
+        // the shapes behind those members declare, which is why a key no cost category
+        // matches reaches the report below and selects no cost.
+        if let Some(filter) = input.filter.as_ref() {
+            crate::state::validate_filter_expression(filter)
+                .map_err(crate::scaffolded::Scaffolded::validation)?;
+        }
+
+        // A page resumes at the period its cursor names. An unreadable cursor is the failure
+        // this operation models for the member, carrying the sentence a REPORT read words it
+        // with: the one that names the member the cursor arrived in.
+        let resume_at = match input.next_page_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(token)
+                    .as_deref()
+                    .and_then(crate::state::parse_year_month_day)
+                    .ok_or_else(|| {
+                        GetCostAndUsageErrorModeled::InvalidNextTokenException(
+                            InvalidNextTokenException {
+                                message: Some(crate::state::invalid_report_cursor_refusal(
+                                    CURSOR_MEMBER,
+                                )),
+                            },
+                        )
+                    })?,
+            ),
+        };
+
+        // "The total amount of cost or usage accrued during the time period", one figure per
+        // metric the request selected, each stated under the name this service publishes for
+        // that metric. A metric named twice is one metric, so the map holds it once.
+        let total: HashMap<String, MetricValue> = input
+            .metrics
+            .iter()
+            .map(|metric| {
+                (
+                    crate::state::reported_metric_name(metric),
+                    crate::state::reported_metric(metric),
+                )
+            })
+            .collect();
+
+        // "Sets the Amazon Web Services cost granularity": the width of one period of the
+        // report. The periods are the shared walk's, bounded to one page of them — by the
+        // periods a page holds and by the figures those periods state — so neither the length
+        // of the window nor the number of metrics selected grows one response past that page.
+        let periods = crate::state::report_periods(
+            from,
+            to,
+            &input.granularity,
+            resume_at,
+            crate::state::reported_periods_per_page(total.len()),
+        );
+
+        let results_by_time: Vec<ResultByTime> = periods
+            .periods
+            .into_iter()
+            .map(|time_period| ResultByTime {
+                time_period: Some(time_period),
+                total: Some(total.clone()),
+                // "The groups that this time period includes": a group is a set of cost
+                // records sharing the values the request grouped by, so a period in which no
+                // cost was accrued includes no group — whether or not the request asked for
+                // a breakdown.
+                groups: Some(Vec::new()),
+                estimated: crate::state::ESTIMATED_FIGURES,
+            })
+            .collect();
+
+        Ok(GetCostAndUsageOutput {
+            next_page_token: periods
+                .next_start
+                .map(|start| crate::state::encode_next_token(&start)),
+            // "The groups that are specified by the Filter or GroupBy parameters in the
+            // request": the breakdown the request asked for, reported back as the report's
+            // own, and nothing at all for a request that asked for none.
+            group_definitions: input.group_by,
+            results_by_time: Some(results_by_time),
+            // "The attributes that apply to a specific dimension value. For example, if the
+            // value is a linked account, the attribute is that account name." The attributes
+            // are of the dimension values the results report, so a report whose periods name
+            // no dimension value carries none.
+            dimension_value_attributes: Some(Vec::new()),
+        })
     }
 }

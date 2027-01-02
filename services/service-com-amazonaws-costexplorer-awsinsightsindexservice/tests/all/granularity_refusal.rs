@@ -22,22 +22,31 @@
 //! element of a list the member holds (the Savings Plans `DataType`, whose set is stated
 //! nested inside the aggregate wrapper and in that same order).
 //!
+//! The last section is the QUERY members — a filter's selectors and a sort definition's order
+//! — which the service weighs with its own query rule instead of the modelled constraints on
+//! the shapes behind them. Both directions of that rule are here: the sentence a filter or an
+//! order the rule rejects earns, and the REPORT a filter it admits is answered with, since a
+//! selector the shapes' constraints would reject is one the service answers rather than
+//! refuses.
+//!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`].
 
 use serde_json::{json, Value};
 use service_common::validation_message::hashed_enum_order;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::types::{
-    DIMENSION_VALUES, MATCH_OPTION_VALUES,
+    DIMENSION_VALUES, MATCH_OPTION_VALUES, SORT_ORDER_VALUES,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::dimension_keys;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::service::{
     missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, EMPTY_TAG_KEY_REFUSAL,
     GRANULARITY_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL,
-    MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
+    MISSING_TIME_PERIOD_REFUSAL, SORT_ORDER_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
 };
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    invalid_report_cursor_refusal, invalid_time_period_date, INVALID_NEXT_TOKEN_REFUSAL,
+    empty_filter_key_refusal, invalid_report_cursor_refusal, invalid_time_period_date,
+    BILLING_CURRENCY, ESTIMATED_FIGURES, INCURRED_AMOUNT, INVALID_NEXT_TOKEN_REFUSAL,
+    INVALID_QUERY_REFUSAL, MAX_REPORTED_PERIODS_PER_PAGE, MIXED_USAGE_UNIT,
 };
 
 use crate::harness::{error_code, error_message, Emulator};
@@ -2950,6 +2959,586 @@ async fn an_empty_untag_key_is_refused_in_the_services_own_words() {
         "case \"a key of exactly the floor\": a one-character key is not empty, got {status}: \
          {answered}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The query members: a filter's selectors and a sort definition's order
+// ---------------------------------------------------------------------------
+
+/// A `GetCostAndUsage` body over [`time_period`], selecting one cost metric at a month's
+/// granularity, with `filter` as its `Filter` when one is given.
+///
+/// Those three are the members the input requires (`smithy_query(query="operation",
+/// operation="GetCostAndUsage")`), kept valid so the filter is the only thing under test.
+fn cost_and_usage_request(filter: Option<Value>) -> Value {
+    let mut body = json!({
+        "TimePeriod": time_period(),
+        "Granularity": "MONTHLY",
+        "Metrics": [COST_METRIC],
+    });
+    if let Some(filter) = filter {
+        body["Filter"] = filter;
+    }
+    body
+}
+
+/// The metric the reports below select, in the spelling the member's own documentation
+/// publishes (`smithy_query(query="doc", shape="GetCostAndUsageRequest", member="Metrics")`).
+const COST_METRIC: &str = "UnblendedCost";
+
+/// The one period [`time_period`]'s window is cut into at a month's granularity, reported
+/// with the cost this emulator has recorded over it.
+fn zero_cost_month() -> Value {
+    json!([{
+        "TimePeriod": {"Start": "2024-01-01", "End": "2024-02-01"},
+        "Total": {COST_METRIC: {"Amount": INCURRED_AMOUNT, "Unit": BILLING_CURRENCY}},
+        "Groups": [],
+        "Estimated": ESTIMATED_FIGURES,
+    }])
+}
+
+/// A `CostCategories` selector on `key`, matching one value.
+fn cost_category_filter(key: &str) -> Value {
+    json!({"CostCategories": {"Key": key, "Values": ["finance"]}})
+}
+
+/// RULE: a cost category filter key is a SELECTOR of cost rather than the name of a cost
+/// category this account defines, so the bounds the cost category NAME shape declares are
+/// not applied to it: a key no cost category matches is answered with the report for the
+/// window — every period reporting the cost accrued in it, which is none — instead of being
+/// refused.
+///
+/// The table spans what the rule generalises over: the length of the key (one character, the
+/// longest the name shape admits, one past that bound, far past it), its characters, and the
+/// depth of the selector in the expression (a filter's own, one under an `And`, one under a
+/// `Not`) — the nesting included because an `Expression` nests, so a key arrives at any
+/// depth.
+#[tokio::test]
+async fn a_cost_category_filter_key_outside_the_name_bounds_is_served_rather_than_refused() {
+    let at_the_ceiling = "k".repeat(50);
+    let past_the_ceiling = "k".repeat(51);
+    let far_past_the_ceiling = "k".repeat(200);
+    let cases = [
+        ("a single character", cost_category_filter("f")),
+        (
+            "the longest key the name shape admits",
+            cost_category_filter(&at_the_ceiling),
+        ),
+        (
+            "one character past that bound",
+            cost_category_filter(&past_the_ceiling),
+        ),
+        (
+            "far past that bound",
+            cost_category_filter(&far_past_the_ceiling),
+        ),
+        (
+            "a key of letters, digits and separators",
+            cost_category_filter("Team spend-1_x"),
+        ),
+        (
+            "a key past the bound under an And",
+            json!({"And": [cost_category_filter(&past_the_ceiling)]}),
+        ),
+        (
+            "a key past the bound under a Not",
+            json!({"Not": cost_category_filter(&past_the_ceiling)}),
+        ),
+        (
+            "a key past the bound beside a dimension the service admits",
+            json!({"And": [
+                cost_category_filter(&past_the_ceiling),
+                {"Dimensions": {"Key": "SERVICE", "Values": ["AmazonEC2"]}},
+            ]}),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (case, filter) in cases {
+        let (status, answered) = emulator
+            .call("GetCostAndUsage", &cost_and_usage_request(Some(filter)))
+            .await;
+        assert_eq!(
+            (status, &answered["ResultsByTime"]),
+            (200, &zero_cost_month()),
+            "case {case:?}: expected the report for the window, got {status}: {answered}"
+        );
+        assert_eq!(
+            answered["DimensionValueAttributes"],
+            json!([]),
+            "case {case:?}: expected no dimension value attributes, got {answered}"
+        );
+    }
+}
+
+/// RULE: a report answers over the periods its granularity cuts its window into — one period
+/// per month, day or hour the window covers — each period stating the cost accrued in it for
+/// every metric the request selected, and no period reaching past the window.
+///
+/// The table spans the three widths the modelled `Granularity` set declares, a window of one
+/// period and of several, and the metrics selected (one, several, and one whose amount is
+/// usage rather than money, which is reported in a different unit).
+#[tokio::test]
+async fn a_report_answers_over_the_periods_its_granularity_names() {
+    /// One row: the granularity, the window, the metrics selected, and the periods the
+    /// report must answer over as `(start, end)`.
+    struct Case {
+        label: &'static str,
+        granularity: &'static str,
+        period: Value,
+        metrics: Vec<&'static str>,
+        periods: Vec<(&'static str, &'static str)>,
+    }
+
+    let cases = [
+        Case {
+            label: "one month",
+            granularity: "MONTHLY",
+            period: json!({"Start": "2024-01-01", "End": "2024-02-01"}),
+            metrics: vec![COST_METRIC],
+            periods: vec![("2024-01-01", "2024-02-01")],
+        },
+        Case {
+            label: "three months, several metrics",
+            granularity: "MONTHLY",
+            period: json!({"Start": "2024-01-01", "End": "2024-04-01"}),
+            metrics: vec![COST_METRIC, "BlendedCost", "UsageQuantity"],
+            periods: vec![
+                ("2024-01-01", "2024-02-01"),
+                ("2024-02-01", "2024-03-01"),
+                ("2024-03-01", "2024-04-01"),
+            ],
+        },
+        Case {
+            label: "days, over a leap day",
+            granularity: "DAILY",
+            period: json!({"Start": "2024-02-28", "End": "2024-03-01"}),
+            metrics: vec![COST_METRIC],
+            periods: vec![("2024-02-28", "2024-02-29"), ("2024-02-29", "2024-03-01")],
+        },
+        Case {
+            label: "hours",
+            granularity: "HOURLY",
+            period: json!({"Start": "2024-01-01T00:00:00Z", "End": "2024-01-01T02:00:00Z"}),
+            metrics: vec![COST_METRIC],
+            periods: vec![
+                ("2024-01-01T00:00:00Z", "2024-01-01T01:00:00Z"),
+                ("2024-01-01T01:00:00Z", "2024-01-01T02:00:00Z"),
+            ],
+        },
+    ];
+
+    let emulator = Emulator::start();
+    for case in &cases {
+        let body = json!({
+            "TimePeriod": case.period,
+            "Granularity": case.granularity,
+            "Metrics": case.metrics,
+        });
+        let answered = emulator.ok("GetCostAndUsage", &body).await;
+        let label = case.label;
+        let expected: Vec<Value> = case
+            .periods
+            .iter()
+            .map(|(start, end)| {
+                let total: serde_json::Map<String, Value> = case
+                    .metrics
+                    .iter()
+                    .map(|metric| {
+                        let unit = if *metric == "UsageQuantity" {
+                            MIXED_USAGE_UNIT
+                        } else {
+                            BILLING_CURRENCY
+                        };
+                        (
+                            (*metric).to_string(),
+                            json!({"Amount": INCURRED_AMOUNT, "Unit": unit}),
+                        )
+                    })
+                    .collect();
+                json!({
+                    "TimePeriod": {"Start": start, "End": end},
+                    "Total": total,
+                    "Groups": [],
+                    "Estimated": ESTIMATED_FIGURES,
+                })
+            })
+            .collect();
+        assert_eq!(
+            answered["ResultsByTime"],
+            json!(expected),
+            "case {label:?}: expected a period per {} of the window, got {answered}",
+            case.granularity
+        );
+    }
+}
+
+/// RULE: a filter selector whose key is an empty string beside a non-empty value list is
+/// refused 400 `ValidationException` with Cost Explorer's own sentence for that selector —
+/// which names neither the values, nor the member path, nor the operation — while an empty
+/// key with no values beside it is a filter the service admits.
+///
+/// The table spans what the rule generalises over: the selector whose key is empty
+/// (`CostCategories` and `Tags`, the two whose key is free text), the number of values beside
+/// it, the depth of the selector in the expression, and the operation the filter arrived at.
+#[tokio::test]
+async fn an_empty_filter_key_beside_values_takes_the_services_own_sentence() {
+    let cases = [
+        (
+            "a cost category selector",
+            "GetCostAndUsage",
+            json!({"CostCategories": {"Key": "", "Values": ["finance"]}}),
+            "CostCategories",
+        ),
+        (
+            "a cost category selector with several values",
+            "GetCostAndUsage",
+            json!({"CostCategories": {"Key": "", "Values": ["finance", "ops"]}}),
+            "CostCategories",
+        ),
+        (
+            "a tag selector",
+            "GetCostAndUsage",
+            json!({"Tags": {"Key": "", "Values": ["team"]}}),
+            "Tags",
+        ),
+        (
+            "a selector under an And",
+            "GetCostAndUsage",
+            json!({"And": [{"CostCategories": {"Key": "", "Values": ["finance"]}}]}),
+            "CostCategories",
+        ),
+        (
+            "a selector under a Not",
+            "GetCostAndUsage",
+            json!({"Not": {"Tags": {"Key": "", "Values": ["team"]}}}),
+            "Tags",
+        ),
+        (
+            "the same filter at the cost category read",
+            "GetCostCategories",
+            json!({"CostCategories": {"Key": "", "Values": ["finance"]}}),
+            "CostCategories",
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (case, operation, filter, selector) in cases {
+        let body = match operation {
+            "GetCostCategories" => json!({"TimePeriod": time_period(), "Filter": filter}),
+            _ => cost_and_usage_request(Some(filter)),
+        };
+        let (status, answered) = emulator.call(operation, &body).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered).as_str(),
+                error_message(&answered).as_str()
+            ),
+            (
+                400,
+                "ValidationException",
+                empty_filter_key_refusal(selector).as_str()
+            ),
+            "case {case:?} ({operation}): got {status}: {answered}"
+        );
+    }
+
+    // The other direction: an empty key with nothing to match against it is the filter the
+    // selector's own documentation admits, so it is served rather than refused.
+    for (case, filter) in [
+        ("an empty cost category key alone", json!({"CostCategories": {"Key": ""}})),
+        (
+            "an empty cost category key with an empty value list",
+            json!({"CostCategories": {"Key": "", "Values": []}}),
+        ),
+        ("an empty tag key alone", json!({"Tags": {"Key": ""}})),
+    ] {
+        let (status, answered) = emulator
+            .call("GetCostAndUsage", &cost_and_usage_request(Some(filter)))
+            .await;
+        assert_eq!(
+            (status, &answered["ResultsByTime"]),
+            (200, &zero_cost_month()),
+            "case {case:?}: expected the report for the window, got {status}: {answered}"
+        );
+    }
+}
+
+/// RULE: a report answers the breakdown the request asked for as its own
+/// `GroupDefinitions` — "the groups that are specified by the Filter or GroupBy parameters in
+/// the request" — and a period in which no cost was accrued includes no group, whether or not
+/// a breakdown was asked for.
+///
+/// The table spans the breakdown asked for: none, one group definition, and two (the most
+/// the member's own documentation admits, "up to two different groups"), by a dimension and by
+/// a cost category.
+#[tokio::test]
+async fn a_report_answers_the_breakdown_the_request_asked_for() {
+    let cases = [
+        ("no breakdown at all", Value::Null),
+        (
+            "one group definition",
+            json!([{"Type": "DIMENSION", "Key": "SERVICE"}]),
+        ),
+        (
+            "two group definitions",
+            json!([
+                {"Type": "DIMENSION", "Key": "SERVICE"},
+                {"Type": "COST_CATEGORY", "Key": "finance"},
+            ]),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (case, group_by) in cases {
+        let mut body = cost_and_usage_request(None);
+        if !group_by.is_null() {
+            body["GroupBy"] = group_by.clone();
+        }
+        let answered = emulator.ok("GetCostAndUsage", &body).await;
+        assert_eq!(
+            answered["GroupDefinitions"],
+            group_by,
+            "case {case:?}: expected the breakdown reported back, got {answered}"
+        );
+        let groups: Vec<Value> = answered["ResultsByTime"]
+            .as_array()
+            .expect("the report carries its periods")
+            .iter()
+            .map(|period| period["Groups"].clone())
+            .collect();
+        assert_eq!(
+            groups,
+            vec![json!([])],
+            "case {case:?}: expected no group in a period with no cost accrued, got {answered}"
+        );
+    }
+}
+
+/// RULE: a window holding more periods than one page carries is answered one page at a time:
+/// the page names the period the next one resumes at, and resuming there reports the rest of
+/// the window, once each and no further than the window.
+#[tokio::test]
+async fn a_report_longer_than_one_page_resumes_where_the_page_ended() {
+    let emulator = Emulator::start();
+    // A window of more days than a page holds periods, asked at a day's granularity.
+    let body = json!({
+        "TimePeriod": {"Start": "2021-01-01", "End": "2024-01-01"},
+        "Granularity": "DAILY",
+        "Metrics": [COST_METRIC],
+    });
+    let first = emulator.ok("GetCostAndUsage", &body).await;
+    let page = first["ResultsByTime"]
+        .as_array()
+        .expect("the report carries its periods")
+        .clone();
+    assert_eq!(
+        page.len(),
+        MAX_REPORTED_PERIODS_PER_PAGE,
+        "case \"the first page\": expected a full page of periods, got {}",
+        page.len()
+    );
+    let token = first["NextPageToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"the first page\": expected a cursor, got {first}"))
+        .to_string();
+    let resumes_at = page
+        .last()
+        .and_then(|period| period["TimePeriod"]["End"].as_str())
+        .expect("the last period of the page names its end")
+        .to_string();
+
+    let mut resumed = body.clone();
+    resumed["NextPageToken"] = json!(token);
+    let rest = emulator.ok("GetCostAndUsage", &resumed).await;
+    let remaining = rest["ResultsByTime"]
+        .as_array()
+        .expect("the report carries its periods")
+        .clone();
+    assert_eq!(
+        remaining
+            .first()
+            .and_then(|period| period["TimePeriod"]["Start"].as_str()),
+        Some(resumes_at.as_str()),
+        "case \"the next page\": expected it to open where the first page ended, got {rest}"
+    );
+    assert_eq!(
+        remaining
+            .last()
+            .and_then(|period| period["TimePeriod"]["End"].as_str()),
+        Some("2024-01-01"),
+        "case \"the next page\": expected it to close at the window, got {rest}"
+    );
+    assert_eq!(
+        rest["NextPageToken"],
+        Value::Null,
+        "case \"the next page\": expected no further cursor, got {rest}"
+    );
+}
+
+/// The characters a value a filter matches on may hold before this service refuses the query
+/// (`smithy_query(query="shape", shape="Value")`: `@length(0, 1024)`, the shape every filter
+/// value of this model targets).
+const LONGEST_FILTER_VALUE: usize = 1024;
+
+/// RULE: a value a filter matches on, outside the bound the shape behind it declares, is
+/// refused 400 `ValidationException` with Cost Explorer's invalid-query sentence — fixed text
+/// naming neither the value, nor the member, nor the bound — because a `Filter` is a QUERY
+/// and the service weighs a query with its own validation rather than with the modelled
+/// constraint report. The same expression STORED as part of a resource keeps that report (see
+/// [`an_element_constraint_of_a_nested_collection_is_stated_at_its_own_collection`], which
+/// pins it for a monitor's specification).
+///
+/// The table spans the selector the value belongs to, the number of values beside the
+/// offending one, and the depth of the selector in the expression; the other direction is the
+/// longest value the shape admits, which is a query the service runs.
+#[tokio::test]
+async fn a_filter_value_past_its_bound_takes_the_services_invalid_query_sentence() {
+    let past_the_bound = "k".repeat(LONGEST_FILTER_VALUE + 1);
+    let cases = [
+        (
+            "a tag value",
+            json!({"Tags": {"Key": "team", "Values": [past_the_bound]}}),
+        ),
+        (
+            "a cost category value",
+            json!({"CostCategories": {"Key": "finance", "Values": [past_the_bound]}}),
+        ),
+        (
+            "a well-formed value followed by one past the bound",
+            json!({"Tags": {"Key": "team", "Values": ["finance", past_the_bound]}}),
+        ),
+        (
+            "a dimension value under an And",
+            json!({"And": [{"Dimensions": {"Key": "SERVICE", "Values": [past_the_bound]}}]}),
+        ),
+    ];
+
+    let emulator = Emulator::start();
+    for (case, filter) in cases {
+        let (status, answered) = emulator
+            .call("GetCostAndUsage", &cost_and_usage_request(Some(filter)))
+            .await;
+        assert_eq!(
+            (
+                status,
+                error_code(&answered).as_str(),
+                error_message(&answered).as_str()
+            ),
+            (400, "ValidationException", INVALID_QUERY_REFUSAL),
+            "case {case:?}: got {status}: {answered}"
+        );
+    }
+
+    // The other direction: the longest value the shape admits is a query the service runs, so
+    // the sentence above is about the bound and not about the member.
+    let at_the_bound = "k".repeat(LONGEST_FILTER_VALUE);
+    let filter = json!({"Tags": {"Key": "team", "Values": [at_the_bound]}});
+    let (status, answered) = emulator
+        .call("GetCostAndUsage", &cost_and_usage_request(Some(filter)))
+        .await;
+    assert_eq!(
+        (status, &answered["ResultsByTime"]),
+        (200, &zero_cost_month()),
+        "case \"the longest value the shape admits\": expected the report for the window, got \
+         {status}: {answered}"
+    );
+}
+
+/// Every operation whose input carries a `SortBy`, with how that member is shaped, from the
+/// model (`smithy_query(query="digest")`: a `SortDefinitions` LIST on the cost category, tag
+/// and dimension value reads, and a single `SortDefinition` on the reservation and savings
+/// plans reports).
+const OPERATIONS_WITH_SORT_BY: &[(&str, bool)] = &[
+    ("GetCostCategories", true),
+    ("GetTags", true),
+    ("GetDimensionValues", true),
+    ("GetReservationCoverage", false),
+    ("GetReservationUtilization", false),
+    ("GetSavingsPlansCoverage", false),
+    ("GetSavingsPlansUtilization", false),
+];
+
+/// A request for `operation` whose `SortBy` orders by one cost metric in the order `order`,
+/// every other member valid.
+fn sort_by_request(operation: &str, listed: bool, order: &str) -> Value {
+    let definition = json!({"Key": "BlendedCost", "SortOrder": order});
+    let mut body = match operation {
+        // `Dimension` is required here beside the period; every other operation below
+        // requires the period alone.
+        "GetDimensionValues" => json!({"TimePeriod": time_period(), "Dimension": "SERVICE"}),
+        _ => json!({"TimePeriod": time_period()}),
+    };
+    body["SortBy"] = if listed {
+        json!([definition])
+    } else {
+        definition
+    };
+    body
+}
+
+/// RULE: a sort order outside the modelled `SortOrder` set is refused 400
+/// `ValidationException` with Cost Explorer's own fixed sentence, which lists the two orders
+/// it accepts and names neither the rejected value nor the position the order arrived at —
+/// whichever operation the request addressed and however that operation's `SortBy` is shaped.
+///
+/// The table spans the operation and the shape of its member (a list of sort definitions and
+/// a single one), the rejected value (an unmodelled order, an admissible one in the wrong
+/// case, an abbreviation, the empty string) and the position of the offending definition in a
+/// list; the other direction checks each modelled order, which earns no such sentence.
+#[tokio::test]
+async fn an_unsupported_sort_order_takes_the_services_own_sentence() {
+    let emulator = Emulator::start();
+    for (operation, listed) in OPERATIONS_WITH_SORT_BY {
+        for order in ["UPWARD", "ascending", "ASC", ""] {
+            let body = sort_by_request(operation, *listed, order);
+            let (status, answered) = emulator.call(operation, &body).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&answered).as_str(),
+                    error_message(&answered).as_str()
+                ),
+                (400, "ValidationException", SORT_ORDER_REFUSAL),
+                "case {order:?} ({operation}): got {status}: {answered}"
+            );
+        }
+    }
+
+    // A later definition of a list carries the order: the sentence is about the value and not
+    // about the position, so it is the same wherever in the list the definition sat.
+    let body = json!({
+        "TimePeriod": time_period(),
+        "SortBy": [
+            {"Key": "BlendedCost", "SortOrder": "ASCENDING"},
+            {"Key": "UnblendedCost", "SortOrder": "UPWARD"},
+        ],
+    });
+    let (status, answered) = emulator.call("GetCostCategories", &body).await;
+    assert_eq!(
+        (
+            status,
+            error_code(&answered).as_str(),
+            error_message(&answered).as_str()
+        ),
+        (400, "ValidationException", SORT_ORDER_REFUSAL),
+        "case \"the second definition of a list\": got {status}: {answered}"
+    );
+
+    // The other direction: each order the modelled set carries is admitted at the boundary,
+    // so whatever these requests are answered with, it is never the sorting-order sentence.
+    for order in SORT_ORDER_VALUES {
+        for (operation, listed) in OPERATIONS_WITH_SORT_BY {
+            let body = sort_by_request(operation, *listed, order);
+            let (status, answered) = emulator.call(operation, &body).await;
+            assert!(
+                error_message(&answered) != SORT_ORDER_REFUSAL,
+                "case {order:?} ({operation}): a modelled order must not be refused, got \
+                 {status}: {answered}"
+            );
+        }
+    }
 }
 
 

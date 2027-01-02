@@ -103,7 +103,7 @@ mod served_operation;
 pub use refusal_wording::{
     missing_time_period_end_refusal, BILLING_VIEW_ARN_REFUSAL, EMPTY_TAG_KEY_REFUSAL,
     GRANULARITY_REFUSAL, GROUP_DEFINITION_TYPE_REFUSAL, MISSING_METRICS_REFUSAL,
-    MISSING_TIME_PERIOD_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
+    MISSING_TIME_PERIOD_REFUSAL, SORT_ORDER_REFUSAL, TAG_CHARACTER_SET_REFUSAL,
 };
 
 /// The `com-amazonaws-costexplorer-awsinsightsindexservice` emulated service: the generated [`ServiceDefinition`] plus

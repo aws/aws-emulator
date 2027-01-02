@@ -62,7 +62,21 @@ pub struct TagValues {
     pub match_options: Option<Vec<String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.costexplorer#CostCategoryValues")]
+// `Key` here SELECTS cost, it does not name a cost category this account defines, so the
+// bounds the `CostCategoryName` shape carries are not applied to it: a filter key that
+// matches no cost category matches no cost, which is a zero-amount result rather than a
+// refusal — the same rule the sibling selector's own key documents ("A key that doesn't
+// exist doesn't return an error: EQUALS matches no costs",
+// `smithy_query(query="doc", shape="ProductAttributeValues", member="Key")`). What a filter
+// IS held to is Cost Explorer's own query rule over the key and the values together
+// (`crate::state::validate_filter_expression`), and the character class a cost category's own
+// LABEL is held to still reaches every member that names one
+// (`crate::service::unapplied_patterns`). `skip_validation` drops only this member's
+// constraint traits; every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.costexplorer#CostCategoryValues",
+    skip_validation = ["Key"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CostCategoryValues {
     pub key: Option<String>,

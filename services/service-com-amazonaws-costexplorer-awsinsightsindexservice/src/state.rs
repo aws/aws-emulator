@@ -45,11 +45,22 @@
 //! at all. What a member the model types as this service's own `Arn` has to NAME, and the
 //! constraint report a value of another namespace is refused with, is in [`arn_shapes`] for
 //! the same reason.
+//!
+//! What a `Filter` expression is held to — Cost Explorer's own query rule over a selector's
+//! key and values, which is NOT the set of constraints the shapes behind those members
+//! declare — is in [`filter_expressions`], once for every read that takes a filter.
+//!
+//! What a report of incurred cost and usage is made OF — the periods a granularity cuts its
+//! window into, the unit a metric's amount is given in, and the cost this emulator has
+//! recorded — is in [`cost_and_usage`], for the same reason the date interval is shared:
+//! two reports asked over the same window must answer over the same periods.
 
 mod anomaly_references;
 mod anomaly_subscriptions;
 mod arn_shapes;
+mod cost_and_usage;
 mod date_interval;
+mod filter_expressions;
 mod pagination;
 mod resource_tags;
 mod search_terms;
@@ -72,9 +83,18 @@ pub use anomaly_subscriptions::{
 pub use arn_shapes::{
     validate_service_arn, COST_CATEGORY_ARN_PATH, RESOURCE_ARN_PATH, SERVICE_ARN_PATTERN,
 };
+pub use cost_and_usage::{
+    report_periods, reported_metric, reported_metric_name, reported_periods_per_page,
+    ReportPeriods, BILLING_CURRENCY, ESTIMATED_FIGURES, INCURRED_AMOUNT,
+    MAX_REPORTED_FIGURES_PER_PAGE, MAX_REPORTED_PERIODS_PER_PAGE, MIXED_USAGE_UNIT,
+};
 pub use date_interval::{
     invalid_time_period_date, parse_year_month_day, report_period_window, time_period_window,
     END_PAST_NEXT_MONTH_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL,
+};
+pub use filter_expressions::{
+    empty_filter_key_refusal, validate_filter_expression, FILTER_SELECTORS,
+    MAX_FILTER_EXPRESSION_DEPTH,
 };
 pub use pagination::{
     decode_next_token, encode_next_token, invalid_report_cursor_refusal,
@@ -163,6 +183,20 @@ impl Timestamp {
         Some(Self {
             secs: parsed.secs().checked_sub(offset_secs)?,
             nanos: parsed.subsec_nanos(),
+        })
+    }
+
+    /// The instant `seconds` after this one, or `None` when that instant is outside the
+    /// range an instant can be held in.
+    ///
+    /// Seconds rather than a calendar unit: a DAY and an HOUR are fixed spans of them in
+    /// UTC, which is the zone every instant here is read and rendered in, so no month
+    /// length or leap year is reasoned about. A calendar MONTH is not, and is shifted
+    /// through [`month_start_shifted`] instead.
+    pub fn plus_seconds(self, seconds: i64) -> Option<Self> {
+        Some(Self {
+            secs: self.secs.checked_add(seconds)?,
+            nanos: self.nanos,
         })
     }
 

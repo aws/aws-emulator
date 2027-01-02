@@ -309,8 +309,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request carrying either is answered honestly with 501 while a plain read is
         // served from the registry as normal. Both come AFTER the refusals above: a request
         // the real service rejects outright is rejected here too, rather than answered with
-        // "not written yet".
-        if input.filter.is_some() {
+        // "not written yet" — which is why the filter is put through the service's own query
+        // rule (`crate::state::validate_filter_expression`, the same reading every read that
+        // takes a filter applies) before this read declines to apply it.
+        if let Some(filter) = input.filter.as_ref() {
+            crate::state::validate_filter_expression(filter)
+                .map_err(crate::scaffolded::Scaffolded::validation)?;
             return Err(crate::scaffolded::Scaffolded::not_implemented(
                 "GetCostCategories with Filter",
             ));
