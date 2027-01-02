@@ -325,8 +325,8 @@ fn rows() -> Vec<Row> {
 /// RULE, on the emulator as it is ASSEMBLED: the same race resolves the same way with
 /// every service of the binary mounted — the job the control plane minted is the job the
 /// data plane resolves, and the simultaneous marks of its never-sampled rollout leave
-/// exactly one sealed trajectory behind, every one of them answered the success that seal
-/// earned.
+/// exactly one sealed trajectory behind, the one mark that wrote the seal answered the
+/// success it earned and every other refused the transition it had by then already taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -376,15 +376,33 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
     }
     assert_eq!(
         accepted,
-        marks,
-        "case \"the assembled emulator\": expected all {marks} simultaneous marks of one \
-         outcome to be answered 200, got {accepted} accepted and {} refused ({:?})",
+        1,
+        "case \"the assembled emulator\": expected exactly 1 of {marks} simultaneous marks to be \
+         answered 200, got {accepted} accepted and {} refused ({:?})",
         refused.len(),
         refused
             .iter()
             .map(|answer| (answer.status, answer.error_code(), answer.message()))
             .collect::<Vec<_>>()
     );
+    // Every mark that did not commit found the transition already taken, and is refused by
+    // the trajectory's own status rather than by anything it carries.
+    let losing = (
+        400,
+        "ValidationException".to_string(),
+        transition_sentence(trajectory_id, "failed", "failed"),
+    );
+    for answer in &refused {
+        assert_eq!(
+            (answer.status, answer.error_code(), answer.message()),
+            losing,
+            "case \"the assembled emulator\": expected a losing mark to be answered {losing:?}, \
+             got {} {:?} / {}",
+            answer.status,
+            answer.error_code(),
+            answer.text()
+        );
+    }
     // Exactly one of them wrote the seal, and what it sealed is what the data plane now
     // holds: the reward submission that follows is refused by that terminal status.
     let rewarded = update_reward(&router, &arn, trajectory_id, &[0.5]).await;
@@ -407,9 +425,9 @@ async fn the_assembled_emulator_commits_one_mark_of_a_minted_jobs_rollout() {
 
 /// RULE: the FAILED mark of a rollout the control plane's job holds but no sampling call
 /// materialised is served — it creates the trajectory and seals it as one transition — so
-/// of N simultaneous identical marks exactly one writes that seal and every one of them is
-/// answered the `200` it earned, each asking for the outcome the rollout ends in, and the
-/// reward submission that
+/// of N simultaneous identical marks exactly one writes that seal and is answered the `200`
+/// it earned, while every other finds the transition already taken and is refused by the
+/// trajectory's own status; the reward submission that
 /// follows is answered by the status those marks established. A mark claiming such a
 /// rollout completed successfully establishes nothing, so every one of N of those reports
 /// the trajectory absent instead. Before any mark exists there is no trajectory to score at
@@ -494,14 +512,14 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
         }
 
         // What the race resolves to follows from the status the marks ask for: the `failed`
-        // mark ESTABLISHES the trajectory, so exactly one of them writes the seal and every
-        // one is answered the success it earned — each asks for the outcome the rollout ends
-        // in — while a mark claiming the rollout completed successfully is served only by a
-        // record that already stands, of which a never-sampled rollout has none, so every one
-        // of them reports the pair absent.
+        // mark ESTABLISHES the trajectory, so exactly one of them writes the seal and is
+        // answered the success it earned while every other finds the transition already
+        // taken, whereas a mark claiming the rollout completed successfully is served only by
+        // a record that already stands, of which a never-sampled rollout has none, so every
+        // one of them reports the pair absent.
         let establishes = status == "failed";
         let absent_sentence = format!("Trajectory {trajectory_id} not found for account {ACCOUNT}");
-        let expected_accepted = if establishes { marks } else { 0 };
+        let expected_accepted = usize::from(establishes);
         assert_eq!(
             accepted.len(),
             expected_accepted,
@@ -514,13 +532,22 @@ async fn simultaneous_marks_of_a_minted_jobs_rollout_commit_exactly_once() {
                 .map(|answer| (answer.status, answer.error_code()))
                 .collect::<Vec<_>>()
         );
-        // Only the marks that establish nothing are refused, and they are refused as the
-        // pair naming no trajectory at all.
-        let expected_refusal = (
-            404,
-            "ResourceNotFoundException".to_string(),
-            absent_sentence.clone(),
-        );
+        // A mark that did not commit is refused by what it found: the transition the seal
+        // the winning mark wrote has already taken, or — where nothing establishes a
+        // trajectory at all — the pair naming no trajectory.
+        let expected_refusal = if establishes {
+            (
+                400,
+                "ValidationException".to_string(),
+                transition_sentence(&trajectory_id, status, status),
+            )
+        } else {
+            (
+                404,
+                "ResourceNotFoundException".to_string(),
+                absent_sentence.clone(),
+            )
+        };
         for answer in &refused {
             assert_eq!(
                 (answer.status, answer.error_code(), answer.message()),

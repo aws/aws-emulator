@@ -39,7 +39,7 @@ use crate::detector_lifecycle::{
     call, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::INVALID_INPUT_EXCEPTION;
 
 /// A well-formed identifier (32 lowercase hex characters, the form every id this
@@ -247,7 +247,7 @@ async fn an_entity_set_id_that_resolves_to_no_record_is_refused_as_a_missing_res
                 let case = format!("{} {op}: {why}", family.case);
                 let (status, got) = call(&router, method, &path, body).await;
                 if *kept && op == "read" {
-                    assert_entity_set_reports_deletion(&case, status, &got);
+                    assert_entity_set_read_after_delete(&case, status, &got);
                     continue;
                 }
                 // Rule 1: the absence refusal — status, class, envelope shape

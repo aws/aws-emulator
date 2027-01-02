@@ -2,14 +2,12 @@
 
 //! @op DeleteTrustedEntitySet
 //! IMPLEMENTED: deletes the trusted entity set the request names in
-//! [`crate::state`] — the deletion is ACCEPTED when the call is served, so from that
+//! [`crate::state`] — the deletion takes effect when the call is served, so from that
 //! instant the detector holds no such set: `ListTrustedEntitySets`
 //! stops naming it, the detector's single trusted-entity-set slot is freed, so a
-//! later create succeeds, and an update or a second `DeleteTrustedEntitySet`
+//! later create succeeds, and its read, an update or a second `DeleteTrustedEntitySet`
 //! is refused the resource it no longer names
-//! ([`crate::state::entity_set_not_found`]), while `GetTrustedEntitySet` REPORTS the
-//! deletion — `DELETE_PENDING`, then the terminal `DELETED` — for the bounded span the
-//! family keeps the record. An id outside
+//! ([`crate::state::entity_set_not_found`]). An id outside
 //! the alphabet the member is constrained to never reaches that lookup: it is refused
 //! with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]).
@@ -189,15 +187,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::entity_set_not_found`]): one fixed sentence in the
         // missing-resource class, whatever the form of the id and whoever minted it.
         //
-        // A set an earlier delete has already been accepted for is that same absence:
-        // it is no longer a set this detector HOLDS, so there is no second deletion to
-        // perform and nothing left to accept. The record is still RETAINED so
-        // `GetTrustedEntitySet` can report the deletion, but being readable on its own
-        // id is not the same as being a set this detector holds.
-        if detector
+        // A set an earlier delete has already taken away is that same absence: the
+        // record is gone, so there is no second deletion to perform and nothing left to
+        // delete.
+        if !detector
             .trusted_entity_sets
-            .get(&input.trusted_entity_set_id)
-            .is_none_or(crate::state::EntitySetRecord::is_deleting)
+            .contains_key(&input.trusted_entity_set_id)
         {
             return Err(crate::state::entity_set_not_found());
         }
@@ -217,14 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Deletes the trusted entity set that is associated with the specified
-        // trustedEntitySetId" (this operation's own documentation). The deletion is
-        // ACCEPTED here and then runs its course: from this instant the detector holds
-        // no such set — the listing stops naming it, the single slot it held is free, a
-        // replayed `ClientToken` mints a new set, and an update or a second delete is
-        // refused the resource it no longer names — while the record itself is kept
-        // reporting `DELETE_PENDING` and then the terminal `DELETED`, the two members of
-        // the status enum (`smithy_query(shape="TrustedEntitySetStatus")`) a deletion
-        // puts a set in, until the clock retires it.
+        // trustedEntitySetId" (this operation's own documentation). The deletion takes
+        // effect HERE: from this instant the detector holds no such set — the listing
+        // stops naming it, the single slot it held is free, a replayed `ClientToken`
+        // mints a new set, and the id's own read, its update and a second delete are the
+        // family's absence — because the record is REMOVED rather than parked in the
+        // `DELETE_PENDING` / `DELETED` statuses the enum also carries
+        // (`smithy_query(shape="TrustedEntitySetStatus")`), which no read of a deleted
+        // entity set reports.
         // `delete_trusted_entity_set` is the shared deletion both entity-set families
         // use, so neither can drift on what a delete does.
         let accepted = detector

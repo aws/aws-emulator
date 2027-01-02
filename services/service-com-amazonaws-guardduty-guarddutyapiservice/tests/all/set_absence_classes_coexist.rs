@@ -20,9 +20,11 @@
 //! 1. A delete takes away EXACTLY the record its own identifier names: the sets of the
 //!    sibling families are still readable afterwards, still report what their creates
 //!    stored, and are still named by their own listings.
-//! 2. What the delete leaves on the id it named is what its own family keeps: every
-//!    family retains a readable record reporting the delete members of its own
-//!    status enum, still reporting what the create stored — while on every
+//! 2. What the delete leaves on the id it named is what its own family keeps: the two
+//!    uploaded lists retain a readable record reporting the delete members of their own
+//!    status enums, still reporting what the create stored, while the two entity-set
+//!    families keep no record at all, so their read of that id is their absence refusal
+//!    — and on every
 //!    family a second delete of that id is the family's absence refusal, because the
 //!    set is one the detector holds no more.
 //! 3. Each family answers an id it holds no record for with ITS OWN fixed sentence and
@@ -39,7 +41,7 @@ use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::{assert_absence_refusal, assert_entity_set_absent, ABSENT_SET_ID};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE,
+    IP_SET_DELETED, NO_SUCH_RESOURCE_MESSAGE,
     THREAT_INTEL_SET_DELETED,
 };
 
@@ -50,7 +52,8 @@ const UNMINTED_SET_ID: &str = "f0e1d2c3b4a5968778695a4b3c2d1e0f";
 
 /// What a family's own read answers on the id its delete has just taken: a RETAINED,
 /// readable record reporting one of these members of the family's own status enum, and
-/// still reporting what the create stored.
+/// still reporting what the create stored. EMPTY for a family whose delete removes the
+/// record, whose read of that id is its absence refusal instead.
 #[derive(Clone, Copy)]
 struct AfterDelete(&'static [&'static str]);
 
@@ -105,7 +108,8 @@ const FAMILIES: [Family; 4] = [
         id_member: "threatEntitySetId",
         ids_member: "threatEntitySetIds",
         format: "PROOF_POINT",
-        after_delete: AfterDelete(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED]),
+        // The entity-set delete removes the record, so the id it took reports nothing.
+        after_delete: AfterDelete(&[]),
         absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
         absence_is_missing_resource: true,
     },
@@ -115,7 +119,7 @@ const FAMILIES: [Family; 4] = [
         id_member: "trustedEntitySetId",
         ids_member: "trustedEntitySetIds",
         format: "FIRE_EYE",
-        after_delete: AfterDelete(&[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED]),
+        after_delete: AfterDelete(&[]),
         absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
         absence_is_missing_resource: true,
     },
@@ -271,26 +275,30 @@ async fn a_delete_takes_away_only_the_record_its_identifier_names() {
         );
 
         // Rule 2: what the deleting family leaves on the id it named — a retained,
-        // readable record reporting the deletion it is in.
+        // readable record reporting the deletion it is in, or no record at all.
         let AfterDelete(reported_statuses) = family.after_delete;
         let (status, body) = family.get(&router, &detector_id, &deleted).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: a deleted set stays readable while its record is held, got \
-             {status} {body:?}"
-        );
-        let reported = body["status"].as_str().unwrap_or_default();
-        assert!(
-            reported_statuses.contains(&reported),
-            "case {case:?}: expected the deleted record to report one of \
-             {reported_statuses:?}, got {reported:?} {body:?}"
-        );
-        assert_eq!(
-            body["name"].as_str(),
-            Some(family.stored_name().as_str()),
-            "case {case:?}: a retained record still reports what the create stored, got \
-             {body:?}"
-        );
+        if reported_statuses.is_empty() {
+            family.assert_absent(&case, status, &body, &deleted);
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a deleted set stays readable while its record is held, got \
+                 {status} {body:?}"
+            );
+            let reported = body["status"].as_str().unwrap_or_default();
+            assert!(
+                reported_statuses.contains(&reported),
+                "case {case:?}: expected the deleted record to report one of \
+                 {reported_statuses:?}, got {reported:?} {body:?}"
+            );
+            assert_eq!(
+                body["name"].as_str(),
+                Some(family.stored_name().as_str()),
+                "case {case:?}: a retained record still reports what the create stored, got \
+                 {body:?}"
+            );
+        }
         // A second delete is the family's own absence refusal: the set is no longer one
         // the detector holds, so there is no second deletion to perform.
         let (status, body) = family.delete(&router, &detector_id, &deleted).await;

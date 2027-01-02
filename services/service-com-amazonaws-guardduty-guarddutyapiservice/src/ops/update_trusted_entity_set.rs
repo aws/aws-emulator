@@ -230,15 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An id the detector holds no set for is one absence, reported the
         // way BOTH entity-set families report it
         // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
-        // value's form or its owner. A set a delete has already been accepted for is
-        // that same absence: it is no longer a set this detector HOLDS — the record
-        // that survives it is kept only so the read can report the deletion — so there
-        // is nothing for an update to write, and nothing walks a deleted set back into
-        // service.
-        let set = detector
-            .trusted_entity_sets
-            .get(&input.trusted_entity_set_id)
-            .filter(|set| !set.is_deleting());
+        // value's form or its owner. A set a delete has already taken away is that same
+        // absence: the record is gone from the instant the delete is served, so there is
+        // nothing for an update to write.
+        let set = detector.trusted_entity_sets.get(&input.trusted_entity_set_id);
         let Some(set) = set else {
             return Err(crate::state::entity_set_not_found());
         };

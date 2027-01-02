@@ -533,12 +533,12 @@ async fn a_policy_read_names_the_resource_that_did_not_resolve() {
             ),
         ),
         (
-            // The read acts on a policy NESTED in the engine, so the engine is resolved
-            // first and an engine this account does not hold is what the refusal names.
+            // The read is addressed TO the policy, the engine id in the path only routing
+            // the lookup, so the POLICY is what the refusal names whichever half is the gap.
             "an engine the account does not hold either",
             "Missing_engine-abcdefghij".to_string(),
             "Absent_policy-0123456789".to_string(),
-            format!("Policy engine with ID {} not found", "Missing_engine-abcdefghij"),
+            format!("Policy with ID {} not found", "Absent_policy-0123456789"),
         ),
         (
             "a policy of another engine of the account",

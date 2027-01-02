@@ -18,9 +18,9 @@
 //! The rules under test, each asserted over a TABLE of inputs rather than over one
 //! call:
 //!
-//! 1. A delete is ACCEPTED when it is served and the deletion is then REPORTED: the
-//!    read of the id it named answers 200 with `DELETE_PENDING` and then the terminal
-//!    `DELETED` from the very next call, whatever status the set was in when the
+//! 1. A delete takes effect when it is SERVED and takes the record with it: the
+//!    read of the id it named is the family's absence refusal from the very next call,
+//!    whatever status the set was in when the
 //!    delete arrived, and never walks the set back into service.
 //! 2. The set stops being one the detector HOLDS the instant the delete answers: the
 //!    listing stops naming it, and the update and a repeated delete answer the
@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
 };
@@ -313,15 +313,16 @@ async fn a_delete_takes_the_set_away_when_it_is_served() {
                 status, 200,
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
-            // Rule 1: the very next read REPORTS THE DELETION — `DELETE_PENDING` while
-            // the clock still owes the terminal status, then `DELETED` — whatever
-            // status the delete arrived at, and still reports what the create stored.
+            // Rule 1: the very next read is the family's ABSENCE refusal — the delete
+            // removed the record, whatever status the delete arrived at — so nothing of
+            // what the create stored is reported any more.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
             let read_case = format!("{case}: the read straight after the delete");
-            assert_entity_set_reports_deletion(&read_case, status, &body);
+            assert_entity_set_read_after_delete(&read_case, status, &body);
             assert_eq!(
-                body["name"], row.create["name"],
-                "case {read_case:?}: the kept record still reports the stored name, got {body:?}"
+                body["name"], Value::Null,
+                "case {read_case:?}: a removed record reports nothing the create stored, got \
+                 {body:?}"
             );
             // Rule 2: the set stops being one the detector holds at once.
             let listing = family.listed(&router, &detector_id, case).await;
@@ -352,7 +353,7 @@ async fn a_delete_takes_the_set_away_when_it_is_served() {
             // the store is in and not one answer — so nothing walks the set back.
             for attempt in 1..=REPEATED_READS {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_reports_deletion(
+                assert_entity_set_read_after_delete(
                     &format!("{case}: read {attempt} after the delete"),
                     status,
                     &body,

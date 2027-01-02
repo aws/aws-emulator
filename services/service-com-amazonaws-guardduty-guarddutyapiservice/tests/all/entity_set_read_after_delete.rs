@@ -9,15 +9,14 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: deleting an
-//! entity set takes that set out of the detector's holdings, while the id it named
-//! stays READABLE for a bounded span: the read a deletion waiter makes next answers 200
-//! reporting the DELETION itself — `DELETE_PENDING`, then the terminal `DELETED`, the
-//! two members of the status enum a deletion puts a set in — and only once the clock
-//! has retired that record is the id the family's absence. A read that still answered
-//! with a set IN SERVICE would be the defect, because a client confirming a deletion by
-//! reading the id back could not tell a deleted set from a live one. The
+//! entity set takes that set out of the detector's holdings AND takes its record with
+//! it, so the read a deletion waiter makes next is the family's own absence refusal —
+//! HTTP 404 with the one sentence both families word a missing entity set in. A read
+//! that still answered with a set IN SERVICE would be the defect, because a client
+//! confirming a deletion by reading the id back could not tell a deleted set from a live
+//! one. The
 //! read stays a LOOKUP: a live sibling of the same family still reads back with what
-//! its own create stored, and an id no create minted is the absence.
+//! its own create stored, and an id no create minted is the same absence.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
 //! the set held when the delete arrived (settled in use, settled unused, and the
@@ -39,7 +38,7 @@ use serde_json::{json, Value};
 use crate::detector_lifecycle::{call, enabled_detector, new_router};
 use crate::entity_set_delete_window::FAMILIES;
 use crate::set_delete_terminality::{
-    assert_entity_set_absent, assert_entity_set_reports_deletion, ABSENT_SET_ID,
+    assert_entity_set_absent, assert_entity_set_read_after_delete, ABSENT_SET_ID,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
@@ -166,11 +165,11 @@ fn settled_status(row: &Row) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// The rule: the read right after the delete reports the deletion.
+// The rule: the read right after the delete is the family's absence.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_read_right_after_an_entity_set_delete_reports_the_deletion() {
+async fn the_read_right_after_an_entity_set_delete_is_the_familys_absence() {
     for family in &FAMILIES {
         for row in rows() {
             if row.with_live_sibling && family.segment == "trustedentityset" {
@@ -239,16 +238,16 @@ async fn the_read_right_after_an_entity_set_delete_reports_the_deletion() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The rule: the very next read of that id REPORTS THE DELETION, because the
-            // record is kept to report it — `DELETE_PENDING` while the clock still owes
-            // the terminal status, then `DELETED` — and still reports what the create
-            // stored.
+            // The rule: the very next read of that id is the family's ABSENCE refusal,
+            // because the delete removed the record — so nothing of what the create
+            // stored is reported any more.
             let (status, body) = family.get(&router, &detector_id, &set_id).await;
             let read_case = format!("{case}: the read right after the delete");
-            assert_entity_set_reports_deletion(&read_case, status, &body);
+            assert_entity_set_read_after_delete(&read_case, status, &body);
             assert_eq!(
-                body["name"], row.create["name"],
-                "case {read_case:?}: the kept record still reports the stored name, got {body:?}"
+                body["name"], Value::Null,
+                "case {read_case:?}: a removed record reports nothing the create stored, got \
+                 {body:?}"
             );
 
             // The read is a LOOKUP, not a constant: an id of the same form no create

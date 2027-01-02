@@ -158,16 +158,12 @@ fn dogwood_definition(tool: &str) -> Value {
     }})
 }
 
-/// The sentence this service refuses with when the addressed engine holds no such policy.
+/// The sentence this service refuses with when the path addresses no policy of this account
+/// — the engine id in it routing the lookup to the engine that evaluates the policy, so an
+/// engine this account holds none under and an engine carrying no policy of that id are one
+/// absence.
 fn policy_not_found_message(policy_id: &str) -> String {
     format!("Policy with ID {policy_id} not found")
-}
-
-/// The sentence this service refuses with when the path names no policy engine of this
-/// account: a policy is nested in the engine that evaluates it, so a route acting on the
-/// policy resolves that engine first and reports it when it is the gap.
-fn engine_not_found_message(policy_engine_id: &str) -> String {
-    format!("Policy engine with ID {policy_engine_id} not found")
 }
 
 /// The members `DeletePolicyResponse` and `GetPolicyResponse` both declare about the
@@ -495,9 +491,9 @@ async fn a_delete_the_path_does_not_resolve_is_refused_and_deletes_nothing() {
     let policy_id = text(&created.body, "policyId");
 
     for policy_engine_id in unknown {
-        // A delete acts on a policy NESTED in the engine the path names, so an engine this
-        // account does not hold is the resource reported missing — whichever policy id the
-        // path carried alongside it.
+        // A delete is addressed TO the policy, and the engine id in the path only routes the
+        // lookup to the engine that evaluates it, so an engine this account does not hold is
+        // reported as the POLICY the path carried alongside it.
         for addressed_policy in [policy_id.as_str(), "NoSuchPolicy-0123456789"] {
             let refused = delete_policy(&router, policy_engine_id, addressed_policy).await;
             assert_eq!(
@@ -509,10 +505,10 @@ async fn a_delete_the_path_does_not_resolve_is_refused_and_deletes_nothing() {
                 (
                     404,
                     "ResourceNotFoundException".to_string(),
-                    engine_not_found_message(policy_engine_id)
+                    policy_not_found_message(addressed_policy)
                 ),
                 "case {policy_engine_id:?}/{addressed_policy:?}: the refusal names the \
-                 engine the path carried, got {} ({})",
+                 policy the path carried, got {} ({})",
                 refused.status,
                 refused.body
             );

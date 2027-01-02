@@ -38,7 +38,7 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE,
     ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
@@ -366,7 +366,7 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_and_reports_its_absence() 
         )
         .await;
         if status == 200 {
-            assert_entity_set_reports_deletion("deleted cycles", status, &body);
+            assert_entity_set_read_after_delete("deleted cycles", status, &body);
         } else {
             assert_entity_set_absent("deleted cycles", status, &body, id);
         }

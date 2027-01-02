@@ -609,18 +609,16 @@ async fn a_seal_that_would_revive_a_platform_failed_rollout_names_the_terminatio
             &arn,
             "traj-1",
             target,
-            // A LATER seal: whichever identifier it carries, it is answered by what the
-            // trajectory already holds (see
-            // `trajectory_lifecycle::a_later_seal_is_served_only_for_the_outcome_the_trajectory_holds`).
+            // A LATER seal: whichever identifier it carries, the trajectory has no
+            // transition left to take (see
+            // `trajectory_lifecycle::every_later_seal_of_a_sealed_trajectory_is_refused`).
             "tok-later",
         )
         .await;
-        // A seal asking for the terminal status this trajectory was sealed with asks for
-        // nothing it does not already hold, so it is the no-op the operation's idempotency
-        // makes it; every other later seal is refused, with the sentence its case takes.
-        let expected = if seal == target {
-            (200, String::new(), String::new())
-        } else if (current, target) == ("failed", "ready") {
+        // Every later seal is refused, with the sentence its case takes: the one that would
+        // revive a platform-failed rollout names that termination, and every other states
+        // the transition the trajectory's status does not admit.
+        let expected = if (current, target) == ("failed", "ready") {
             (
                 400,
                 "ValidationException".to_string(),

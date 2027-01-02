@@ -10,17 +10,19 @@
 //! `src/service/validation.rs` (rules 1 and 7) and both are properties of this ENDPOINT
 //! rather than of any one operation, so the rows span several families and several types:
 //!
-//! 1. A MEMBER'S BROKEN RULES are stated with the `@length` FLOOR that member's value broke
+//! 1. A MEMBER'S BROKEN RULES are stated in the order the BACKEND serving the operation
+//!    states them, which this endpoint reads off the resource family the first segment of the
+//!    operation's URI names — the same key its echo policy and its clause form are read off,
+//!    because one endpoint fronts several AgentCore services and they do not word a refusal
+//!    alike. Every family but `/payments` states the `@length` FLOOR that member's value broke
 //!    first, then the `@pattern` the value had to match, then every other requirement — the
-//!    `@length` CEILING included — whatever order the
-//!    validating walk ran the checks in. The floor is the one rule a value can fail by
-//!    carrying too little for the expression to be read as a measure of it, so a value under
-//!    its floor is stated as too short and then as outside the expression, while a value past
-//!    its ceiling is stated as outside the expression and then as too long. The rows span
-//!    four families, both halves of the window, a member bound to a path label, to a query
+//!    `@length` CEILING included — whatever order the validating walk ran the checks in; the
+//!    `/payments` family states the `@length` BOUND the value broke, its ceiling as much as
+//!    its floor, ahead of the expression. The rows span four families, both halves of the
+//!    window, a member bound to a path label, to a query
 //!    string and to the body, a value whose characters the expression admits and one whose
-//!    characters it does not, and a member broken by one rule alone: the order is the
-//!    ENDPOINT's, not a property of the operation, the member, the shape it targets or the
+//!    characters it does not, and a member broken by one rule alone: the order is the serving
+//!    BACKEND's, not a property of the member, the shape it targets or the
 //!    classes the value broke.
 //! 2. AN ENUM CLAUSE ENUMERATES a type's values in the order this endpoint's own table of
 //!    them is walked, which is not the order the shipped snapshot declares them in — and it
@@ -276,16 +278,18 @@ fn rate_limit_update_body() -> Value {
     })
 }
 
-/// RULE 1: the clauses about ONE member are stated with the `@length` FLOOR that member's
-/// value broke ahead of the `@pattern` the same value broke, and every other requirement —
-/// the `@length` CEILING included — behind the expression, across four resource families, a
+/// RULE 1: the clauses about ONE member are stated in the order the BACKEND serving the
+/// operation states them — every family but `/payments` with the `@length` FLOOR that
+/// member's value broke ahead of the `@pattern` the same value broke and every other
+/// requirement (the `@length` CEILING included) behind the expression, and `/payments` with
+/// the bound the value broke ahead of it — across four resource families, a
 /// family
 /// that quotes the
 /// submitted value and one that does not, a member bound to a path label, to the query
 /// string and to the body, both halves of the `@length` window, and a member broken by one
 /// rule alone.
 #[tokio::test]
-async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest() {
+async fn a_members_broken_rules_are_stated_in_the_order_its_backend_states_them() {
     // One id past `GatewayRateLimitId`'s ceiling: every character is one the expression
     // admits, so the expression rejects it only because its own quantifier bounds the value
     // to the same ceiling — which is why the two clauses are about one value.
@@ -491,7 +495,8 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             ],
         },
         OrderRow {
-            // A family that answers off another backend: the SAME situation, stated alike.
+            // A family that answers off ANOTHER backend, which states the bound the value
+            // broke ahead of the expression.
             case: "CreatePaymentManager, a name past its ceiling the expression also rejects",
             method: "POST",
             uri: "/payments/managers".to_string(),
@@ -504,12 +509,12 @@ async fn a_members_broken_rules_are_stated_floor_then_expression_then_the_rest()
             submitted: over_long_manager_name.clone(),
             echo: Echo::Submitted,
             requirements: vec![
-                pattern(MANAGER_NAME_PATTERN),
                 max_length(MANAGER_NAME_MAX),
+                pattern(MANAGER_NAME_PATTERN),
             ],
         },
         OrderRow {
-            // And its FLOOR, which this order states ahead of the expression.
+            // And its FLOOR, which that backend states ahead of the expression too.
             case: "CreatePaymentManager, an empty name, below its floor and outside it",
             method: "POST",
             uri: "/payments/managers".to_string(),
@@ -563,13 +568,14 @@ fn requirements_at(message: &str, member: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE 1 over ONE refusal that carries both halves of the window at once: the member past
-/// its `@length` ceiling states the expression first and the ceiling behind it, while the
-/// member under its `@length` floor states the floor first and the expression behind it.
+/// RULE 1 over ONE refusal that carries both halves of the window at once, on a backend that
+/// states the `@length` bound a value broke ahead of the expression: the member past its
+/// ceiling states that ceiling first and the expression behind it, and the member under its
+/// floor states the floor first and the expression behind it.
 ///
-/// Both members are of one request, refused by one walk, so neither order can be a property
-/// of the request, the operation, the constraint classes or the order the walk ran them in —
-/// it is the place of each requirement among one member's clauses.
+/// Both members are of one request, refused by one walk, so the order is a property of
+/// neither the request nor the order the walk ran the checks in — it is the place of each
+/// requirement among one member's clauses, as the serving backend states them.
 #[tokio::test]
 async fn one_refusal_states_each_length_bound_at_its_own_place_around_the_expression() {
     // One character past `PaymentManagerName`'s ceiling, every character admitted: the
@@ -593,11 +599,11 @@ async fn one_refusal_states_each_length_bound_at_its_own_place_around_the_expres
 
     let rows: [(&str, &str, Vec<String>); 2] = [
         (
-            "the member past its ceiling: the expression, then the ceiling",
+            "the member past its ceiling: the ceiling, then the expression",
             "name",
             vec![
-                pattern(MANAGER_NAME_PATTERN),
                 max_length(MANAGER_NAME_MAX),
+                pattern(MANAGER_NAME_PATTERN),
             ],
         ),
         (

@@ -23,20 +23,17 @@
 //! from a status that allows it ([`TrajectoryStatus::admits`]) and refused as a request
 //! the trajectory's current state does not admit when it is not
 //! ([`admit_lifecycle_call`], worded by [`seal_refusal_message`] and
-//! [`transition_message`]) — except for a call that asks for nothing the trajectory does
-//! not ALREADY hold, which is what both being modelled `@idempotent` means for them: such
-//! a call is answered with the success the call that put it there was answered and writes
-//! nothing ([`LifecycleCall::Replay`]). Two calls ask for exactly that. A
-//! `CompleteRollout` naming the terminal status the trajectory is already sealed with asks
-//! for the seal the trajectory already carries, so it is a no-op whatever identifier it
-//! carries or omits ([`Trajectory::already_sealed_with`]). And the RETRY of the very call
-//! that took a transition asks for that transition's own effect: each of the two operations
+//! [`transition_message`]) — except for the RETRY of the very call that took a transition,
+//! which is what being modelled `@idempotent` means for the one of them that admits one:
+//! such a call is answered with the success the call that took it was answered and writes
+//! nothing ([`LifecycleCall::Replay`]). Each of the two operations
 //! binds an identifier its caller provides "to ensure the idempotency of the request",
-//! recorded with the transition it was made under, so a later call carrying that identifier
-//! and repeating what that call recorded repeats nothing else either
-//! ([`repeats_recorded_identifier`]). A call asking for an effect this trajectory does not
-//! hold — the OTHER terminal status, other scores — asks the trajectory to take a
-//! transition again and is refused.
+//! recorded with the transition it was made under, so a later `UpdateReward` carrying that
+//! identifier and repeating what that call recorded repeats nothing else either
+//! ([`repeats_recorded_identifier`]). A `CompleteRollout` has no such retry: the identifier
+//! names the call that sealed the trajectory, and a later mark — of the terminal status the
+//! trajectory already holds as much as of the other one — asks the trajectory to take a
+//! transition again and is refused, whichever identifier it carries or omits.
 //! A
 //! captured turn is no precondition of marking a rollout FAILED: a rollout that failed
 //! before it issued any inference call is the normal case of it, so that mark is what
@@ -318,18 +315,17 @@ pub fn repeats_recorded_identifier(recorded: Option<&str>, carried: Option<&str>
 /// left to each of them is what they genuinely differ on: `word` states the
 /// sentence a refusal carries, a seal having a second wording for the rollout the
 /// platform failed ([`seal_refusal_message`]); and `already_holds_the_effect` states what
-/// asking for nothing new MEANS for that operation — for a seal, the terminal status the
-/// trajectory is already sealed with ([`Trajectory::already_sealed_with`]), whatever
-/// identifier the call carries; for a reward submission, the identifier the recorded
-/// submission was made under carried again ([`repeats_recorded_identifier`]) with the
-/// scores it recorded — a request asking for anything else being a new request however it
+/// asking for nothing new MEANS for that operation — for a reward submission, the
+/// identifier the recorded submission was made under carried again
+/// ([`repeats_recorded_identifier`]) with the scores it recorded; for a seal, NOTHING, the
+/// identifier naming the call that sealed the trajectory rather than an outcome a later
+/// mark may re-assert — a request asking for anything else being a new request however it
 /// is labelled.
 ///
-/// Both operations are modelled idempotent, which is what this second question asks: a
-/// caller whose first attempt was served but whose answer never reached it, and a caller
-/// re-asserting the terminal state it believes a rollout reached, send a request for state
-/// the service already holds, and are answered what that state earned rather than refused
-/// by a transition their own earlier call is what took.
+/// `UpdateReward` is modelled idempotent, which is what this second question asks: a
+/// caller whose first attempt was served but whose answer never reached it sends a request
+/// for state the service already holds, and is answered what that state earned rather than
+/// refused by a transition its own earlier call is what took.
 pub fn admit_lifecycle_call(
     current: TrajectoryStatus,
     target: TrajectoryStatus,
@@ -485,13 +481,11 @@ impl Trajectory {
 
     /// Whether this trajectory is ALREADY sealed with the terminal status `status`.
     ///
-    /// A `CompleteRollout` naming it asks for the seal this trajectory already carries, so
-    /// it asks for nothing the trajectory does not hold and is answered with the success the
-    /// mark that sealed it was answered, writing nothing ([`admit_lifecycle_call`]) — which
-    /// is what `CompleteRollout` being modelled `@idempotent` means for a mark of a rollout
-    /// whose outcome is already recorded. It is the SEAL that is compared, not the call that
-    /// made it: the identifier a later mark carries, omits, or spells in another case
-    /// selects no other outcome for a rollout this service already holds the outcome of.
+    /// What a SEAL recorded, read back: the terminal status a `CompleteRollout` put the
+    /// trajectory in. It is not an admission rule — a later mark naming this same status
+    /// asks the trajectory to take a transition it has already taken and is refused like
+    /// every other later seal ([`admit_lifecycle_call`]) — so nothing a caller sends
+    /// selects an outcome for a rollout this service already holds the outcome of.
     #[must_use]
     pub fn already_sealed_with(&self, status: CompletionStatus) -> bool {
         self.completion_status == Some(status)

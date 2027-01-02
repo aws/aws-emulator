@@ -10,10 +10,9 @@
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete of a
 //! detector's entity set takes the set out of the detector's HOLDINGS when the call is
-//! served, while the id it named stays READABLE: the record kept to report the deletion
-//! answers `DELETE_PENDING` and then the terminal `DELETED`, and no later read walks
-//! the set back into any other status — it either reports that deletion or, once the
-//! clock has retired the record, the family's absence. The listing stops naming the set
+//! served and takes the record with it, so the id it named resolves to nothing: the read
+//! of that id is the family's absence refusal, and no later read walks the set back into
+//! any status at all. The listing stops naming the set
 //! at once and a live sibling of the same family is untouched.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
@@ -32,7 +31,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
@@ -425,7 +424,7 @@ async fn an_entity_set_delete_leaves_the_id_refused_for_good() {
         );
 
         let (status, body) = family.get(router, detector_id, set_id).await;
-        assert_entity_set_reports_deletion(
+        assert_entity_set_read_after_delete(
             &format!("{case}: the read straight after the delete"),
             status,
             &body,
@@ -444,7 +443,7 @@ async fn an_entity_set_delete_leaves_the_id_refused_for_good() {
                 .await;
             let case = format!("{}: read {attempt} after the delete", row.case);
             if status == 200 {
-                assert_entity_set_reports_deletion(&case, status, &body);
+                assert_entity_set_read_after_delete(&case, status, &body);
             } else {
                 assert_entity_set_absent(&case, status, &body, &row.set_id);
             }

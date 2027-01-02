@@ -211,16 +211,11 @@ fn policy_concurrent_modification_message(policy_id: &str) -> String {
     )
 }
 
-/// The sentence this plane words a missing policy with.
+/// The sentence this plane words a missing policy with: every route addressed TO one policy
+/// reports it, the engine id in the path only routing the lookup to the engine that evaluates
+/// the policy.
 fn policy_not_found_message(policy_id: &str) -> String {
     format!("Policy with ID {policy_id} not found")
-}
-
-/// The sentence this plane words a missing policy ENGINE with: a policy is nested in the
-/// engine that evaluates it, so a change asked of the policy resolves that engine first
-/// and reports it when it is the gap.
-fn engine_not_found_message(policy_engine_id: &str) -> String {
-    format!("Policy engine with ID {policy_engine_id} not found")
 }
 
 /// A `DateTimestamp` is an RFC 3339 string on this wire (`@timestampFormat("date-time")`),
@@ -869,8 +864,8 @@ async fn an_unknown_engine_or_policy_is_refused() {
         ("an empty body", json!({})),
     ];
 
-    // An id naming no engine of this account: the change acts on a policy NESTED in that
-    // engine, so the engine is resolved first and is what the refusal names.
+    // An id naming no engine of this account: the change is addressed TO the policy, the
+    // engine id in the path only routing the lookup, so the POLICY is what the refusal names.
     for policy_engine_id in unknown {
         for (case, change) in &changes {
             let refused =
@@ -884,10 +879,10 @@ async fn an_unknown_engine_or_policy_is_refused() {
                 (
                     404,
                     "ResourceNotFoundException".to_string(),
-                    engine_not_found_message(policy_engine_id)
+                    policy_not_found_message("AnyPolicy-0123456789")
                 ),
                 "case {policy_engine_id:?}/{case}: expected HTTP 404 \
-                 ResourceNotFoundException naming the engine the path carried, got {} ({})",
+                 ResourceNotFoundException naming the policy the path carried, got {} ({})",
                 refused.status,
                 refused.body
             );

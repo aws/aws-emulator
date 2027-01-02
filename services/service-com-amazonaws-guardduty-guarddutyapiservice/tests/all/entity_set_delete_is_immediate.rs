@@ -17,8 +17,8 @@
 //! that carry its id — an update, a second delete — are refused exactly as an id no
 //! create ever minted is: the absence refusal both families word
 //! an absence with ([`crate::set_delete_terminality::assert_entity_set_absent`]). Its own
-//! READ reports the DELETION instead, because the record is kept to report it for a
-//! bounded span ([`crate::set_delete_terminality::assert_entity_set_reports_deletion`]),
+//! READ is that same absence, because the delete takes the record away with the set
+//! ([`crate::set_delete_terminality::assert_entity_set_read_after_delete`]),
 //! and nothing a refused call does brings the set back into service.
 //!
 //! The rows differ along everything the rule generalises over: the family, the status
@@ -37,7 +37,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING, ENTITY_SET_INACTIVE,
 };
@@ -409,8 +409,8 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
 
             // Every WRITE that carries the id is the absence refusal from that same
             // instant, repeated so it is the state the store is in rather than a phase a
-            // caller can wait out, while the read reports the deletion the record is
-            // kept for — and no refused call brought the set back into service.
+            // caller can wait out, and the read is that same absence — no refused call
+            // brought the set back into service.
             for attempt in 1..=REPEATED_WRITES {
                 let (status, body) = family.update(&router, &detector_id, &set_id).await;
                 assert_entity_set_absent(
@@ -427,7 +427,7 @@ async fn an_entity_set_delete_takes_the_set_out_of_the_detectors_holdings_at_onc
                     &set_id,
                 );
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_reports_deletion(
+                assert_entity_set_read_after_delete(
                     &format!("{case}: read {attempt} after the delete"),
                     status,
                     &body,

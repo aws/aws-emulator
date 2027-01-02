@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Where the payments plane resolves a credential provider the request BODY REFERENCES,
-//! relative to the resource its URI PATH addresses.
+//! Where the payments plane resolves the resources its URI PATH addresses, relative to a
+//! reference the request BODY carries.
 //!
-//! RULE under test: a reference the body carries to a resource of another store — a
-//! `credentialProviderArn` naming a payment credential provider of this account's token
-//! vault — is resolved as part of the request's input contract, BEFORE the operation
-//! resolves the resource its path addresses. So an ARN that references no provider of this
-//! account is the modelled `ValidationException` (HTTP 400) carrying the sentence that names
-//! that member, even when the `paymentManagerId` (and, for the update, the
-//! `paymentConnectorId`) in the path names nothing this account holds. With a reference that
-//! DOES resolve, the same path is the modelled `ResourceNotFoundException` (HTTP 404) in the
-//! sentence the payments plane words its missing parent manager in.
+//! RULE under test: an operation resolves the resources its PATH addresses BEFORE it judges
+//! anything the body says, a reference to a resource of another store included. So a
+//! `paymentManagerId` (and, for the update, a `paymentConnectorId`) this account holds nothing
+//! under is the modelled `ResourceNotFoundException` (HTTP 404), in the sentence the payments
+//! plane words that missing resource in, whatever `credentialProviderArn` the body carries —
+//! a request addressed to a resource that is not there is answered for that resource. Only
+//! once the path addresses a resource this account holds is a `credentialProviderArn` naming
+//! no payment credential provider of this account's token vault the modelled
+//! `ValidationException` (HTTP 400) carrying the sentence that names that member.
 //!
 //! `smithy_query(query="operation",operation="CreatePaymentConnector,UpdatePaymentConnector")`:
 //! both carry `paymentManagerId` as `@httpLabel @required` and both carry
@@ -24,8 +24,8 @@
 //! connector through that manager), the connector `type` the configuration is carried for
 //! (and so the union member it is carried in), which part of the ARN makes it resolve
 //! nothing, and which half of the path is the gap (the manager, the connector, or neither).
-//! The control rows drive the very same paths with a reference that resolves, so a row
-//! cannot pass by refusing everything.
+//! The control rows drive the very same bodies against a path that IS entirely there, so a
+//! row cannot pass by refusing everything with one status.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -338,11 +338,11 @@ const VENDORS: [Vendor; 2] = [
     },
 ];
 
-/// RULE: an unresolvable `credentialProviderArn` is the modelled 400 naming that member on
-/// both operations, whatever the path addresses — a manager this account does not hold, a
-/// connector that manager does not hold, or a pair that is entirely there.
+/// RULE: a path this account holds nothing under is the modelled 404 for the resource that
+/// path addresses, whatever the body's reference resolves to — the manager on both
+/// operations, and the connector on the update once its manager is there.
 #[tokio::test]
-async fn an_unresolvable_reference_is_refused_whatever_the_path_addresses() {
+async fn an_absent_path_is_reported_before_the_bodys_reference() {
     let emulator = Emulator::new();
     let manager_id = emulator.create_manager("referenceorder").await;
     let coinbase_arn = emulator
@@ -351,8 +351,9 @@ async fn an_unresolvable_reference_is_refused_whatever_the_path_addresses() {
 
     // Every ARN below is one `PaymentCredentialProviderArn`'s own form admits and that no
     // provider of this account reports, each differing from a resolvable one in a different
-    // part of the ARN.
-    let unresolvable: [(&str, String); 4] = [
+    // part of the ARN — plus the one that DOES resolve, so the answer is the path's either
+    // way.
+    let references: [(&str, String); 5] = [
         (
             "a provider name nothing was created under",
             format!(
@@ -372,87 +373,74 @@ async fn an_unresolvable_reference_is_refused_whatever_the_path_addresses() {
             "the held provider's name in another partition",
             coinbase_arn.replace("arn:aws:", "arn:aws-us-gov:"),
         ),
+        ("a reference that resolves", coinbase_arn.clone()),
     ];
 
-    // A connector that IS there, so an update row can address a resolvable pair too.
-    let held_connector = emulator
-        .settled_connector(
-            &manager_id,
-            "referenceHeld",
-            TYPE_COINBASE_CDP,
-            MEMBER_COINBASE_CDP,
-            &coinbase_arn,
-        )
-        .await;
-
-    for (arn_case, arn) in &unresolvable {
+    for (arn_case, arn) in &references {
         for vendor in &VENDORS {
-            // (what the path addresses, the manager id, the connector id an update uses)
-            let paths: [(&str, &str, &str); 3] = [
-                ("a manager this account does not hold", ABSENT_MANAGER, ABSENT_CONNECTOR),
+            let body = json!({
+                "name": "unresolvableReference",
+                "type": vendor.connector_type,
+                "credentialProviderConfigurations": configuration(vendor.member, arn),
+            });
+
+            // The create addresses the manager's connector collection, so the manager is
+            // what a path that resolves nothing fails to address.
+            let refused = emulator.create_connector(ABSENT_MANAGER, &body).await;
+            let case = format!("{arn_case}/{} (CreatePaymentConnector)", vendor.connector_type);
+            assert_eq!(
+                (refused.status, refused.code(), refused.text("message")),
+                (
+                    404,
+                    "ResourceNotFoundException".to_string(),
+                    parent_manager_not_found(ABSENT_MANAGER)
+                ),
+                "case {case:?}: expected the path's own 404, got {} ({})",
+                refused.status,
+                refused.body
+            );
+
+            // The update addresses one connector THROUGH its manager: the manager while
+            // that is the gap, and the connector once the manager is there.
+            let patch = json!({
+                "type": vendor.connector_type,
+                "credentialProviderConfigurations": configuration(vendor.member, arn),
+            });
+            for (path_case, manager, connector, expected) in [
+                (
+                    "a manager this account does not hold",
+                    ABSENT_MANAGER,
+                    ABSENT_CONNECTOR,
+                    parent_manager_not_found(ABSENT_MANAGER),
+                ),
                 (
                     "a connector this manager does not hold",
                     manager_id.as_str(),
                     ABSENT_CONNECTOR,
+                    connector_not_found_scoped(ABSENT_CONNECTOR, &manager_id),
                 ),
-                (
-                    "a pair that is entirely there",
-                    manager_id.as_str(),
-                    held_connector.as_str(),
-                ),
-            ];
-            for (path_case, manager, connector) in paths {
-                let body = json!({
-                    "name": "unresolvableReference",
-                    "type": vendor.connector_type,
-                    "credentialProviderConfigurations": configuration(vendor.member, arn),
-                });
-                for (operation, refused) in [
+            ] {
+                let refused = emulator.update_connector(manager, connector, &patch).await;
+                let case = format!(
+                    "{arn_case}/{}/{path_case} (UpdatePaymentConnector)",
+                    vendor.connector_type
+                );
+                assert_eq!(
+                    (refused.status, refused.code(), refused.text("message")),
                     (
-                        "CreatePaymentConnector",
-                        emulator.create_connector(manager, &body).await,
+                        404,
+                        "ResourceNotFoundException".to_string(),
+                        expected.clone()
                     ),
-                    (
-                        "UpdatePaymentConnector",
-                        emulator
-                            .update_connector(
-                                manager,
-                                connector,
-                                &json!({
-                                    "type": vendor.connector_type,
-                                    "credentialProviderConfigurations":
-                                        configuration(vendor.member, arn),
-                                }),
-                            )
-                            .await,
-                    ),
-                ] {
-                    let case =
-                        format!("{arn_case}/{}/{path_case} ({operation})", vendor.connector_type);
-                    assert_eq!(
-                        (refused.status, refused.code(), refused.text("message")),
-                        (
-                            400,
-                            "ValidationException".to_string(),
-                            ARN_UNRESOLVED.to_string()
-                        ),
-                        "case {case:?}: expected the modelled 400 naming the member, got {} ({})",
-                        refused.status,
-                        refused.body
-                    );
-                }
+                    "case {case:?}: expected the path's own 404, got {} ({})",
+                    refused.status,
+                    refused.body
+                );
             }
         }
     }
 
-    // Nothing any of them wrote: the connector that was there still reads back, and the
-    // manager still takes a well-formed create.
-    let read = emulator.get_connector(&manager_id, &held_connector).await;
-    assert_eq!(
-        read.status, 200,
-        "the connector the refusals addressed is unchanged, got {} ({})",
-        read.status, read.body
-    );
+    // Nothing any of them wrote: the manager still takes a well-formed create.
     let created = emulator
         .create_connector(
             &manager_id,
@@ -471,12 +459,12 @@ async fn an_unresolvable_reference_is_refused_whatever_the_path_addresses() {
     );
 }
 
-/// The other half of the rule, so the rows above cannot pass by refusing every request that
-/// carries a configuration: with a reference that RESOLVES, the same paths are reported as
-/// the resources they fail to address — the parent manager under its own label, and the
-/// connector by the pair the path addressed it by.
+/// The other half of the rule, so the rows above cannot pass by answering every request with
+/// the path's 404: once the path addresses a resource this account holds, an unresolvable
+/// `credentialProviderArn` is the modelled 400 naming that member — and a reference that
+/// resolves is served.
 #[tokio::test]
-async fn a_reference_that_resolves_leaves_the_path_to_decide() {
+async fn a_path_that_resolves_leaves_the_bodys_reference_to_decide() {
     let emulator = Emulator::new();
     let manager_id = emulator.create_manager("referencecontrol").await;
     let coinbase_arn = emulator
@@ -487,54 +475,44 @@ async fn a_reference_that_resolves_leaves_the_path_to_decide() {
         .await;
 
     for vendor in &VENDORS {
-        let arn = if vendor.connector_type == TYPE_COINBASE_CDP {
+        let resolvable = if vendor.connector_type == TYPE_COINBASE_CDP {
             &coinbase_arn
         } else {
             &privy_arn
         };
+        // A connector of this vendor that IS there, so an update row addresses a pair that
+        // resolves entirely.
+        let held_connector = emulator
+            .settled_connector(
+                &manager_id,
+                &format!("held{}", vendor.connector_type),
+                vendor.connector_type,
+                vendor.member,
+                resolvable,
+            )
+            .await;
 
+        let unresolvable = resolvable.replace("token-vault/default", "token-vault/other-vault");
         let refused = emulator
             .create_connector(
-                ABSENT_MANAGER,
+                &manager_id,
                 &json!({
-                    "name": "resolvableReference",
+                    "name": "unresolvableOnAHeldManager",
                     "type": vendor.connector_type,
-                    "credentialProviderConfigurations": configuration(vendor.member, arn),
+                    "credentialProviderConfigurations":
+                        configuration(vendor.member, &unresolvable),
                 }),
             )
             .await;
         assert_eq!(
             (refused.status, refused.code(), refused.text("message")),
             (
-                404,
-                "ResourceNotFoundException".to_string(),
-                parent_manager_not_found(ABSENT_MANAGER)
+                400,
+                "ValidationException".to_string(),
+                ARN_UNRESOLVED.to_string()
             ),
-            "case {} (CreatePaymentConnector): a resolvable reference leaves the manager as \
-             what does not resolve, got {} ({})",
-            vendor.connector_type,
-            refused.status,
-            refused.body
-        );
-
-        let refused = emulator
-            .update_connector(
-                ABSENT_MANAGER,
-                ABSENT_CONNECTOR,
-                &json!({
-                    "type": vendor.connector_type,
-                    "credentialProviderConfigurations": configuration(vendor.member, arn),
-                }),
-            )
-            .await;
-        assert_eq!(
-            (refused.status, refused.code(), refused.text("message")),
-            (
-                404,
-                "ResourceNotFoundException".to_string(),
-                parent_manager_not_found(ABSENT_MANAGER)
-            ),
-            "case {} (UpdatePaymentConnector, absent manager): got {} ({})",
+            "case {} (CreatePaymentConnector on a held manager): expected the modelled 400 \
+             naming the member, got {} ({})",
             vendor.connector_type,
             refused.status,
             refused.body
@@ -543,24 +521,45 @@ async fn a_reference_that_resolves_leaves_the_path_to_decide() {
         let refused = emulator
             .update_connector(
                 &manager_id,
-                ABSENT_CONNECTOR,
+                &held_connector,
                 &json!({
                     "type": vendor.connector_type,
-                    "credentialProviderConfigurations": configuration(vendor.member, arn),
+                    "credentialProviderConfigurations":
+                        configuration(vendor.member, &unresolvable),
                 }),
             )
             .await;
         assert_eq!(
             (refused.status, refused.code(), refused.text("message")),
             (
-                404,
-                "ResourceNotFoundException".to_string(),
-                connector_not_found_scoped(ABSENT_CONNECTOR, &manager_id)
+                400,
+                "ValidationException".to_string(),
+                ARN_UNRESOLVED.to_string()
             ),
-            "case {} (UpdatePaymentConnector, absent connector): got {} ({})",
+            "case {} (UpdatePaymentConnector on a held pair): expected the modelled 400 naming \
+             the member, got {} ({})",
             vendor.connector_type,
             refused.status,
             refused.body
+        );
+
+        // And the same pair with a reference that resolves is served, so neither refusal
+        // above is this service answering every configuration the same way.
+        let served = emulator
+            .update_connector(
+                &manager_id,
+                &held_connector,
+                &json!({
+                    "type": vendor.connector_type,
+                    "credentialProviderConfigurations": configuration(vendor.member, resolvable),
+                }),
+            )
+            .await;
+        assert_eq!(
+            served.status, 202,
+            "case {} (UpdatePaymentConnector, resolvable reference): expected the change to be \
+             accepted, got {} ({})",
+            vendor.connector_type, served.status, served.body
         );
     }
 }

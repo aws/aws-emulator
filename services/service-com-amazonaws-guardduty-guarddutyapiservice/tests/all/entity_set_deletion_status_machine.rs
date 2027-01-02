@@ -10,11 +10,10 @@
 //!
 //! The rules under test, each asserted over a TABLE rather than over one call:
 //!
-//! 1. A delete is ACCEPTED when it is served, from every status the set can
+//! 1. A delete takes the set AWAY when it is served, from every status the set can
 //!    be in when the delete arrives (settled in use, settled unused, and the
 //!    transitional status a create opens): from that instant the read of the id it
-//!    deleted REPORTS THE DELETION — `DELETE_PENDING`, then the terminal `DELETED` —
-//!    and nothing walks it back.
+//!    deleted is the family's absence refusal, and nothing walks it back.
 //! 2. An id that resolves to no record at all is refused as the MISSING RESOURCE it
 //!    is — HTTP 404 with `ResourceNotFoundException` in the `x-amzn-errortype` header
 //!    an SDK resolves the error shape from and in the body's `__type` and `type`, a
@@ -33,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_reports_deletion;
+use crate::set_delete_terminality::assert_entity_set_read_after_delete;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     BAD_REQUEST_EXCEPTION, ENTITY_SET_NOT_FOUND_MESSAGE, INVALID_INPUT_EXCEPTION,
     RESOURCE_NOT_FOUND_EXCEPTION,
@@ -273,12 +272,12 @@ async fn a_delete_takes_the_set_away_and_its_read_answers_the_absence() {
                 "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
             );
 
-            // The deletion is REPORTED from the instant the delete is served: the read
-            // straight after it answers 200 with one of the two statuses a deletion puts
-            // a set in, and every later read agrees rather than walking the set back.
+            // The set is GONE from the instant the delete is served: the read straight
+            // after it is the family's absence refusal, and every later read agrees
+            // rather than walking the set back.
             for attempt in 1..=3 {
                 let (status, body) = family.get(&router, &detector_id, &set_id).await;
-                assert_entity_set_reports_deletion(
+                assert_entity_set_read_after_delete(
                     &format!("{case}: read {attempt} after the delete"),
                     status,
                     &body,
@@ -300,8 +299,7 @@ async fn an_unresolvable_entity_set_id_is_refused_as_a_missing_resource() {
 
         // The rows differ along WHY the id names no set this detector holds: a
         // well-formed value no create ever minted, and one a create really minted whose
-        // delete has been accepted — whose own READ still reports that deletion, so only
-        // its writes take the refusal under test.
+        // delete has been served — one absence either way, on every operation.
         let deleted = family.deleted_id(&router, &detector_id, family.case).await;
         let rows: [(&str, String, bool); 2] = [
             (
@@ -309,18 +307,14 @@ async fn an_unresolvable_entity_set_id_is_refused_as_a_missing_resource() {
                 "0f1e2d3c4b5a69780f1e2d3c4b5a6978".to_string(),
                 false,
             ),
-            ("an id whose delete has been accepted", deleted, true),
+            ("an id whose delete has been served", deleted, true),
         ];
 
-        for (why, id, kept) in &rows {
+        for (why, id, _) in &rows {
             for (op, method, path, body) in family.requests(&detector_id, id) {
                 let case = format!("{} {op}: {why}", family.case);
                 let case = case.as_str();
                 let (status, got) = call(&router, method, &path, body).await;
-                if *kept && op == "read" {
-                    assert_entity_set_reports_deletion(case, status, &got);
-                    continue;
-                }
                 // The status and the shape GuardDuty reports a resource it does not
                 // hold with, and the class the body names it by.
                 assert_eq!(

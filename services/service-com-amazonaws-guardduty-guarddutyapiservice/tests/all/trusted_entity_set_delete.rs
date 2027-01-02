@@ -41,7 +41,7 @@ use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
     TRUSTED_ENTITY_SET_ID_MEMBER,
@@ -176,7 +176,7 @@ async fn assert_no_longer_held(router: &Router, detector_id: &str, id: &str, cas
         let (status, body) = get_set(router, detector_id, id).await;
         let row = format!("{case}: read {attempt}");
         if status == 200 {
-            assert_entity_set_reports_deletion(&row, status, &body);
+            assert_entity_set_read_after_delete(&row, status, &body);
             continue;
         }
         assert_entity_set_absent(&row, status, &body, id);
@@ -365,8 +365,8 @@ async fn a_delete_takes_the_set_off_the_detector_at_once() {
 
         deleted(&router, &detector_id, &set_id, case).await;
 
-        // Rule 1: the delete took the set off the detector, so the read of that id
-        // reports the deletion from that instant and never a set in service.
+        // Rule 1: the delete took the set off the detector, so the read of that id is
+        // the family's absence from that instant and never a set in service.
         assert_no_longer_held(&router, &detector_id, &set_id, case).await;
 
         // Rule 2: the detector holds one fewer sub-resource, so its own UpdatedAt

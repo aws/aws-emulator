@@ -9,9 +9,10 @@
 //! (de)serialization and the handlers are exercised together.
 //!
 //! The rule under test, asserted over a TABLE rather than over one call: a delete the
-//! service ACCEPTS runs to an end a reader can see. Every family keeps a readable
-//! record on the id it deleted, reporting the delete members of its own status enum,
-//! and keeps it only while the CLOCK still owes it — so a
+//! service ACCEPTS runs to an end a reader can see. The two uploaded lists keep a
+//! readable record on the id they deleted, reporting the delete members of their own
+//! status enums, and keep it only while the CLOCK still owes it, while the two
+//! entity-set families keep none at all — so either way a
 //! caller polling the read to confirm its delete reaches the family's absence refusal
 //! instead of reading one answer for as long as it cares to ask. Nothing a caller does
 //! retires a kept record: the span alone does, so a single delete finishes without a
@@ -31,7 +32,7 @@ use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::{assert_absence_refusal, assert_entity_set_absent};
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, IP_SET_DELETE_PENDING,
+    IP_SET_DELETED, IP_SET_DELETE_PENDING,
     NO_SUCH_RESOURCE_MESSAGE, THREAT_INTEL_SET_DELETED, THREAT_INTEL_SET_DELETE_PENDING,
 };
 
@@ -55,7 +56,8 @@ struct Family {
     id_member: &'static str,
     ids_member: &'static str,
     /// The members of this family's status enum a read may report while the deletion
-    /// is still being kept.
+    /// is still being kept — EMPTY for a family whose delete removes the record, whose
+    /// read is its absence refusal from that instant.
     deleting_statuses: &'static [&'static str],
     /// The one fixed sentence this family refuses an id it holds no record for with,
     /// under the class that family words an absence in.
@@ -92,7 +94,9 @@ fn families() -> Vec<Family> {
             segment: "threatentityset",
             id_member: "threatEntitySetId",
             ids_member: "threatEntitySetIds",
-            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            // The entity-set delete removes the record, so no read of a deleted set
+            // reports any status at all.
+            deleting_statuses: &[],
             absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
             absence_is_missing_resource: true,
         },
@@ -101,7 +105,7 @@ fn families() -> Vec<Family> {
             segment: "trustedentityset",
             id_member: "trustedEntitySetId",
             ids_member: "trustedEntitySetIds",
-            deleting_statuses: &[ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED],
+            deleting_statuses: &[],
             absence_message: ENTITY_SET_NOT_FOUND_MESSAGE,
             absence_is_missing_resource: true,
         },
@@ -220,8 +224,9 @@ impl Family {
     }
 
     /// What this family's read answers on the id its delete has just taken: either the
-    /// family's absence refusal already, or a record reporting one of the statuses a
-    /// deletion puts a set in — never a set in service, and never anything else.
+    /// family's absence refusal already — which is the only answer a family that keeps no
+    /// record has — or a record reporting one of the statuses a
+    /// deletion puts a set in; never a set in service, and never anything else.
     fn assert_reports_the_deletion(&self, case: &str, status: u16, body: &Value, id: &str) {
         if status != 200 {
             self.assert_absent(case, status, body, id);

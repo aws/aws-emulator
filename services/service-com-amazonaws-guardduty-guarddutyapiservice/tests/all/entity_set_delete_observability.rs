@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, new_router, Router};
 use crate::set_delete_terminality::{
-    assert_entity_set_absent, assert_entity_set_reports_deletion, ABSENT_SET_ID,
+    assert_entity_set_absent, assert_entity_set_read_after_delete, ABSENT_SET_ID,
 };
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     ENTITY_SET_ACTIVE, ENTITY_SET_INACTIVE,
@@ -293,7 +293,7 @@ impl Family {
             let (status, body) = self.get(router, detector_id, set_id).await;
             let read_case = format!("{case}: read {attempt}");
             if status == 200 {
-                assert_entity_set_reports_deletion(&read_case, status, &body);
+                assert_entity_set_read_after_delete(&read_case, status, &body);
             } else {
                 assert_entity_set_absent(&read_case, status, &body, set_id);
             }
@@ -351,8 +351,8 @@ async fn a_deleted_entity_set_is_refused_to_every_operation() {
 
             family.delete(&router, &detector_id, &set_id, case).await;
 
-            // Rule 1: the removal reaches every call on the id at once — the update and
-            // a second delete are refused and the read reports the deletion —
+            // Rule 1: the removal reaches every call on the id at once — the update, a
+            // second delete and the read are all the family's absence —
             // however often they are repeated.
             family
                 .assert_deleted_everywhere(&router, &detector_id, &set_id, case)

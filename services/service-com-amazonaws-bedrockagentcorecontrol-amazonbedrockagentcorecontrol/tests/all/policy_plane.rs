@@ -299,9 +299,12 @@ async fn a_create_against_an_unknown_policy_engine_is_refused() {
         let read = get_policy(&router, policy_engine_id, "AnyPolicy-0123456789").await;
         assert_eq!(
             (read.status, text(&read.body, "message")),
-            (404, engine_not_found_message(policy_engine_id)),
-            "case {policy_engine_id:?}: a policy read through the absent engine resolves that \
-             engine first and reports it, got {} ({})",
+            (
+                404,
+                format!("Policy with ID {} not found", "AnyPolicy-0123456789")
+            ),
+            "case {policy_engine_id:?}: a policy read addressed through the absent engine \
+             reports the POLICY it was addressed to, got {} ({})",
             read.status,
             read.body
         );

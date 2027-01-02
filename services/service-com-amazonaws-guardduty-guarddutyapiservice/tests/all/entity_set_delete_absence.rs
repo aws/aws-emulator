@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, call_in, enabled_detector, new_router, Router};
 use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violation;
-use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_reports_deletion};
+use crate::set_delete_terminality::{assert_entity_set_absent, assert_entity_set_read_after_delete};
 
 /// The Region the detector every case works against is created in.
 const REGION: &str = "us-east-1";
@@ -231,7 +231,7 @@ impl Family {
         assert_entity_set_absent(&format!("{case}: delete"), status, &body, set_id);
         let (status, body) = self.get_in(router, REGION, detector_id, set_id).await;
         if status == 200 {
-            assert_entity_set_reports_deletion(&format!("{case}: read"), status, &body);
+            assert_entity_set_read_after_delete(&format!("{case}: read"), status, &body);
         } else {
             assert_entity_set_absent(&format!("{case}: read"), status, &body, set_id);
         }

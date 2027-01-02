@@ -21,13 +21,12 @@
 //!
 //! The rows differ along everything the rule generalises over: the family, the
 //! operation, why the id names no set the detector holds (a value no create minted, a
-//! set whose delete has been accepted, the sibling family's id and an id another
+//! set whose delete has been served, the sibling family's id and an id another
 //! endpoint's detector minted), and — for the deleted rows — the `*EntitySetFormat`,
 //! the S3 URL form, the activation, the tags and the `Name` the create stored. A set
-//! whose delete has been accepted is held no more, so its update and its delete take
-//! that refusal, while the record kept to REPORT the deletion is what its own read
-//! answers with until the clock retires it
-//! ([`crate::set_delete_terminality::assert_entity_set_reports_deletion`]).
+//! whose delete has been served is held no more and its record is gone with it, so its
+//! read, its update and its delete all take that one refusal
+//! ([`crate::set_delete_terminality::assert_entity_set_read_after_delete`]).
 //!
 //! `entity_set_id_refusal_classes.rs` owns the DIFFERENT claim an id outside the
 //! alphabet the member is constrained to earns, and
@@ -37,7 +36,7 @@
 use serde_json::{json, Value};
 
 use crate::detector_lifecycle::{call, enabled_detector, error_code, error_shape, new_router, Router};
-use crate::set_delete_terminality::assert_entity_set_reports_deletion;
+use crate::set_delete_terminality::assert_entity_set_read_after_delete;
 use service_com_amazonaws_guardduty_guarddutyapiservice::scaffolded::{
     ENTITY_SET_NOT_FOUND_MESSAGE, INVALID_INPUT_EXCEPTION, RESOURCE_NOT_FOUND_EXCEPTION,
 };
@@ -324,7 +323,7 @@ async fn an_entity_set_id_that_resolves_to_nothing_is_refused_as_a_missing_resou
                     // The record kept to report the deletion is what the family's own
                     // read answers with; every other call is the absence refusal,
                     // because the set is one the detector holds no more.
-                    assert_entity_set_reports_deletion(&case, status, &got);
+                    assert_entity_set_read_after_delete(&case, status, &got);
                     continue;
                 }
                 assert_absence_envelope(&case, status, &got, id);

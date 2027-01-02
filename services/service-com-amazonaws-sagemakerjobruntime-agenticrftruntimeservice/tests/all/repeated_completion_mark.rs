@@ -2,15 +2,16 @@
 
 //! A `CompleteRollout` that re-asserts the outcome a rollout is already recorded with.
 //!
-//! RULE: `CompleteRollout` is modelled `@idempotent` (`smithy_query(query="operation",
-//! operation="CompleteRollout")`), so a mark naming the terminal status the trajectory is
-//! ALREADY sealed with asks for nothing the service does not already hold: it is admitted as
-//! a no-op, answered `200` with the empty output, and writes nothing — the status, the
-//! terminal status, the recorded identifier and the rewards all stay as the mark that sealed
-//! the rollout left them. It is the SEAL that is compared and not the call that made it, so
-//! the `@idempotencyToken` `ClientToken` the repeat carries, omits, or spells in another case
-//! selects no other outcome. Only a mark asking for the OTHER terminal status asks the
-//! trajectory to take a transition it cannot, and that is what the lifecycle refuses
+//! RULE: sealing a rollout is ONE transition of the stored trajectory, so a mark naming the
+//! terminal status the trajectory is ALREADY sealed with asks for a transition the lifecycle
+//! has no more to give: it is refused `400 ValidationException` with the sentence the
+//! lifecycle words such a refusal with, and writes nothing — the status, the terminal status,
+//! the recorded identifier and the rewards all stay as the mark that sealed the rollout left
+//! them. `CompleteRollout` binds an `@idempotencyToken` `ClientToken`
+//! (`smithy_query(query="operation", operation="CompleteRollout")`), and that identifies the
+//! CALL that took the transition rather than an outcome a later mark may re-assert, so the
+//! identifier the repeat carries, omits, or spells in another case selects nothing: the
+//! refusal is the same. A mark asking for the OTHER terminal status is refused the same way
 //! (`trajectory_lifecycle.rs`).
 //!
 //! Rows span what the rule generalises over: the terminal status the rollout was sealed with
@@ -207,10 +208,10 @@ fn rows() -> Vec<Row> {
 }
 
 /// RULE (the suite's own, stated in full at the top of this file): every repeat of the mark
-/// a rollout's recorded outcome came from is answered `200` with the empty body and writes
-/// nothing, whatever `ClientToken` it carries.
+/// a rollout's recorded outcome came from is REFUSED the transition the trajectory has
+/// already taken, and writes nothing, whatever `ClientToken` it carries.
 #[tokio::test]
-async fn a_repeated_mark_of_the_recorded_outcome_is_answered_and_writes_nothing() {
+async fn a_repeated_mark_of_the_recorded_outcome_is_refused_and_writes_nothing() {
     for row in rows() {
         let case = row.case;
         let trajectory_id = row.trajectory_id.as_str();
@@ -259,11 +260,15 @@ async fn a_repeated_mark_of_the_recorded_outcome_is_answered_and_writes_nothing(
 
         for (repeat, (status, token)) in row.repeats.iter().enumerate() {
             let reply = complete_rollout(&router, &arn, trajectory_id, *status, *token).await;
+            // An omitted `Status` asks for `ready`, which is the status every row whose
+            // repeat omits it was sealed with.
+            let target = status.unwrap_or("ready");
+            let refusal = transition_sentence(trajectory_id, target, row.sealed_with);
             assert_eq!(
-                (reply.status, reply.error_code(), reply.text()),
-                (200, String::new(), "{}".to_string()),
-                "case {case:?} (repeat {repeat}, Status {status:?} under {token:?}): expected 200 \
-                 with the empty output, got {} {:?} / {}",
+                (reply.status, reply.error_code(), reply.message()),
+                (400, "ValidationException".to_string(), refusal.clone()),
+                "case {case:?} (repeat {repeat}, Status {status:?} under {token:?}): expected 400 \
+                 {refusal:?}, got {} {:?} / {}",
                 reply.status,
                 reply.error_type,
                 reply.text()

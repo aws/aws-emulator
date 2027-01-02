@@ -4,28 +4,25 @@
 //!
 //! A policy route addresses a PAIR: the engine and the policy nested in it
 //! (`/policy-engines/{policyEngineId}/policies/{policyId}`, `smithy_query(query="operation",
-//! operation="GetPolicy,DeletePolicy")`), and both ids are `@httpLabel` members, so a
-//! refusal has two resources it could name.
+//! operation="GetPolicy,UpdatePolicy,DeletePolicy")`), and both ids are `@httpLabel` members,
+//! so a refusal has two resources it could name.
 //!
-//! The rule under test, one sentence: a route that acts ON the policy resolves the engine
-//! that CONTAINS it first, so a `policyEngineId` this account holds no engine under is the
-//! modelled 404 naming that ENGINE, and the `policyId` is named only once the engine is
-//! there and carries no policy of that id.
-//!
-//! The one exception is the METADATA-ONLY projection: it "does not require access to the
-//! customer's KMS key" and is "suitable for resource discovery, inventory, and integration
-//! scenarios where only metadata is needed"
-//! (`smithy_query(query="doc",shape="ListPolicySummaries")`), so it reports on the summary
-//! row it was asked about rather than resolving the engine — which is why a summary LISTING
-//! of an engine this account does not hold is an empty page rather than a refusal, and why
-//! the summary read of one policy keeps naming that policy.
+//! The rule under test, one sentence: a route addressed TO one policy reports the modelled 404
+//! for the POLICY, named by the `policyId` the request carried, whichever half of the path
+//! failed to resolve — the engine id routes the lookup to the engine that evaluates the
+//! policy, so an engine this account holds none under and an engine carrying no policy of
+//! that id are one absence — while a route addressed to the ENGINE itself, or to the policy
+//! COLLECTION it holds, reports the engine.
 //!
 //! The rows differ along what the rule generalises over: which route asked (both reads of
-//! the pair and the delete), which half of the pair is absent (the engine, the policy,
-//! both, or neither because the policy belongs to ANOTHER engine of the account), and the
+//! the pair, the update and the delete), which half of the pair is absent (the engine, the
+//! policy, both, or neither because the policy belongs to ANOTHER engine of the account), and
+//! the
 //! spelling of the ids the path carries (`ResourceId` is 12..59 with
 //! `^[A-Za-z][A-Za-z0-9_]*-[a-z0-9_]{10}$`: the shortest id the pattern admits, one
-//! carrying underscores, and one at the top of the length range).
+//! carrying underscores, and one at the top of the length range). The control rows drive the
+//! routes addressed to the engine and to its policy collection, so no row can pass by naming
+//! the policy everywhere.
 
 use std::sync::Arc;
 
@@ -120,13 +117,14 @@ fn cedar_definition(action: &str) -> Value {
 }
 
 /// The sentence the plane words a missing policy engine in; the only variable part is the
-/// id the path carried. Reported by the routes addressed to the ENGINE itself and by every
-/// route that acts on a policy THROUGH it.
+/// id the path carried. Reported by the routes addressed to the ENGINE itself and to the
+/// policy COLLECTION it holds.
 fn engine_not_found(policy_engine_id: &str) -> String {
     format!("Policy engine with ID {policy_engine_id} not found")
 }
 
-/// The sentence the plane words a missing policy in.
+/// The sentence the plane words a missing policy in. Reported by every route addressed TO
+/// one policy.
 fn policy_not_found(policy_id: &str) -> String {
     format!("Policy with ID {policy_id} not found")
 }
@@ -144,35 +142,27 @@ enum Absent {
     PolicyOfAnotherEngine,
 }
 
-/// The route a row asks on: the two reads of the pair and the delete.
+/// The route a row asks on: the two reads of the pair, the update and the delete.
 #[derive(Debug, Clone, Copy)]
 enum Route {
     Get,
     GetSummary,
+    Update,
     Delete,
 }
 
 impl Route {
-    /// Whether this route resolves the engine that contains the policy. The two routes
-    /// that act on the policy itself do; the metadata-only summary read reports on the row
-    /// it was asked about instead.
-    fn resolves_the_engine(self) -> bool {
-        match self {
-            Self::Get | Self::Delete => true,
-            Self::GetSummary => false,
-        }
-    }
-
     fn method(self) -> &'static str {
         match self {
             Self::Get | Self::GetSummary => "GET",
+            Self::Update => "PATCH",
             Self::Delete => "DELETE",
         }
     }
 
     fn uri(self, policy_engine_id: &str, policy_id: &str) -> String {
         match self {
-            Self::Get | Self::Delete => {
+            Self::Get | Self::Update | Self::Delete => {
                 format!("/policy-engines/{policy_engine_id}/policies/{policy_id}")
             }
             Self::GetSummary => {
@@ -180,14 +170,26 @@ impl Route {
             }
         }
     }
+
+    /// The body the route carries, for the one route of the four that takes one.
+    /// `UpdatePolicy$description` is the PATCH wrapper `UpdatedDescription`
+    /// (`smithy_query(query="shape",shape="UpdatedDescription")`), so the change is carried
+    /// in its `optionalValue`.
+    fn body(self) -> Option<Value> {
+        match self {
+            Self::Update => Some(json!({
+                "description": {"optionalValue": "a change nothing can apply"},
+            })),
+            Self::Get | Self::GetSummary | Self::Delete => None,
+        }
+    }
 }
 
-/// Every route that acts on the policy reports the modelled 404 naming the ENGINE while that
-/// engine is the gap, and the POLICY once the engine is there — while the metadata-only
-/// summary read names the policy it was asked about either way, so the two resources stay
-/// distinguishable.
+/// Every route addressed TO one policy reports the modelled 404 naming the POLICY whichever
+/// half of the path is the gap — while the routes addressed to the ENGINE and to its policy
+/// COLLECTION name the engine, so the two resources stay distinguishable.
 #[tokio::test]
-async fn a_policy_route_names_the_resource_it_resolves() {
+async fn a_policy_route_names_the_policy_it_is_addressed_to() {
     // Ids `ResourceId` admits that no resource of the account carries, so every refusal is
     // the handler's own lookup rather than the boundary constraint walk.
     let unknown_ids: [&str; 3] = [
@@ -254,22 +256,16 @@ async fn a_policy_route_names_the_resource_it_resolves() {
                 Absent::PolicyOfAnotherEngine => (other_id.clone(), held_policy.clone()),
             };
 
-            for route in [Route::Get, Route::GetSummary, Route::Delete] {
+            for route in [Route::Get, Route::GetSummary, Route::Update, Route::Delete] {
                 let case = format!("{unknown:?}/{absent:?}/{route:?}");
                 let refused = send(
                     &router,
                     route.method(),
                     &route.uri(&engine_id, &policy_id),
-                    None,
+                    route.body().as_ref(),
                 )
                 .await;
-                let expected = if route.resolves_the_engine()
-                    && matches!(absent, Absent::Engine | Absent::Both)
-                {
-                    engine_not_found(&engine_id)
-                } else {
-                    policy_not_found(&policy_id)
-                };
+                let expected = policy_not_found(&policy_id);
                 assert_eq!(
                     (
                         refused.status,
@@ -300,8 +296,9 @@ async fn a_policy_route_names_the_resource_it_resolves() {
             still_there.status, still_there.body
         );
 
-        // And a route addressed to the ENGINE itself still names the engine: the two
-        // resources are reported apart, each by the route that asks for it.
+        // And the routes addressed to the ENGINE still name the engine: its own read, and a
+        // create addressed to the policy COLLECTION it holds. The two resources are reported
+        // apart, each by the route that asks for it.
         let engine_read = send(&router, "GET", &format!("/policy-engines/{unknown}"), None).await;
         assert_eq!(
             (engine_read.status, engine_read.text("message")),
@@ -309,6 +306,24 @@ async fn a_policy_route_names_the_resource_it_resolves() {
             "case {unknown:?}: a read of the engine itself names the engine, got {} ({})",
             engine_read.status,
             engine_read.body
+        );
+        let into_collection = send(
+            &router,
+            "POST",
+            &format!("/policy-engines/{unknown}/policies"),
+            Some(&json!({
+                "name": "PolicyForNoEngine",
+                "definition": cedar_definition("invokeTool"),
+            })),
+        )
+        .await;
+        assert_eq!(
+            (into_collection.status, into_collection.text("message")),
+            (404, engine_not_found(unknown)),
+            "case {unknown:?}: a create addressed to the engine's policy collection names the \
+             engine, got {} ({})",
+            into_collection.status,
+            into_collection.body
         );
     }
 }
