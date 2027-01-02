@@ -50,10 +50,13 @@ const POLICY_TYPES: &[&str] = &[
     "NoChangeNotification",
 ];
 
-/// The status a stored policy is reported in ("Pending (the policy hasn't been enforced
-/// or applied yet)",
+/// The statuses a stored policy is reported in ("Pending (the policy hasn't been enforced
+/// or applied yet)", "Finished (the policy was applied)",
 /// `smithy_query(query="doc",shape="ParameterInlinePolicy",member="PolicyStatus")`).
 const POLICY_STATUS_PENDING: &str = "Pending";
+
+/// See [`POLICY_STATUS_PENDING`].
+const POLICY_STATUS_FINISHED: &str = "Finished";
 
 /// `PutParameter`, asserting it succeeded and answering the version it created.
 async fn put_ok(router: &MultiServiceRouter, case: &str, body: &Value) -> i64 {
@@ -354,10 +357,23 @@ async fn every_history_entry_carries_its_labels_policies_and_writer() {
                  {entry}"
             );
             for policy in entry["Policies"].as_array().unwrap_or(&Vec::new()) {
-                assert_eq!(
-                    policy["PolicyStatus"].as_str(),
-                    Some(POLICY_STATUS_PENDING),
-                    "case {case:?}: a stored policy nothing applied is pending, got {policy}"
+                // An expiration comes due in 2035 and a no-change notification two days after
+                // the write, so neither has been applied by the time this read comes. A
+                // notification ABOUT an expiration acts by announcing itself, and this
+                // emulator makes that announcement a short span after the write rather than at
+                // the lead the policy states, so either status is a true answer for one here
+                // and the shape of the payload is what this suite reads.
+                let status = policy["PolicyStatus"].as_str();
+                let applied_yet: &[&str] = if policy["PolicyType"].as_str()
+                    == Some("ExpirationNotification")
+                {
+                    &[POLICY_STATUS_PENDING, POLICY_STATUS_FINISHED]
+                } else {
+                    &[POLICY_STATUS_PENDING]
+                };
+                assert!(
+                    status.is_some_and(|status| applied_yet.contains(&status)),
+                    "case {case:?}: a stored policy reports one of {applied_yet:?}, got {policy}"
                 );
                 let text = policy["PolicyText"].as_str().unwrap_or_default();
                 let parsed: Value = serde_json::from_str(text).unwrap_or_else(|_| {

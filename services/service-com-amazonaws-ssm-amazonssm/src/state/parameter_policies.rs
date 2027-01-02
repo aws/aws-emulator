@@ -54,10 +54,16 @@
 //! what the event reports as its own `time` — a client that rotates on the warning reads the
 //! instant the policy warns about, never the instant of the write it was stored by. The two
 //! instants are therefore kept apart: [`DuePolicy::stated_at`] is the instant the action is
-//! of, [`DuePolicy::performed_at`] the instant this store carries it out at. What a READ
-//! reports for the policy follows the first of them ([`super::inline_policies`]): the
-//! compression above is this emulator's own, so a policy whose own instant is still ahead is
-//! reported as not yet enforced however soon its announcement went out.
+//! of, [`DuePolicy::performed_at`] the instant this store carries it out at.
+//!
+//! What a READ reports for the policy follows the SECOND of them
+//! ([`super::inline_policies`]): the status is "Pending (the policy hasn't been enforced or
+//! applied yet)" or "Finished (the policy was applied)"
+//! (`ParameterInlinePolicy$PolicyStatus`), which is the control plane's record of the action
+//! this module performs — so a policy is reported applied once its action HAS been carried out
+//! and the event announcing it has gone out, and pending for as long as that action is still
+//! owed. A client that reads the policies to learn which of them have already acted therefore
+//! reads the same answer as one subscribed to the bus.
 //!
 //! # How the event reaches EventBridge
 //!
@@ -137,10 +143,13 @@ pub const ARM_HORIZON: Duration = Duration::from_secs(2 * 60 * 60);
 ///
 /// CHOSEN by this emulator, not an AWS figure, and applied to that one notification alone: its
 /// lead is stated "in units of days or hours" BEFORE an expiration, a span nothing observing an
-/// emulator can wait out, and the announcement is its whole effect — no read of the parameter
-/// reports anything differently for one. So such a notification is announced this far after the
-/// write that stored it, or at the instant its own attributes state when that comes first
-/// ([`announced_at`]).
+/// emulator can wait out, and the announcement is its whole effect — it deletes nothing, so a
+/// parameter carrying one still reads back every value and version it held. So such a
+/// notification is announced this far after the write that stored it, or at the instant its own
+/// attributes state when that comes first ([`announced_at`]). The one thing a read does report
+/// for it is that it HAS acted: this span is the span its `PolicyStatus` takes to move off
+/// pending ([`super::inline_policies`]), so a caller reading the parameter straight after the
+/// put still sees the policy waiting.
 ///
 /// Two policies are NOT compressed, each because the span it states is one the CALLER asked
 /// for and so keeps its value: the expiration, whose `Timestamp` is how long the caller asked
@@ -237,12 +246,16 @@ pub struct DuePolicy {
     /// attributes state for an expiration, that timestamp less the lead the attributes state
     /// for an expiration notification, and the write plus the period they state for a
     /// no-change notification. Every part of it comes from the request, so this is the instant
-    /// the action is OF whenever the store gets round to performing it — and what a read
-    /// reports the policy's status against ([`super::inline_policies`]).
+    /// the action is OF whenever the store gets round to performing it — and what the event
+    /// announcing the action reports as its own `time`.
     pub stated_at: SystemTime,
     /// The instant this store PERFORMS the action at: the instant stated for an expiration,
     /// and for a notification — whose action is the announcement alone — the earlier of that
     /// instant and [`ANNOUNCE_WITHIN`] past the write that stored it ([`announced_at`]).
+    ///
+    /// What a read reports the policy's status against ([`super::inline_policies`]): the
+    /// status records whether the action HAS been carried out, so it moves when this instant
+    /// is reached.
     pub performed_at: SystemTime,
 }
 
@@ -1098,7 +1111,7 @@ mod tests {
         }
     }
 
-    /// One row of [`a_policy_reports_applied_only_once_the_instant_it_states_is_reached`]: the
+    /// One row of [`a_policy_reports_applied_once_its_action_has_been_performed`]: the
     /// case, the policy document, when the parameter was last written, the instant the read
     /// reports as of, and the `(PolicyType, PolicyStatus)` that read reports in document
     /// order.
@@ -1110,19 +1123,21 @@ mod tests {
         Vec<(&'static str, &'static str)>,
     );
 
-    /// RULE: the status a read reports for a stored policy says whether the instant that
-    /// policy ITSELF states its action falls due at ([`DuePolicy::stated_at`]) has been
-    /// reached by the instant of the read — pending while that instant is still ahead,
-    /// applied once the read has reached it — never the instant this store compresses a
-    /// notification's announcement into ([`ANNOUNCE_WITHIN`]).
+    /// RULE: the status a read reports for a stored policy says whether this store has
+    /// already carried that policy's ACTION out by the instant of the read
+    /// ([`DuePolicy::performed_at`]) — pending while the action is still owed, applied once it
+    /// has run. An expiration and a no-change notification act at the instant they state,
+    /// which is a span the caller asked for; a notification about an expiration acts by
+    /// announcing itself, within [`ANNOUNCE_WITHIN`] of the write, so its status moves with
+    /// that announcement while the expiration it warns about stays pending.
     ///
     /// The rows differ along what the rule generalises over: the policy types, the COUNT and
     /// the UNIT a span is stated in, the form the count is stated in, how many policies one
-    /// document carries, and where the read stands relative to the instant each policy
-    /// states — inside the announcement span, at it, long past it while the stated instant is
-    /// still ahead, and past the stated instant itself.
+    /// document carries, and where the read stands relative to the instant each policy's
+    /// action runs at — inside the announcement span, at it, long past it while the instant
+    /// the policy states is still ahead, and past that stated instant itself.
     #[test]
-    fn a_policy_reports_applied_only_once_the_instant_it_states_is_reached() {
+    fn a_policy_reports_applied_once_its_action_has_been_performed() {
         let day = 24 * 60 * 60;
         let hour = 60 * 60;
         let pending = super::super::POLICY_STATUS_PENDING;
@@ -1148,7 +1163,10 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(0) + ANNOUNCE_WITHIN,
-                vec![("Expiration", pending), ("ExpirationNotification", pending)],
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
             ),
             (
                 "an hour on, a day's lead before an expiration a hundred days out",
@@ -1159,7 +1177,10 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(hour),
-                vec![("Expiration", pending), ("ExpirationNotification", pending)],
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
             ),
             (
                 "a lead of six hours stated as a JSON number, read two days on",
@@ -1170,7 +1191,10 @@ mod tests {
                 ),
                 epoch(0),
                 epoch(2 * day),
-                vec![("Expiration", pending), ("ExpirationNotification", pending)],
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", finished),
+                ],
             ),
             (
                 "the same lead of six hours, read once the hour it states has come",
@@ -1201,7 +1225,7 @@ mod tests {
                 ],
             ),
             (
-                "two leads before one expiration, read between the instants they state",
+                "two leads before one expiration, both announced inside the same span",
                 format!(
                     r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
                         {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}},
@@ -1212,8 +1236,24 @@ mod tests {
                 epoch(15 * day),
                 vec![
                     ("Expiration", pending),
-                    ("ExpirationNotification", pending),
                     ("ExpirationNotification", finished),
+                    ("ExpirationNotification", finished),
+                ],
+            ),
+            (
+                "two leads before one expiration, read before either has been announced",
+                format!(
+                    r#"[{{"Type":"Expiration","Attributes":{{"Timestamp":"{}"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"1","Unit":"Days"}}}},
+                        {{"Type":"ExpirationNotification","Attributes":{{"Before":"20","Unit":"Days"}}}}]"#,
+                    stated(30 * day)
+                ),
+                epoch(0),
+                epoch(0) + Duration::from_secs(1),
+                vec![
+                    ("Expiration", pending),
+                    ("ExpirationNotification", pending),
+                    ("ExpirationNotification", pending),
                 ],
             ),
             (
