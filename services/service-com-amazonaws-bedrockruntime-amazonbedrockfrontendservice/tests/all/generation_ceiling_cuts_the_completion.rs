@@ -8,14 +8,14 @@
 //! A generation cap is the maximum number of tokens to ALLOW in the generated response
 //! (`smithy_query(query="shape", shape="InferenceConfiguration")` for the Converse
 //! surface's `maxTokens`; the per-family request field for the invoke surface's, as
-//! `state::body_max_token_pointers` documents). Generation is token by token, so a
-//! response with more of its completion left to say than the cap allows is CUT where
-//! the cap falls — it spends the whole budget — and reports the cap as what ended it:
-//! `max_tokens` on the Converse surface, the serving family's own length word on the
-//! invoke surface. A response that said the whole of its completion was ended by the
-//! completion rather than by the cap, so it reports the family's completed word and
-//! leaves room under the cap. A cap therefore never produces a response that stopped
-//! short of the budget with something still to say.
+//! `state::body_max_token_pointers` documents) — a ceiling, not a target — so a completion
+//! is COMPOSED to fit it: the clauses a turn says beside the notice it opens with are said
+//! only while the whole of the next one fits, and such a turn said all of itself, so it
+//! reports the family's completed word. Only a cap too small for even that notice leaves no
+//! room for a turn at all: the sentence itself is CUT where the cap falls — spending the
+//! whole budget — and the cap is reported as what ended it: `max_tokens` on the Converse
+//! surface, the serving family's own length word on the invoke surface. A cap therefore
+//! never produces a half-said clause.
 //!
 //! # What the table generalises over
 //!
@@ -201,13 +201,13 @@ fn caps(whole: u32) -> Vec<u32> {
     caps
 }
 
-/// RULE: a cap below the whole completion cuts the turn at the cap and is reported as
-/// what ended it; only a cap the whole completion fits inside is answered with the
-/// family's completed word, and such a turn leaves room under the cap. The text served
-/// under every cap is a prefix of the one completion the request is answered with:
-/// nothing is composed for a capped turn that an uncapped one does not say.
+/// RULE: only a cap below the notice the completion opens with cuts the turn, at the cap,
+/// and is reported as what ended it; every larger cap is one the turn is composed to fit
+/// and is answered with the family's completed word. The text served under every cap is a
+/// prefix of the one completion the request is answered with: nothing is composed for a
+/// capped turn that an uncapped one does not say.
 #[tokio::test]
-async fn a_cap_the_completion_does_not_fit_inside_cuts_the_turn_and_reports_the_cap() {
+async fn only_a_cap_below_the_shortest_completion_cuts_the_turn_and_reports_the_cap() {
     let router = emulator();
     let floor = state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR);
 
@@ -252,7 +252,7 @@ async fn a_cap_the_completion_does_not_fit_inside_cuts_the_turn_and_reports_the_
                 reference.text
             );
 
-            let cut = cap < whole;
+            let cut = cap < floor;
             let expected = match cut {
                 true => surface.cut_stop,
                 false => surface.finished_stop,
@@ -281,18 +281,23 @@ async fn a_cap_the_completion_does_not_fit_inside_cuts_the_turn_and_reports_the_
                     served.text
                 );
             } else {
-                assert_eq!(
-                    served.text, reference.text,
-                    "case {case:?}: a turn the cap did not bite says the whole \
-                     completion, got {:?}",
+                // A turn composed to fit says whole clauses, so what it served ends where
+                // a sentence of the completion ends, and a cap the whole completion fits
+                // inside serves the whole of it.
+                assert!(
+                    served.text.ends_with('.'),
+                    "case {case:?}: a turn composed to fit the cap says whole sentences, \
+                     got {:?}",
                     served.text
                 );
-                assert!(
-                    served.output_tokens < cap || cap == whole,
-                    "case {case:?}: a turn that ended on its own leaves room under the \
-                     cap, got {} of {cap} token(s)",
-                    served.output_tokens
-                );
+                if cap >= whole {
+                    assert_eq!(
+                        served.text, reference.text,
+                        "case {case:?}: a cap the whole completion fits inside says the \
+                         whole completion, got {:?}",
+                        served.text
+                    );
+                }
             }
 
             if cap >= floor {

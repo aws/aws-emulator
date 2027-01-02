@@ -180,13 +180,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let query = query_fingerprint(&name_filter, &state_filter);
 
         // How large a page this listing serves, held to the bounds its own page-size shape
-        // declares ([`crate::service::validation::page_size`]): `@range(0..20)`, both ends
-        // inclusive, so a request asking for the smallest page the member admits is served a
-        // page holding nothing WITH the token that resumes it. This listing addresses no
-        // instance, so there is no address to resolve ahead of the judgement and `maxResults`
-        // keeps its traits on the boundary walk, which refuses a value outside the range
-        // before this ever runs; the call here states the same bounds for the same member, so
-        // the two cannot answer differently.
+        // declares ([`crate::service::validation::page_size`]): `@range(0..20)` with the
+        // minimum raised to the smallest page this service serves, both ends inclusive. The
+        // member is kept off the boundary walk for that reason (see this operation's input
+        // type), so this call is where a page size outside those bounds is refused — before
+        // anything is read, this listing addressing no instance to resolve first.
         let page_size = crate::service::validation::page_size(
             input.max_results,
             crate::service::validation::INSTANCE_MAX_RESULTS,

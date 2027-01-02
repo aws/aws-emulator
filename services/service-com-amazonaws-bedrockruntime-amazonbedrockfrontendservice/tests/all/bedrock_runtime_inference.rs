@@ -979,14 +979,15 @@ fn cap_rows() -> Vec<CapRow> {
 }
 
 /// RULE: `inferenceConfig.maxTokens` is the maximum number of tokens to ALLOW in
-/// the generated response — a ceiling, not a target — so a turn whose completion
-/// fits inside that ceiling stops on `end_turn`, and `max_tokens` is reported by a
-/// turn the ceiling is what ended: one with more left to say that spent the ceiling
-/// down to its last token. A ceiling the turn left room in stopped nothing. Either
-/// way the output count never exceeds the ceiling.
+/// the generated response — a ceiling, not a target — so a turn composed to fit that
+/// ceiling stops on `end_turn`, and `max_tokens` is reported by a turn the ceiling is
+/// what ended: one too small for the shortest completion this emulator serves, which
+/// spends the ceiling down to its last token. Either way the output count never exceeds
+/// the ceiling.
 #[tokio::test]
 async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off() {
     let router = emulator();
+    let floor = i64::from(state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR));
     let messages = serde_json::json!([{
         "role": "user",
         "content": [{"text": "Reply with only the lowercase English word for the result of 2+3."}],
@@ -1053,12 +1054,11 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
             output,
             "case {case:?}: expected outputTokens to be the tokens of {text:?}, got {output}"
         );
-        // Generation ran into the ceiling only where the ceiling is what ended it: the
-        // whole completion does not fit inside the cap AND the turn spent that cap down
-        // to its last token. A cap the turn left room in stopped nothing, and neither
-        // did one the whole completion fits inside.
+        // Generation ran into the ceiling only where the ceiling is what ended it: one too
+        // small for the shortest completion this emulator serves. Every larger ceiling is
+        // one the turn was composed to fit, so it stopped nothing.
         let expected = match row.max_tokens {
-            Some(cap) if cap < whole && output == cap => "max_tokens",
+            Some(cap) if cap < floor => "max_tokens",
             _ => "end_turn",
         };
         assert_eq!(
@@ -1083,9 +1083,9 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
             );
         }
         // The two sides of the ceiling rule, as the cap the row carries sees them: a
-        // turn the ceiling ENDED spent that cap to its last token, and a turn that
-        // ended on its own left room under it. (The absolute boundary — which caps
-        // those are, placed against the shortest completion — is the
+        // turn the ceiling ENDED spent that cap to its last token, and a turn composed to
+        // fit left room under it or filled it exactly with whole clauses. (The absolute
+        // boundary — which caps those are, placed against the shortest completion — is the
         // `converse_generation_ceiling_stop` table.)
         if let Some(cap) = row.max_tokens {
             match expected {
@@ -1095,9 +1095,9 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
                      {output} of {cap} with text {text:?}"
                 ),
                 _ => assert!(
-                    output < cap,
-                    "case {case:?}: a turn that ended on its own leaves room under the \
-                     cap, got {output} of {cap} with text {text:?}"
+                    output <= cap,
+                    "case {case:?}: a turn composed to fit the cap stays inside it, got \
+                     {output} of {cap} with text {text:?}"
                 ),
             }
         }
@@ -1106,20 +1106,20 @@ async fn converse_reports_max_tokens_only_for_a_completion_the_ceiling_cut_off()
 
 /// RULE (same ceiling rule, on the `InvokeModel` surface): the generation cap a
 /// model family's own request body carries is a ceiling too, so that family's
-/// length stop reason is reported for every turn that cap cut short — one that spent
-/// the cap with more of the completion left to say — and a cap the whole completion
-/// fits inside is answered with the family's completed stop reason.
+/// length stop reason is reported for every turn that cap cut short — one too small
+/// for the shortest completion this emulator serves, which is then cut where the cap
+/// falls — and a cap that completion fits inside is answered with the family's
+/// completed stop reason, the turn having been composed to fit it.
 #[tokio::test]
 async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_off() {
     let router = emulator();
     let floor = state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR);
 
-    // One row per family, each sent with caps at and just below the shortest
-    // completion — which that sentence alone spends in full, with the rest of the
-    // completion left to say, so generation runs into them — with caps one token and
-    // a dozen tokens above it, which the rest of the completion does not fit inside
-    // either, and one far above any completion, which the whole completion fits
-    // inside. The cap member per family is the one
+    // One row per family, each sent with caps BELOW the shortest completion this
+    // emulator serves — which no completion fits inside, so generation runs into them —
+    // with caps at and just above that sentence, the modest cap a short answer is sent
+    // with, and one far above any completion: each of those is a cap the turn is composed
+    // to fit. The cap member per family is the one
     // `state::body_max_token_pointers` documents.
     let rows: &[(&str, state::ModelFamily, &str, &str, &str)] = &[
         (
@@ -1168,11 +1168,11 @@ async fn invoke_model_reports_a_length_stop_only_for_a_completion_the_cap_cut_of
 
     for (case, family, model_id, template, stop_pointer) in rows {
         for (cap, cut_off) in [
-            (floor, true),
-            (floor + 1, true),
+            (floor, false),
+            (floor + 1, false),
             (floor - 1, true),
             (1, true),
-            (20, true),
+            (20, false),
             (512, false),
         ] {
             let case = format!("{case} at a cap of {cap}");

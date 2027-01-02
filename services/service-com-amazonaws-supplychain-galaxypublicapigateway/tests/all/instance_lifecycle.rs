@@ -624,21 +624,21 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         );
     }
 
-    // `maxResults` is modelled `@range(0..20)`, and zero is inside it: a listing asking for
-    // the smallest page the member admits is SERVED that page — empty, and carrying the token
-    // that resumes it, so a paging client is never told the account holds no instance.
+    // `maxResults` is modelled `@range(0..20)`, but a page of none is not a page: the service
+    // refuses a listing asked for fewer than one, naming one as the value the member must be
+    // at least, so a paging client is never served a page that reports nothing.
     let (status, body) = emulator.send("GET", "/api/instance?maxResults=0", None).await;
     assert_eq!(
-        status, 200,
-        "case maxResults=0: the modelled minimum page size is served, got {status} with {body}"
+        status, 400,
+        "case maxResults=0: a page of none is refused, got {status} with {body}"
     );
-    assert!(
-        instances_of("maxResults=0", &body).is_empty(),
-        "case maxResults=0: expected a page holding nothing, got {body}"
-    );
-    assert!(
-        body.get("nextToken").and_then(Value::as_str).is_some(),
-        "case maxResults=0: expected the token that resumes the page, got {body}"
+    assert_eq!(
+        body.get("message").and_then(Value::as_str),
+        Some(
+            "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
+             Member must have value greater than or equal to 1"
+        ),
+        "case maxResults=0: expected the minimum the service requires in the clause, got {body}"
     );
     // ...and it consumed nothing: the next list still reports every instance.
     let (status, body) = emulator.send("GET", "/api/instance?maxResults=20", None).await;
@@ -655,7 +655,7 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
     every_id.sort();
     assert_eq!(
         after_zero, every_id,
-        "case after maxResults=0: a zero-sized page must not consume anything"
+        "case after maxResults=0: a refused page must not consume anything"
     );
 
     // `maxResults` past its modelled maximum is refused before any handler runs.
@@ -665,23 +665,23 @@ async fn list_instances_pages_at_every_page_size_and_honours_its_filters() {
         "case maxResults=21: a value past the modelled range is refused, got {status} with {body}"
     );
 
-    // ...and so is one below its modelled minimum, which the clause quotes as the model
-    // declares it.
+    // ...and so is one below the minimum the service holds the member to, which the clause
+    // quotes.
     let (status, body) = emulator
         .send("GET", "/api/instance?maxResults=-1", None)
         .await;
     assert_eq!(
         status, 400,
-        "case maxResults=-1: a value below the modelled range is refused, got {status} with \
+        "case maxResults=-1: a value below the served range is refused, got {status} with \
          {body}"
     );
     assert_eq!(
         body.get("message").and_then(Value::as_str),
         Some(
             "1 validation error detected: Value at 'maxResults' failed to satisfy constraint: \
-             Member must have value greater than or equal to 0"
+             Member must have value greater than or equal to 1"
         ),
-        "case maxResults=-1: expected the modelled minimum in the clause, got {body}"
+        "case maxResults=-1: expected that minimum in the clause, got {body}"
     );
 
     let name_rows: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![

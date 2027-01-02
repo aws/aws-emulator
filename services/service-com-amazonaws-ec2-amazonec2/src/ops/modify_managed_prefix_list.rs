@@ -162,9 +162,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::state;
         use managed_prefix_list_entries::{
-            PREFIX_LIST_STATE_MODIFY_COMPLETE, PREFIX_LIST_STATE_MODIFY_IN_PROGRESS,
-            PREFIX_LIST_STATES_ADMITTING_A_REVISION, prefix_list_entry_does_not_exist,
-            prefix_list_not_found, read_entries, read_entry_block, require_prefix_list_versions,
+            FamilyDeclaredBy, PREFIX_LIST_STATE_MODIFY_COMPLETE,
+            PREFIX_LIST_STATE_MODIFY_IN_PROGRESS, PREFIX_LIST_STATES_ADMITTING_A_REVISION,
+            prefix_list_entry_does_not_exist, prefix_list_not_found, read_entries,
+            read_entry_block, require_prefix_list_versions,
         };
 
         // The request's own FORM first, before anything is resolved: "not a prefix list id at
@@ -377,9 +378,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let held_name = record.view.prefix_list_name.clone().unwrap_or_default();
             let held_max_entries = record.view.max_entries.unwrap_or_default();
             let mut entries = record.entries.clone();
-            let additions = read_entries(added, &address_family)?;
+            let additions = read_entries(added, &address_family, FamilyDeclaredBy::TheStoredList)?;
             for entry in removed {
-                let canonical = read_entry_block(&entry.cidr, &address_family)?;
+                let canonical = read_entry_block(
+                    &entry.cidr,
+                    &address_family,
+                    FamilyDeclaredBy::TheStoredList,
+                )?;
                 let before = entries.len();
                 entries.retain(|held| held.cidr.as_deref() != Some(canonical.as_str()));
                 // A range the list does not carry has no entry to remove, so the request is

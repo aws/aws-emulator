@@ -391,12 +391,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // two tag members are judged AGAINST EACH OTHER before anything else is: a key marked
         // transitive names the tag whose "corresponding key and value passes to subsequent
         // sessions in a role chain" (`AssumeRoleRequest$TransitiveTagKeys`), so one that names
-        // no tag of this request marks nothing at all and is refused
+        // no tag at all marks nothing and is refused
         // (`crate::state::transitive_tag_key_naming_no_tag`).
         let requested_tags = crate::state::tag_pairs(input.tags.as_deref());
+        let access_key_id = ::service_common::request_access_key_id(ctx.parts());
+        // The keys of the tags this mint finds already in place, which a marked key may name
+        // beside the ones the request passes: the transitive tags the CALLING session carries
+        // forward, which the session this mint creates inherits ("the new session inherits any
+        // transitive session tags from the calling session", `AssumeRoleRequest$Tags`), and the
+        // tags the ROLE being assumed carries (`crate::state::role_tag_keys`, where what a role
+        // tag does and does not do lives). The two stores are read one after the other and
+        // neither guard is held across the other, exactly as the resolution below reads them.
+        let tag_keys_in_scope: Vec<String> = {
+            let mut keys: Vec<String> = {
+                let registry = state.lock();
+                registry
+                    .session(&access_key_id)
+                    .map(|session| {
+                        session
+                            .tags
+                            .iter()
+                            .filter(|(key, _)| {
+                                session
+                                    .transitive_tag_keys
+                                    .iter()
+                                    .any(|transitive| transitive.eq_ignore_ascii_case(key))
+                            })
+                            .map(|(key, _)| key.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            if let Some(iam) = crate::state::iam_state(&*self.engine) {
+                let iam = iam.lock();
+                keys.extend(crate::state::role_tag_keys(&iam, &input.role_arn));
+            }
+            keys
+        };
         if crate::state::transitive_tag_key_naming_no_tag(
             input.transitive_tag_keys.as_deref(),
             &requested_tags,
+            &tag_keys_in_scope,
         )
         .is_some()
         {
@@ -464,7 +499,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The role's own id, the one IAM issued when the role was created, is read from
         // the IAM store below together with the trust policy this assume is decided by.
 
-        let access_key_id = ::service_common::request_access_key_id(ctx.parts());
         // The IAM store is read FIRST, and only the two facts this decision needs are
         // copied out, so this handler never holds the IAM lock and the session lock at
         // once. A router without IAM mounted holds no role at all, which is the same

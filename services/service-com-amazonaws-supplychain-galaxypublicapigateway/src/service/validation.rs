@@ -94,6 +94,17 @@ pub(crate) struct PageSizeBounds {
     pub(crate) maximum: i32,
 }
 
+/// The smallest page the INSTANCES listing serves.
+///
+/// A page size is "the maximum number of instances to fetch in this paginated request"
+/// (`ListInstancesRequest$maxResults`, this service's Smithy model), and that member's shape
+/// publishes a `@range` minimum of zero while the service's own validator refuses a listing
+/// asked for fewer than ONE — a page of none is not a page — naming one as the value the
+/// member must be at least. The published floor is the one number of these six shapes' ranges
+/// the service does not hold to, so it is stated here rather than read off the shape; every
+/// other bound of every other page-size member is the shape's own.
+pub(crate) const SMALLEST_INSTANCES_PAGE: i32 = 1;
+
 impl PageSizeBounds {
     /// The bounds a page-size shape's `@range` declares.
     const fn declared(minimum: i32, maximum: i32) -> Self {
@@ -108,8 +119,10 @@ impl PageSizeBounds {
 /// DataIntegrationFlowExecutionMaxResults")`). Three of them state a minimum of zero and
 /// three a minimum of one; every one of them states a maximum of twenty. Each constant is
 /// held against the model on disk by the crate's own suite, so a bound cannot drift from the
-/// shape it is quoted for.
-pub(crate) const INSTANCE_MAX_RESULTS: PageSizeBounds = PageSizeBounds::declared(0, 20);
+/// shape it is quoted for — except the INSTANCES listing's minimum, which is the one the
+/// service requires rather than the one its shape publishes ([`SMALLEST_INSTANCES_PAGE`]).
+pub(crate) const INSTANCE_MAX_RESULTS: PageSizeBounds =
+    PageSizeBounds::declared(SMALLEST_INSTANCES_PAGE, 20);
 /// See [`INSTANCE_MAX_RESULTS`].
 pub(crate) const DATA_INTEGRATION_FLOW_MAX_RESULTS: PageSizeBounds =
     PageSizeBounds::declared(0, 20);
@@ -656,7 +669,8 @@ mod tests {
     }
 
     /// RULE: a page size is held to the `@range` of the member it was asked at, both ends
-    /// INCLUSIVE, and a refusal quotes that member's own bound.
+    /// INCLUSIVE, and a refusal quotes that member's own bound — the instances listing's
+    /// minimum being the one the service requires rather than the zero its shape publishes.
     ///
     /// The rows span the two page-size ranges this service's shapes declare, each at both of
     /// its bounds, one inside and one past each end.
@@ -676,6 +690,15 @@ mod tests {
                 Err(one_violation_message(
                     MAX_RESULTS,
                     ViolationKind::MinValue("0".to_string()),
+                )),
+            ),
+            (
+                "a page of none asked of the instances listing, which serves none",
+                0,
+                INSTANCE_MAX_RESULTS,
+                Err(one_violation_message(
+                    MAX_RESULTS,
+                    ViolationKind::MinValue(SMALLEST_INSTANCES_PAGE.to_string()),
                 )),
             ),
             (

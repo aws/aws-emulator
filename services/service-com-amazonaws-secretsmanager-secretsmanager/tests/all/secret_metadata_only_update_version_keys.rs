@@ -244,12 +244,12 @@ async fn a_metadata_only_update_mints_no_version_and_leaves_every_versions_key_a
 }
 
 /// The same projection read for a secret an update gives a key of its own: naming
-/// `KmsKeyId` re-points the SECRET, and the versions it already holds stay under — and go
-/// on reporting — the key each was stored under, so the only entry naming the new key is
-/// the one a later write stores. That is what keeps the default-key token a statement about
-/// the key a version is held under rather than a default the listing invents.
+/// `KmsKeyId` mints no version, and the versions the service's own staging labels name are
+/// re-wrapped onto that key — "any existing versions with the staging labels AWSCURRENT,
+/// AWSPENDING, or AWSPREVIOUS" (`UpdateSecretRequest$KmsKeyId`, this service's Smithy
+/// model) — so they report it rather than the default-key token they reported before.
 #[tokio::test]
-async fn naming_a_key_on_a_metadata_only_update_leaves_every_stored_versions_key_alone() {
+async fn naming_a_key_on_a_metadata_only_update_re_wraps_every_labelled_version() {
     let router = emulator();
     let case = "a secret created with no key and then given one";
     let name = "metadata-only/re-keyed";
@@ -295,9 +295,9 @@ async fn naming_a_key_on_a_metadata_only_update_leaves_every_stored_versions_key
         vec![VersionEntry {
             version_id: created_version.clone(),
             stages: vec![AWSCURRENT.to_string()],
-            keys: vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+            keys: vec![CUSTOMER_KEY_ID.to_string()],
         }],
-        "case {case:?}: the version goes on reporting the key it was stored under"
+        "case {case:?}: the version AWSCURRENT names reports the key the update named"
     );
     assert_eq!(
         ok(&router, "DescribeSecret", &json!({"SecretId": name}), case).await["KmsKeyId"]
@@ -326,7 +326,7 @@ async fn naming_a_key_on_a_metadata_only_update_leaves_every_stored_versions_key
             VersionEntry {
                 version_id: created_version.clone(),
                 stages: vec![AWSPREVIOUS.to_string()],
-                keys: vec![DEFAULT_ENCRYPTION_KEY_ID.to_string()],
+                keys: vec![CUSTOMER_KEY_ID.to_string()],
             },
             VersionEntry {
                 version_id: stored_version.clone(),
@@ -334,6 +334,6 @@ async fn naming_a_key_on_a_metadata_only_update_leaves_every_stored_versions_key
                 keys: vec![CUSTOMER_KEY_ID.to_string()],
             },
         ],
-        "case {case:?}: only the version written after the key change reports that key"
+        "case {case:?}: every version the secret holds is now on the key it names"
     );
 }

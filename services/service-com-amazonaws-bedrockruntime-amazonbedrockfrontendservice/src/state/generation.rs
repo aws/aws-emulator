@@ -74,15 +74,14 @@ pub struct EmulatedCompletion {
 /// `false`) however much room is left over.
 ///
 /// Generation ran into the ceiling — which is what a length stop reason reports —
-/// exactly when there was more of the completion left to say and the ceiling is what
-/// stopped it being said. Generation is token by token, so such a completion ends AT
-/// the ceiling: the text runs on into the clause the budget cannot carry whole and is
-/// cut at the last token the budget allows ([`truncate_to_tokens`]), which is a turn
-/// that spent its budget in full with more left to say and is reported as cut off
-/// (`truncated` is `true`). Only a completion that had nothing left to say has
-/// finished (`truncated` is `false`), however much room the budget still held. A
-/// budget too small even for [`EMULATED_COMPLETION_FLOOR`] cuts that sentence itself
-/// where the ceiling falls, and is reported as truncation like any other.
+/// exactly when the ceiling left no room for the completion at all: the notice in
+/// [`EMULATED_COMPLETION_FLOOR`] is the shortest completion this emulator serves, so a
+/// budget too small even for that sentence cuts it where the ceiling falls and is
+/// reported as truncation (`truncated` is `true`). Every larger budget is one the
+/// completion is COMPOSED to fit — the clauses beside the notice are what the turn can
+/// say about the call it served, and a clause the budget cannot carry whole is not said
+/// at all rather than cut in half — so such a turn said the whole of what it had to say
+/// and has finished.
 ///
 /// `stop_sequences` are the sequences the request configured, applied by
 /// [`halt_at_stop_sequence`]: generation ends where the first of them completes,
@@ -243,9 +242,10 @@ fn halted(text: String, truncated: bool, stop_sequences: &[String]) -> EmulatedC
 
 /// The one composition behind the two entry points above: the notice, the clauses `stated`
 /// ahead of the facts of the request, those facts, and the clauses `closing` after them —
-/// each admitted only while the budget still has room for the WHOLE of it, the completion
-/// running on into the first clause the budget cannot carry and ending where it runs out,
-/// and reported as cut off by the ceiling wherever a clause was still left to say.
+/// each admitted only while the budget still has room for the WHOLE of it, the composition
+/// ending at the first clause the budget cannot carry, and reported as finished: a
+/// completion composed to fit the ceiling has nothing left to say. Only a ceiling too small
+/// for the notice itself cuts a completion, and that one is reported as cut off.
 fn composed(
     model_id: &str,
     messages: u32,
@@ -279,23 +279,18 @@ fn composed(
     {
         let extended = format!("{text}{clause}");
         if count_text_tokens(&extended) > max_output_tokens {
-            // There is more of the completion to say and the budget cannot carry it:
-            // the CEILING is what ends generation here, so the text runs on into the
-            // clause and stops at the last token the budget allows, leaving a turn that
-            // spent the whole of it with more left to say. Generation is token by
-            // token, so the cut falls where the budget runs out rather than at the end
-            // of the last clause that happened to fit whole: a turn stopping short of
-            // the ceiling with something still to say would report a ceiling that ended
-            // nothing.
-            return halted(
-                truncate_to_tokens(&extended, max_output_tokens),
-                true,
-                stop_sequences,
-            );
+            // The budget cannot carry the whole of this clause, so the clause is not
+            // said: a cap is a CEILING on the response rather than a target, and what
+            // this turn has to say beside the notice is what the budget the caller
+            // allowed admits. The completion stops here having said all of itself that
+            // there was room for, which is a turn that finished rather than one the
+            // ceiling cut off — a half-said clause would be neither what the turn had to
+            // say nor a sentence a client can read.
+            break;
         }
         text = extended;
     }
-    // Every clause was said: the completion stopped because it was finished.
+    // The completion was composed to fit: it stopped because it was finished.
     halted(text, false, stop_sequences)
 }
 
@@ -307,20 +302,22 @@ mod tests {
     /// whole completion every cap below is swept against.
     const MODEL_ID: &str = "amazon.nova-lite-v1:0";
 
-    /// RULE: a cap the completion does not fit inside cuts it where the cap falls and
-    /// reports the cap as what ended generation; only a cap the whole completion fits
-    /// inside finishes, and what is served under any cap is a prefix of the whole
-    /// completion.
+    /// RULE: a completion is composed to FIT the cap — clauses are said only while the
+    /// whole of the next one fits — so a turn under any cap the shortest completion fits
+    /// inside has finished, and only a cap below that sentence cuts a completion and
+    /// reports the cap as what ended it. What is served under any cap is a prefix of the
+    /// whole completion.
     ///
     /// The cases sweep the cap over every value from none at all to past the whole
     /// completion, which is the interval the rule is stated over — the wire's own
     /// `@range(min: 1)` cannot express the lowest of them.
     #[test]
-    fn a_cap_shorter_than_the_completion_cuts_it_and_reports_the_cap() {
+    fn a_completion_is_composed_to_fit_the_cap_and_only_a_cap_below_the_notice_cuts_it() {
         let whole = emulated_completion(MODEL_ID, 1, 7, u32::MAX, &[]);
         let whole_tokens = count_text_tokens(&whole.text);
+        let floor_tokens = count_text_tokens(EMULATED_COMPLETION_FLOOR);
         assert!(
-            !whole.truncated && whole_tokens > count_text_tokens(EMULATED_COMPLETION_FLOOR),
+            !whole.truncated && whole_tokens > floor_tokens,
             "case \"no cap\": expected a finished completion longer than the sentence it \
              opens with, got {whole:?}"
         );
@@ -328,7 +325,7 @@ mod tests {
         for cap in 0..=whole_tokens + 2 {
             let served = emulated_completion(MODEL_ID, 1, 7, cap, &[]);
             let served_tokens = count_text_tokens(&served.text);
-            let cut = cap < whole_tokens;
+            let cut = cap < floor_tokens;
             assert_eq!(
                 served.truncated, cut,
                 "case \"a cap of {cap} of {whole_tokens}\": expected truncated={cut}, got \
@@ -355,12 +352,22 @@ mod tests {
                      budget, got {served_tokens} token(s) in {:?}",
                     served.text
                 ),
-                false => assert_eq!(
-                    served.text, whole.text,
-                    "case \"a cap of {cap} of {whole_tokens}\": a completion the cap did not \
-                     bite is the whole of it, got {:?}",
+                // A composed completion says whole clauses: every sentence it carries ends
+                // where it was written to end.
+                false => assert!(
+                    served.text.ends_with('.'),
+                    "case \"a cap of {cap} of {whole_tokens}\": a finished completion says \
+                     whole sentences, got {:?}",
                     served.text
                 ),
+            }
+            if cap >= whole_tokens {
+                assert_eq!(
+                    served.text, whole.text,
+                    "case \"a cap of {cap} of {whole_tokens}\": a cap the whole completion \
+                     fits inside serves the whole of it, got {:?}",
+                    served.text
+                );
             }
         }
     }

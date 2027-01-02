@@ -9,12 +9,12 @@
 //! generated response (`smithy_query(query="shape", shape="InferenceConfiguration")`,
 //! `@range` min 1) — a CEILING, not a target — and the required `stopReason`
 //! (`smithy_query(query="operation", operation="Converse")`, the `StopReason` enum)
-//! names what ENDED the turn. The ceiling ended it wherever there was more of the
-//! completion left to say than the ceiling allowed: generation is token by token, so
-//! such a turn spends the whole cap, is cut where the cap falls, and reports
-//! `max_tokens`. Only a turn that said the whole of its completion was ended by the
-//! completion rather than by the ceiling, and that turn reports `end_turn` and leaves
-//! room under the cap.
+//! names what ENDED the turn. The ceiling ended it only where it left no room for a
+//! completion at all: the shortest completion this emulator serves does not fit, so such
+//! a turn spends the whole cap, is cut where the cap falls, and reports `max_tokens`. A
+//! turn under any larger ceiling was COMPOSED to fit it — it says whole clauses while the
+//! budget has room for the next one — so it said the whole of what it had to say and
+//! reports `end_turn`.
 //!
 //! The guardrail stage runs AFTER generation and, where it intervenes on neither
 //! side, changes nothing it produced: such a turn reports the stop reason, the text
@@ -25,8 +25,8 @@
 //! # What the tables below generalise over
 //!
 //! The first table's rows differ along the cap the request carries — the modelled
-//! minimum, caps below, at and above the shortest completion this emulator serves,
-//! the modest caps a one-word question is sent with, a cap far above any completion,
+//! minimum, caps below, at and above the shortest completion this emulator serves, the
+//! modest caps a one-word question is sent with, a cap far above any completion,
 //! and no `inferenceConfig` at all — across several model families, which is what the
 //! ceiling rule generalises over. The second table's rows differ along the revision
 //! of the guardrail that is applied, the trace scope asked for, and the cap the
@@ -65,16 +65,14 @@ struct CeilingRow {
     /// `inferenceConfig.maxTokens`, or `None` for a request that carries no
     /// `inferenceConfig` at all.
     cap: Option<i64>,
-    /// Whether the completion had more left to say than the cap allowed, which is the
-    /// case the ceiling is what ended generation.
+    /// Whether the cap left no room for even the shortest completion, which is the case
+    /// the ceiling is what ended generation.
     cut_off: bool,
 }
 
-/// The ceiling table, placed against the shortest completion this emulator serves and
-/// the whole completion it extends to: a cap below the shortest sentence cannot carry
-/// even that, a cap anywhere between it and the whole completion leaves part of the
-/// completion unsaid, and only a cap the whole completion fits inside leaves the turn
-/// room it did not need.
+/// The ceiling table, placed against the shortest completion this emulator serves: a cap
+/// below that sentence cannot carry even it, and every cap from it upwards is one the turn
+/// is composed to fit.
 fn ceiling_rows() -> Vec<CeilingRow> {
     let floor = i64::from(state::count_text_tokens(state::EMULATED_COMPLETION_FLOOR));
     vec![
@@ -94,19 +92,19 @@ fn ceiling_rows() -> Vec<CeilingRow> {
             case: "exactly the shortest completion",
             model_id: "mistral.mistral-7b-instruct-v0:2",
             cap: Some(floor),
-            cut_off: true,
+            cut_off: false,
         },
         CeilingRow {
             case: "one token above the shortest completion",
             model_id: "amazon.titan-text-premier-v1:0",
             cap: Some(floor + 1),
-            cut_off: true,
+            cut_off: false,
         },
         CeilingRow {
             case: "the modest cap a one-word question is sent with",
             model_id: "amazon.nova-lite-v1:0",
             cap: Some(20),
-            cut_off: true,
+            cut_off: false,
         },
         CeilingRow {
             case: "a cap a short answer is sent with",
@@ -129,12 +127,11 @@ fn ceiling_rows() -> Vec<CeilingRow> {
     ]
 }
 
-/// RULE: a Converse turn reports `max_tokens` wherever the ceiling is what ended
-/// generation — more of the completion left to say than the cap allowed, the cap spent
-/// in full — and `end_turn` for a turn that said the whole of its completion and left
-/// room under the cap.
+/// RULE: a Converse turn reports `max_tokens` only where the ceiling is what ended
+/// generation — a cap too small for even the shortest completion, spent in full — and
+/// `end_turn` for a turn composed to fit the cap, which says whole sentences inside it.
 #[tokio::test]
-async fn a_turn_the_ceiling_left_room_in_stops_on_end_turn() {
+async fn a_turn_composed_to_fit_the_ceiling_stops_on_end_turn() {
     let router = emulator();
 
     for row in ceiling_rows() {
@@ -181,7 +178,7 @@ async fn a_turn_the_ceiling_left_room_in_stops_on_end_turn() {
         );
         if let Some(cap) = row.cap {
             // The ceiling bounds the turn either way; a turn it ENDED spent it to the
-            // last token, and a turn that ended on its own left room in it.
+            // last token, and a turn composed to fit stayed inside it.
             match row.cut_off {
                 true => assert_eq!(
                     output, cap,
@@ -189,18 +186,17 @@ async fn a_turn_the_ceiling_left_room_in_stops_on_end_turn() {
                      {output} of {cap} with text {text:?}"
                 ),
                 false => assert!(
-                    output < cap,
-                    "case {case:?}: a turn that ended on its own leaves room under the \
-                     cap, got {output} of {cap} with text {text:?}"
+                    output <= cap,
+                    "case {case:?}: a turn composed to fit the cap stays inside it, got \
+                     {output} of {cap} with text {text:?}"
                 ),
             }
         }
         if !row.cut_off {
-            // Nothing was cut in half: a turn that ended on its own served whole
-            // sentences.
+            // Nothing was cut in half: a turn composed to fit served whole sentences.
             assert!(
                 text.ends_with('.'),
-                "case {case:?}: a turn that ended on its own answers whole sentences, \
+                "case {case:?}: a turn composed to fit the cap answers whole sentences, \
                  got {text:?}"
             );
         }
@@ -215,8 +211,8 @@ struct GuardedRow {
     trace: &'static str,
     cap: i64,
     /// What the turn under this cap ends on, by the ceiling rule the table above asserts:
-    /// a modest cap leaves part of the completion unsaid, and a cap the whole completion
-    /// fits inside leaves the turn room it did not need.
+    /// a cap below the shortest completion leaves no room for a turn at all, and every
+    /// larger one is a cap the turn is composed to fit.
     stop: &'static str,
 }
 
@@ -226,26 +222,33 @@ struct GuardedRow {
 /// word-policy finding in it.
 #[tokio::test]
 async fn a_guardrail_that_intervenes_on_neither_side_leaves_the_turns_own_stop_reason() {
-    let rows: [GuardedRow; 4] = [
+    let rows: [GuardedRow; 5] = [
         GuardedRow {
             case: "the draft revision under a modest cap",
             version: DRAFT_VERSION,
             trace: "enabled",
             cap: 20,
-            stop: "max_tokens",
+            stop: "end_turn",
         },
         GuardedRow {
             case: "a published version under a modest cap",
             version: PUBLISHED_VERSION,
             trace: "enabled",
             cap: 20,
-            stop: "max_tokens",
+            stop: "end_turn",
         },
         GuardedRow {
             case: "the whole trace asked for under a modest cap",
             version: DRAFT_VERSION,
             trace: "enabled_full",
             cap: 20,
+            stop: "end_turn",
+        },
+        GuardedRow {
+            case: "a cap below the shortest completion",
+            version: DRAFT_VERSION,
+            trace: "enabled",
+            cap: 4,
             stop: "max_tokens",
         },
         GuardedRow {

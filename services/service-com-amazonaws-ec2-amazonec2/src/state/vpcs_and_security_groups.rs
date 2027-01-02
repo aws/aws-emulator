@@ -206,24 +206,19 @@ impl ComAmazonawsEc2Amazonec2State {
         identifier <= u128::from(self.allotted_long_identifier_reach())
     }
 
-    /// Whether `identifier` lies INSIDE the run this store's long resource-id mint allots from:
-    /// at or above the block its first allotment sits in, and at or below the top of the run it
-    /// has reached ([`Self::allotted_long_identifier_was_issued`]).
+    /// Whether `identifier` sits BELOW the run this store's long resource-id mint allots
+    /// from: under the block its first allotment sits in, so no allotment of this mint could
+    /// have produced it.
     ///
-    /// The same question that reader asks with the run's FLOOR added. A value BELOW the run —
-    /// the `0…01` and `0…0f` shapes a hand-written probe reaches for — is one no allotment of
-    /// this mint produced, exactly as a value above the run is: the mint starts high in the
-    /// space and climbs, so the identifiers it can have spent are the ones between. Asked by the
-    /// id readers whose own recorded refusals tell a value the service never issued from a
-    /// resource that is absent in BOTH directions
-    /// ([`ComAmazonawsEc2Amazonec2State::image_identifier_was_never_allotted`]); the readers
-    /// that ask only about the ceiling keep
-    /// [`Self::allotted_long_identifier_was_issued`], which is the conservative direction for a
-    /// kind with no such recording.
+    /// The mint starts high in the space and climbs, so a value below the run was issued to
+    /// nothing at all and is no identifier this service could ever have decoded — the `0…01`
+    /// and `0…0f` shapes a hand-written probe reaches for. A value ABOVE the run is the other
+    /// case and the conservative direction: the mint may yet reach it, so the id readers leave
+    /// it to the lookup and report the resource as absent
+    /// ([`Self::allotted_long_identifier_was_issued`]).
     #[must_use]
-    pub fn allotted_long_identifier_is_in_the_run(&self, identifier: u128) -> bool {
-        identifier >= u128::from(ALLOTTED_ID_FIRST_BLOCK)
-            && self.allotted_long_identifier_was_issued(identifier)
+    pub fn allotted_long_identifier_is_below_the_run(&self, identifier: u128) -> bool {
+        identifier < u128::from(ALLOTTED_ID_FIRST_BLOCK)
     }
 
     /// Whether `identifier` is one this store's long resource-id mint ALLOTTED to a resource

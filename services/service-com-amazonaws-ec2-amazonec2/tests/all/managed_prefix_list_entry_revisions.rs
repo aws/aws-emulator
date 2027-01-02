@@ -320,27 +320,21 @@ async fn a_revision_the_list_cannot_take_is_refused_in_its_own_class() {
             ipv4.as_str(),
             vec![param("AddEntry.1.Cidr", "2001:db8:70::/48")],
             "InvalidParameterValue",
-            "The specified CIDR (2001:db8:70::/48) is not valid. The prefix list can only \
-             contain (IPv4) CIDRs."
-                .to_string(),
+            "An (IPv4) prefix list cannot contain an (2001:db8:70::/48) CIDR.".to_string(),
         ),
         (
             "an IPv4 block added to an IPv6 list",
             ipv6.as_str(),
             vec![param("AddEntry.1.Cidr", "100.71.20.0/24")],
             "InvalidParameterValue",
-            "The specified CIDR (100.71.20.0/24) is not valid. The prefix list can only \
-             contain (IPv6) CIDRs."
-                .to_string(),
+            "An (IPv6) prefix list cannot contain an (100.71.20.0/24) CIDR.".to_string(),
         ),
         (
             "an IPv6 block REMOVED from an IPv4 list, so the family rule holds for both members",
             ipv4.as_str(),
             vec![param("RemoveEntry.1.Cidr", "2001:db8:70::/48")],
             "InvalidParameterValue",
-            "The specified CIDR (2001:db8:70::/48) is not valid. The prefix list can only \
-             contain (IPv4) CIDRs."
-                .to_string(),
+            "An (IPv4) prefix list cannot contain an (2001:db8:70::/48) CIDR.".to_string(),
         ),
         (
             "a removal of a block the list never held",

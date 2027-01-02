@@ -65,8 +65,8 @@ use crate::scaffolded::Scaffolded;
 use crate::state::{
     INVALID_PREFIX_LIST_ID_NOT_FOUND, MAX_PREFIX_LIST_ENTRY_DESCRIPTION_CHARS,
     MAX_STORED_RECORDS_PER_STORE, PREFIX_LIST_ADDRESS_FAMILY_IPV6,
-    PREFIX_LIST_STATE_CREATE_COMPLETE, canonical_cidr_block, invalid_parameter_value,
-    managed_prefix_list_payload_bytes,
+    PREFIX_LIST_STATE_CREATE_COMPLETE, canonical_cidr_block, invalid_parameter_combination,
+    invalid_parameter_value, managed_prefix_list_payload_bytes,
 };
 
 /// Refuse a request that named an id no prefix list the caller can see carries: HTTP 400
@@ -149,6 +149,22 @@ pub const PREFIX_LIST_STATES_ADMITTING_A_REVISION: [&str; 3] = [
     PREFIX_LIST_STATE_RESTORE_COMPLETE,
 ];
 
+/// Whose `AddressFamily` a block was read against: a member of the SAME request, or the one
+/// the stored prefix list carries.
+///
+/// It decides the CLASS a block of the other IP version is refused under, and nothing else:
+/// `InvalidParameterCombination` is EC2's code for members that are each valid but cannot be
+/// used together, so a create — which carries both the family and the entries — is refused
+/// under it, while a revision of a list that already exists carries only the entry and is
+/// refused for that one parameter's value.
+#[derive(Clone, Copy, Debug)]
+pub enum FamilyDeclaredBy {
+    /// The request's own `AddressFamily` member, as `CreateManagedPrefixList` carries it.
+    ThisRequest,
+    /// The `AddressFamily` of the stored list the entry is being added to.
+    TheStoredList,
+}
+
 /// One CIDR block a request named for a prefix list of address family `family`, in the
 /// canonical form the list stores it in — or the refusal it earns.
 ///
@@ -160,21 +176,32 @@ pub const PREFIX_LIST_STATES_ADMITTING_A_REVISION: [&str; 3] = [
 /// range of this service is stored ([`canonical_cidr_block`]), so two spellings of one range
 /// name one entry.
 ///
-/// Both refusals are EC2's [`invalid_parameter_value`] — one PARAMETER carrying a value this
-/// list cannot take — and they are two SENTENCES, because what the caller has to repair
-/// differs:
+/// The two refusals are two CLASSES, because what the caller has to repair differs:
 ///
-/// * text that is no CIDR block at all names the member and the value
+/// * text that is no CIDR block at all is one PARAMETER carrying a value the list cannot
+///   take: [`invalid_parameter_value`], naming the member and the value
 ///   ([`unreadable_entry_block_message`]);
-/// * a well-formed block of the OTHER IP version names the block and the family the list can
-///   hold ([`entry_block_family_mismatch_message`]).
-pub fn read_entry_block<E>(cidr: &str, family: &str) -> Result<String, Scaffolded<E>> {
+/// * a well-formed block of the OTHER IP version disagrees with the family it is read
+///   against. Where that family is a member of the same request (`declared_by`), the two
+///   members are each valid and cannot be used together, which is EC2's
+///   `InvalidParameterCombination`; where it is the stored list's, the request carries one
+///   parameter and it is refused for its value. Either way the sentence names the block and
+///   the family the list can hold ([`entry_block_family_mismatch_message`]).
+pub fn read_entry_block<E>(
+    cidr: &str,
+    family: &str,
+    declared_by: FamilyDeclaredBy,
+) -> Result<String, Scaffolded<E>> {
     let wants_ipv6 = family == PREFIX_LIST_ADDRESS_FAMILY_IPV6;
     match canonical_cidr_block(cidr) {
         Some(canonical) if cidr.contains(':') == wants_ipv6 => Ok(canonical),
-        Some(_) => Err(invalid_parameter_value(entry_block_family_mismatch_message(
-            cidr, family,
-        ))),
+        Some(_) => {
+            let message = entry_block_family_mismatch_message(cidr, family);
+            Err(match declared_by {
+                FamilyDeclaredBy::ThisRequest => invalid_parameter_combination(message),
+                FamilyDeclaredBy::TheStoredList => invalid_parameter_value(message),
+            })
+        }
         None => Err(invalid_parameter_value(unreadable_entry_block_message(
             cidr, family,
         ))),
@@ -182,17 +209,13 @@ pub fn read_entry_block<E>(cidr: &str, family: &str) -> Result<String, Scaffolde
 }
 
 /// How EC2 states a `Cidr` whose IP version is not the list's declared `AddressFamily`: the
-/// block the request named and the family the list carries, each in parentheses — `The
-/// specified CIDR (2001:db8:70::/48) is not valid. The prefix list can only contain (IPv4)
-/// CIDRs.`
+/// family the list carries and the block the request named, each in parentheses — `An (IPv6)
+/// prefix list cannot contain an (10.50.0.0/24) CIDR.`
 ///
-/// Fixed text around the two variable parts, both of which come from the request: the block as
-/// the caller spelled it and the family the list is declared with.
+/// Fixed text around the two variable parts, both of which come from the request: the family
+/// the list is declared with and the block as the caller spelled it.
 pub fn entry_block_family_mismatch_message(cidr: &str, family: &str) -> String {
-    format!(
-        "The specified CIDR ({cidr}) is not valid. \
-         The prefix list can only contain ({family}) CIDRs."
-    )
+    format!("An ({family}) prefix list cannot contain an ({cidr}) CIDR.")
 }
 
 /// How EC2 states a `Cidr` that is no CIDR block of either version: the member, the value the
@@ -217,10 +240,11 @@ pub fn unreadable_entry_block_message(cidr: &str, family: &str) -> String {
 pub fn read_entries<E>(
     entries: &[AddPrefixListEntry],
     family: &str,
+    declared_by: FamilyDeclaredBy,
 ) -> Result<Vec<PrefixListEntry>, Scaffolded<E>> {
     let mut read: Vec<PrefixListEntry> = Vec::with_capacity(entries.len());
     for entry in entries {
-        let canonical = read_entry_block(&entry.cidr, family)?;
+        let canonical = read_entry_block(&entry.cidr, family, declared_by)?;
         if entry.description.as_deref().is_some_and(|description| {
             description.chars().count() > MAX_PREFIX_LIST_ENTRY_DESCRIPTION_CHARS
         }) {

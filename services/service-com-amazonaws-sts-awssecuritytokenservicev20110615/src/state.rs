@@ -2108,6 +2108,35 @@ pub fn long_term_identity(iam: Option<&IamState>, access_key_id: &str) -> Identi
     }
 }
 
+/// The KEYS of the tags the role `role_arn` names CARRIES, as IAM holds them.
+///
+/// A role's own tags are not session tags: "if you pass a session tag with the same key as an
+/// inherited tag, the operation fails" and the tags a session carries are the ones its mint
+/// passed (`AssumeRoleRequest$Tags`, this service's model), so nothing here is ever set on a
+/// session or carried into a chained one. They are read because a `TransitiveTagKeys` entry
+/// naming one of them names a tag of the ROLE being assumed, which is a key this service
+/// accepts rather than refuses as a mark on nothing
+/// ([`transitive_tag_key_naming_no_tag`]) — recorded behaviour of the service, the model
+/// stating only that a marked key's "corresponding key and value passes to subsequent
+/// sessions in a role chain".
+///
+/// Empty for a role this account does not hold and for one carrying no tags.
+#[must_use]
+pub fn role_tag_keys(iam: &IamState, role_arn: &str) -> Vec<String> {
+    let Some(named) = parse_role_arn(role_arn) else {
+        return Vec::new();
+    };
+    let key = ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::name_key(
+        &named.name,
+    );
+    iam.roles
+        .get(&key)
+        .filter(|role| role.arn == role_arn)
+        .and_then(|role| role.tags.as_ref())
+        .map(|tags| tags.iter().map(|tag| tag.key.clone()).collect())
+        .unwrap_or_default()
+}
+
 /// A role as IAM holds it, reduced to the facts an `AssumeRole` decision needs.
 #[derive(Debug, Clone)]
 pub struct ResolvedRole {
@@ -3289,23 +3318,28 @@ pub fn inherited_tag_key_collision<'a>(
 pub const TRANSITIVE_TAG_KEY_NAMES_NO_TAG_MESSAGE: &str =
     "The specified transitive tag key must be included in the requested tags.";
 
-/// The key `transitive_tag_keys` marks transitive that `tags` sets no tag of — `None` when
-/// every marked key names one.
+/// The key `transitive_tag_keys` marks transitive that names no tag in scope for the session
+/// being minted — `None` when every marked key names one.
 ///
 /// "A list of keys for session tags that you want to set as transitive. If you set a tag key as
 /// transitive, the corresponding key and value passes to subsequent sessions in a role chain"
 /// (`AssumeRoleRequest$TransitiveTagKeys`, this service's model): what travels the chain is the
-/// tag the key CORRESPONDS to, so a key that names no tag of this request marks nothing and
-/// could set no session tag on any later session. Keys are compared without case, as every
-/// other reading of a tag key here is, because they "are not case sensitive, but case is
-/// preserved" (`AssumeRoleRequest$Tags`).
+/// tag the key CORRESPONDS to, so a key that corresponds to nothing at all marks nothing and is
+/// refused. Keys are compared without case, as every other reading of a tag key here is,
+/// because they "are not case sensitive, but case is preserved" (`AssumeRoleRequest$Tags`).
 ///
-/// A cross-member rule about the REQUEST, so it is answered from the request's own two members
-/// and refused before anything is minted.
+/// The tags a marked key may correspond to are `tags`, the ones this request PASSES, and
+/// `in_scope`: the keys of the tags the mint finds already in place — the transitive tags the
+/// calling session carries forward, which "the new session inherits"
+/// (`AssumeRoleRequest$Tags`), and the tags the ROLE being assumed carries
+/// ([`role_tag_keys`]). A key naming one of those names a tag that exists, so it is served;
+/// what it then carries into a chained session is a separate question, and a role's own tag —
+/// never a session tag — carries nothing.
 #[must_use]
 pub fn transitive_tag_key_naming_no_tag<'a>(
     transitive_tag_keys: Option<&'a [String]>,
     tags: &[(String, String)],
+    in_scope: &[String],
 ) -> Option<&'a str> {
     transitive_tag_keys
         .unwrap_or(&[])
@@ -3315,6 +3349,9 @@ pub fn transitive_tag_key_naming_no_tag<'a>(
             !tags
                 .iter()
                 .any(|(key, _)| key.eq_ignore_ascii_case(named))
+                && !in_scope
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(named))
         })
 }
 

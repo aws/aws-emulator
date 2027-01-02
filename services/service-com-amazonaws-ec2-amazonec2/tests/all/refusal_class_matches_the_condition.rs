@@ -207,18 +207,20 @@ fn prefix_list_params(name: &str, family: &str, cidr: Option<&str>) -> Vec<Param
     params
 }
 
-/// Rule 2: an entry's `Cidr` is read against the list's own `AddressFamily`, and both ways it
-/// can fail are one PARAMETER carrying a value that list cannot take
-/// (`InvalidParameterValue`) — in two SENTENCES, because what the caller has to repair differs:
-/// a block of the other IP version names the block and the family the list can hold, while text
-/// that is no CIDR block at all names the member and the value.
+/// Rule 2: an entry's `Cidr` is read against the list's own `AddressFamily`, and the CLASS
+/// follows the condition: text that is no CIDR block at all is one PARAMETER carrying a value
+/// that list cannot take (`InvalidParameterValue`, naming the member and the value), while a
+/// well-formed block of the other IP version disagrees with the family it is read against —
+/// on the CREATE, where both are members of the one request, that is two parameters that
+/// cannot be used together (`InvalidParameterCombination`), and on a revision of a list that
+/// already exists the request carries only the entry, so it is refused for that value.
 ///
 /// The rows differ along the family, the version of the block and the way the text fails, and
 /// cover BOTH operations that read an entry through the one reader — the create that names a
 /// list's first entries and the modify that adds one — so the rule is pinned where it lives
 /// rather than for one call. Two rows the rule serves close the table.
 #[tokio::test]
-async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_value_refusal() {
+async fn a_prefix_list_entry_of_the_other_family_is_refused_in_the_class_its_condition_calls_for() {
     let (router, _engine) = super::ec2_query::emulator();
     let ipv4 = ec2::state::PREFIX_LIST_ADDRESS_FAMILY_IPV4;
     let ipv6 = ec2::state::PREFIX_LIST_ADDRESS_FAMILY_IPV6;
@@ -239,30 +241,35 @@ async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_value_refusal() 
 
     for (index, (family, cidr, other_family_block)) in rows.into_iter().enumerate() {
         let case = format!("a {family} list carrying {cidr:?}");
-        // One class, two sentences: a block of the other version names the block and the family
-        // the list can hold, while an unreadable value names the member and the value.
-        let expected_message = if other_family_block {
-            ec2::ops::modify_managed_prefix_list::managed_prefix_list_entries::
-                entry_block_family_mismatch_message(cidr, family)
+        // Two conditions, two classes and two sentences: a block of the other version names
+        // the block and the family the list can hold, and is refused as a combination of the
+        // create's own members, while an unreadable value names the member and the value.
+        let (expected_code, expected_message) = if other_family_block {
+            (
+                ec2::state::INVALID_PARAMETER_COMBINATION,
+                ec2::ops::modify_managed_prefix_list::managed_prefix_list_entries::
+                    entry_block_family_mismatch_message(cidr, family),
+            )
         } else {
-            ec2::ops::modify_managed_prefix_list::managed_prefix_list_entries::
-                unreadable_entry_block_message(cidr, family)
+            (
+                ec2::state::INVALID_PARAMETER_VALUE,
+                ec2::ops::modify_managed_prefix_list::managed_prefix_list_entries::
+                    unreadable_entry_block_message(cidr, family),
+            )
         };
         assert_refusal(
             &case,
             &router,
             "CreateManagedPrefixList",
             &prefix_list_params(&format!("entry-row-{index}"), family, Some(cidr)),
-            (
-                ec2::state::INVALID_PARAMETER_VALUE,
-                expected_message.as_str(),
-            ),
+            (expected_code, expected_message.as_str()),
         )
         .await;
     }
 
     // The same reader, reached from the operation that ADDS an entry to a list that already
-    // exists: the class is the entry's, not the create's.
+    // exists: the family is the STORED list's rather than a member of this request, so the
+    // class is the one parameter's value.
     let created = ok(
         "the list a modify adds to",
         &router,
@@ -282,8 +289,7 @@ async fn a_prefix_list_entry_of_the_other_family_is_a_parameter_value_refusal() 
         ],
         (
             ec2::state::INVALID_PARAMETER_VALUE,
-            "The specified CIDR (2001:db8::/32) is not valid. The prefix list can only contain \
-             (IPv4) CIDRs.",
+            "An (IPv4) prefix list cannot contain an (2001:db8::/32) CIDR.",
         ),
     )
     .await;

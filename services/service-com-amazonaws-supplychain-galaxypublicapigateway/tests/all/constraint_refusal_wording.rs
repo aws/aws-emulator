@@ -51,7 +51,10 @@ const SCN_CREDENTIAL: &str = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/u
 /// `SendDataIntegrationEvent$data` targets `DataIntegrationEventData` with
 /// `@length(min: 1, max: 1048576)`, and `$eventGroupId` targets
 /// `DataIntegrationEventGroupId` with `@length(min: 1, max: 255)`.
-const MAX_RESULTS_MIN: i64 = 0;
+///
+/// The instances listing's page-size minimum is the one the SERVICE requires rather than the
+/// zero that shape publishes: a page of none is not a page.
+const MAX_RESULTS_MIN: i64 = 1;
 const MAX_RESULTS_MAX: i64 = 20;
 const DATA_MAX_LENGTH: usize = 1_048_576;
 const EVENT_GROUP_ID_MIN_LENGTH: usize = 1;
@@ -65,8 +68,12 @@ const SMALLEST_REPORTING_PAGE: i64 = 1;
 /// (`smithy_query(query="shape", shape="InstanceMaxResults,DataLakeNamespaceMaxResults,DataLakeDatasetMaxResults,DataIntegrationFlowMaxResults,DataIntegrationFlowExecutionMaxResults,DataIntegrationEventMaxResults", model_path="services/service-com-amazonaws-supplychain-galaxypublicapigateway/smithy-model/com-amazonaws-supplychain-galaxypublicapigateway.json")`).
 /// Three of the six declare zero and three declare one; every one of them declares twenty as
 /// its maximum ([`MAX_RESULTS_MAX`]).
+///
+/// The INSTANCES listing is the one member whose published floor the service does not hold to:
+/// its validator refuses a page of none, naming ONE, so that is the bound its refusal quotes
+/// ([`MAX_RESULTS_MIN`]).
 const MODELLED_PAGE_SIZE_MINIMA: &[(&str, i64)] = &[
-    ("ListInstances", 0),
+    ("ListInstances", MAX_RESULTS_MIN),
     ("ListDataLakeNamespaces", 1),
     ("ListDataLakeDatasets", 0),
     ("ListDataIntegrationFlows", 0),
@@ -74,7 +81,7 @@ const MODELLED_PAGE_SIZE_MINIMA: &[(&str, i64)] = &[
     ("ListDataIntegrationEvents", 1),
 ];
 
-/// The minimum `listing`'s own page-size shape declares ([`MODELLED_PAGE_SIZE_MINIMA`]).
+/// The minimum page `listing` serves ([`MODELLED_PAGE_SIZE_MINIMA`]).
 fn modelled_page_size_minimum(listing: &str) -> i64 {
     MODELLED_PAGE_SIZE_MINIMA
         .iter()
@@ -341,8 +348,8 @@ async fn a_constraint_refusal_names_the_member_and_the_requirement_only() {
             "4096".to_string(),
         ),
         (
-            // The clause quotes the bound the member's own shape declares, which for
-            // `InstanceMaxResults` is zero.
+            // The clause quotes the bound the service holds this member to, which for the
+            // instances listing is one: a page of none is not a page.
             "a @range minimum, one below the modelled bound",
             emulator
                 .send("GET", &format!("/api/instance?maxResults={}", MAX_RESULTS_MIN - 1), None)

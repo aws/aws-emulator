@@ -414,7 +414,8 @@ fn modelled_page_size_range(model: &Value, request_shape: &str) -> (i64, i64) {
 }
 
 /// RULE (3): a page size is held to the `@range` the listing's own member declares, both ends
-/// inclusive, and a refusal quotes that member's own bound.
+/// inclusive, and a refusal quotes that member's own bound — the instances listing's minimum
+/// being the one the service requires, since a page of none is not a page.
 ///
 /// The bounds come from the Smithy model ON DISK rather than from a number written here, so a
 /// listing whose member declares another range is held to THAT range; the rows are every
@@ -430,7 +431,13 @@ async fn every_listing_holds_its_page_size_to_its_own_members_declared_range() {
     let instance_id = emulator.given_instance().await;
 
     for (operation, request_shape, uri) in PAGINATED_LISTINGS {
-        let (minimum, maximum) = modelled_page_size_range(&model, request_shape);
+        let (declared_minimum, maximum) = modelled_page_size_range(&model, request_shape);
+        // The one bound the service does not take from the shape: the instances listing serves
+        // no page of none, so its minimum is one however low its shape's `@range` reaches.
+        let minimum = match *operation == "ListInstances" {
+            true => declared_minimum.max(1),
+            false => declared_minimum,
+        };
         let path = uri.replace("{instance}", &instance_id);
 
         // Inside the range, at both ends: served, never refused at a bound the member admits.

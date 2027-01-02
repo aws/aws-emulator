@@ -504,10 +504,9 @@ async fn invoke(router: &MultiServiceRouter, model_id: &str, body: String, case:
 
 /// RULE: the generation cap bounds the turn under every name the invoked family's request
 /// format publishes for it — the generated tokens never exceed it — and the family's
-/// length stop reason is reported exactly when the cap is what ended generation: the cap
-/// was spent down to its last token with more of the completion left to say. A cap the
-/// turn left room in, a cap the whole completion fits inside, or no cap at all leaves the
-/// turn reported as finished.
+/// length stop reason is reported exactly when the cap is what ended generation: a cap too
+/// small for even the shortest completion, spent down to its last token. Every larger cap
+/// is one the turn is composed to fit, so it is reported as finished, as is no cap at all.
 #[tokio::test]
 async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() {
     let router = emulator();
@@ -566,12 +565,12 @@ async fn the_generation_cap_is_honoured_under_every_name_its_family_publishes() 
                 "case {case:?}: expected at most {cap} generated tokens, got {output} in \
                  {served}"
             );
-            // Generation ran into the ceiling only where the ceiling is what ended it:
-            // the whole completion does not fit inside the cap AND the turn spent that
-            // cap down to its last token. A cap the turn left room in stopped nothing,
-            // and a cap the whole completion fits inside is answered with the whole of
+            // Generation ran into the ceiling only where the ceiling is what ended it: a
+            // cap below the shortest completion this emulator serves, which leaves no room
+            // for a turn at all. Every larger cap is one the completion was composed to
+            // fit, and a cap the whole completion fits inside is answered with the whole of
             // it.
-            let expected = match cap < whole && output == cap {
+            let expected = match cap < floor {
                 true => row.length_stop,
                 false => row.finished_stop,
             };

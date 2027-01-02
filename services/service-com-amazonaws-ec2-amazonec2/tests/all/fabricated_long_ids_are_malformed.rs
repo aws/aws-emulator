@@ -7,11 +7,18 @@
 //!
 //! The rule under test: EC2 hands out a long-format resource id as an OBFUSCATED identifier and
 //! DECODES it before it resolves anything, so a value that is merely spelled in that form —
-//! `<prefix>-` and seventeen hexadecimal digits — but carries an identifier the service never
-//! issued names no resource it could ever have held. It is refused BEFORE any lookup, with the
-//! malformed class of the operation that was asked, rather than reported as a resource that
-//! does not exist: a client treats "not found" as "it existed and is gone, or may yet appear"
-//! and polls or branches on it, while the malformed class is a permanent caller error.
+//! `<prefix>-` and seventeen hexadecimal digits — but carries an identifier the service could
+//! never have reached names no resource it could ever have held. It is refused BEFORE any
+//! lookup, with the malformed class of the operation that was asked, rather than reported as a
+//! resource that does not exist: a client treats "not found" as "it existed and is gone, or may
+//! yet appear" and polls or branches on it, while the malformed class is a permanent caller
+//! error.
+//!
+//! WHICH identifiers those are is a fact of the operation, recorded with it: an operation
+//! recorded refusing one only above the run its mints have REACHED screens in that direction
+//! alone, while the report of the account's images — recorded answering `InvalidAMIID.NotFound`
+//! for a well-formed id above those runs — screens BELOW them, the direction no mint can ever
+//! reach ([`crate::describe_images`] carries that half).
 //!
 //! The NOT-FOUND half stays reachable, and the rows prove it: the retired SHORT form carries no
 //! identifier to decode, so an id in it that names nothing is still reported absent, and so is
@@ -107,13 +114,15 @@ async fn a_fabricated_long_form_id_is_refused_before_any_lookup() {
                 .to_string(),
         },
         // Another fabricated value per operation, so no row is the one recorded id: the
-        // documentation-shaped identifier on every kind, and the near-neighbour of nothing.
+        // documentation-shaped identifier on every kind this service screens in that
+        // direction, and the near-neighbour of nothing.
         Row {
-            case: "a describe of an AMI id of the documentation shape".to_string(),
+            case: "a describe of an AMI id one below every run this service allots from"
+                .to_string(),
             action: "DescribeImages",
-            params: indexed("ImageId", &["ami-0123456789abcdef0"]),
+            params: indexed("ImageId", &["ami-00000000000000001"]),
             code: "InvalidAMIID.Malformed",
-            message: "Invalid id: \"ami-0123456789abcdef0\"".to_string(),
+            message: "Invalid id: \"ami-00000000000000001\"".to_string(),
         },
         Row {
             case: "a read of an attribute of an instance id of that same shape".to_string(),
@@ -152,6 +161,16 @@ async fn a_fabricated_long_form_id_is_refused_before_any_lookup() {
             params: vec![p("VolumeId", &withdrawn)],
             code: "InvalidVolume.NotFound",
             message: format!("The volume '{withdrawn}' does not exist."),
+        },
+        // … and the other direction of the split: an AMI id of the documentation shape sits
+        // ABOVE the runs this service's mints have reached, which the report of the account's
+        // images leaves to the lookup and answers as an image that is not there.
+        Row {
+            case: "a describe of an AMI id above every run this service has reached".to_string(),
+            action: "DescribeImages",
+            params: indexed("ImageId", &["ami-0123456789abcdef0"]),
+            code: "InvalidAMIID.NotFound",
+            message: "The image id '[ami-0123456789abcdef0]' does not exist".to_string(),
         },
     ];
 

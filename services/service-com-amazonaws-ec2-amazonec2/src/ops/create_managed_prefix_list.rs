@@ -139,7 +139,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        use crate::ops::modify_managed_prefix_list::managed_prefix_list_entries::read_entries;
+        use crate::ops::modify_managed_prefix_list::managed_prefix_list_entries::{
+            FamilyDeclaredBy, read_entries,
+        };
         use crate::state;
 
         // "The tags to apply to the prefix list during creation"
@@ -231,6 +233,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let entries = read_entries(
             input.entries.as_deref().unwrap_or_default(),
             &input.address_family,
+            // This request carries BOTH the family and the entries, so a block of the other
+            // IP version is two members that cannot be used together.
+            FamilyDeclaredBy::ThisRequest,
         )?;
         // A prefix list cannot be created already past its own ceiling: `MaxEntries` is the
         // most entries it may hold, the ones it is created with included.

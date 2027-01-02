@@ -6,18 +6,22 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! ## `instanceStateFilter` is kept off the boundary walk
+//! ## `instanceStateFilter` and `maxResults` are kept off the boundary walk
 //!
-//! The input below declares `skip_validation = ["instanceStateFilter"]`, so neither the
-//! modelled value set of the states it filters on nor the `@length` of the list carrying them
-//! is captured onto its schema, and the framework's constraint walk does not apply them. The
-//! constraint is UNCHANGED in kind and in timing — the member is still judged before any
-//! handler runs, in the same envelope, at the same member path — only the value SET is the one
-//! this service publishes rather than the one its model declares, which is wider by a state
-//! the model omits. What holds the restatement to the model, and which member is held to which
-//! set, is [`crate::service::validation::published_value_sets`]; `maxResults` keeps its traits
-//! and is still refused at the boundary, this listing addressing no instance to authorize
-//! first.
+//! The input below declares `skip_validation = ["instanceStateFilter", "maxResults"]`, so
+//! neither the modelled value set of the states it filters on nor the `@length` of the list
+//! carrying them is captured onto its schema, and the framework's constraint walk does not
+//! apply them. The constraint is UNCHANGED in kind and in timing — the member is still judged
+//! before anything is read, in the same envelope, at the same member path — only the value SET
+//! is the one this service publishes rather than the one its model declares, which is wider by
+//! a state the model omits. What holds the restatement to the model, and which member is held
+//! to which set, is [`crate::service::validation::published_value_sets`].
+//!
+//! `maxResults` is held back for the same kind of reason: the shape it targets publishes a
+//! `@range` minimum of zero, and the service's own validator refuses a page of none, naming
+//! ONE as the value the member must be at least
+//! ([`crate::service::validation::SMALLEST_INSTANCES_PAGE`]). The handler states that bound at
+//! the same member path, in the same envelope, before it reads anything.
 #![allow(unused_imports)]
 
 use super::*;
@@ -26,7 +30,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-supplychain-galaxypubli
 
 #[smithy_macros::smithy(
     shape = "com.amazonaws.supplychain#ListInstancesRequest",
-    skip_validation = ["instanceStateFilter"]
+    skip_validation = ["instanceStateFilter", "maxResults"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListInstancesInput {

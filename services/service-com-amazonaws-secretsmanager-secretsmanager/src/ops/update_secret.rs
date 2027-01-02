@@ -10,11 +10,17 @@
 //! key KMS will not encrypt with makes this update `EncryptionFailure`, and changes
 //! nothing.
 //!
-//! A call that names another `KmsKeyId` re-points the SECRET and nothing else: every
-//! version already stored stays sealed under — and goes on reporting — the key it was
-//! written with, so such a call decrypts and re-encrypts nothing and asks nothing of
-//! the key the secret came from. It does ask the key it NAMES whether that key will
-//! encrypt, since every version stored from then on is stored under it. A call
+//! A call that names another `KmsKeyId` points the secret at "the KMS key that Secrets
+//! Manager uses to encrypt new secret versions as well as any existing versions with the
+//! staging labels `AWSCURRENT`, `AWSPENDING`, or `AWSPREVIOUS`"
+//! (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model), so those versions are
+//! re-wrapped in place: each is opened under the key holding it and sealed again under the
+//! key this call names, and goes on to report that key. A version carrying none of the
+//! three labels is deprecated and stays where it is. "If you don't have `kms:Encrypt`
+//! permission to the new key, Secrets Manager does not re-encrypt existing secret versions
+//! with the new key" (same member), so a re-wrap the keys refuse leaves that version where
+//! it is rather than refusing the update. The key the call NAMES is asked whether it will
+//! encrypt either way, since every version stored from then on is stored under it. A call
 //! carrying neither a value nor another key encrypts nothing and is not affected by
 //! any key's state.
 //!
@@ -391,7 +397,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What this update is refused for, and the key the new value is to be
         // stored under, decided under the store's guard; sealing that value is a
         // call to KMS, which cannot be made while the guard is held.
-        let (target, changes_key) = {
+        let (target, changes_key, to_rewrap) = {
             let mut store = state.lock();
             let now = ::std::time::SystemTime::now();
             // The permanent removal the clock has already made due, materialised
@@ -417,7 +423,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let changes_key = store.get(&region, &input.secret_id).is_some_and(|secret| {
                 moves_to_another_key(secret.kms_key_id.as_deref(), target.kms_key_id.as_deref())
             });
-            (target, changes_key)
+            // The versions this call re-wraps: the ones the key member names — those
+            // "with the staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS" — copied
+            // out here, because opening and sealing them are KMS calls the store's guard
+            // cannot be held across.
+            let to_rewrap = match changes_key {
+                false => Vec::new(),
+                true => store
+                    .get(&region, &input.secret_id)
+                    .map(rewrapped_versions)
+                    .unwrap_or_default(),
+            };
+            (target, changes_key, to_rewrap)
         };
 
         // "The ARN, key ID, or alias of the KMS key that Secrets Manager uses to
@@ -489,6 +506,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The versions the key member names, each opened under the key holding it and
+        // sealed again under the key this call points the secret at — the re-wrap that
+        // makes the key change reach "any existing versions with the staging labels
+        // AWSCURRENT, AWSPENDING, or AWSPREVIOUS" (`UpdateSecretRequest$KmsKeyId`). It is
+        // done here, with no guard held, because each step is a KMS call. A version the
+        // keys refuse to open or to seal stays where it is — "if you don't have
+        // kms:Encrypt permission to the new key, Secrets Manager does not re-encrypt
+        // existing secret versions with the new key" (same member) — so a refusal leaves
+        // that version readable under the key it was written with rather than refusing
+        // this update.
+        let mut rewrapped: Vec<Rewrapped> = Vec::new();
+        for held in &to_rewrap {
+            let context =
+                crate::state::envelope::ValueContext::new(&target.arn, &held.version_id);
+            let Ok(opened) = crate::state::envelope::open(
+                &*self.engine,
+                ctx,
+                &region,
+                None,
+                &context,
+                &held.value,
+            )
+            .await
+            else {
+                continue;
+            };
+            let Ok(resealed) = crate::state::envelope::seal(
+                &*self.engine,
+                ctx,
+                &region,
+                target.kms_key_id.as_deref(),
+                &context,
+                &opened,
+            )
+            .await
+            else {
+                continue;
+            };
+            rewrapped.push(Rewrapped {
+                version_id: held.version_id.clone(),
+                opened,
+                value: resealed,
+            });
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The guard was released while the value was sealed, so every refusal is
@@ -520,9 +582,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             secret.description = input.description.clone().filter(|text| !text.is_empty());
         }
         // The key the secret is pointed at is the secret's own: it is the key every
-        // version stored from now on is encrypted under, and it leaves the versions
-        // already stored exactly as they are — each still sealed under, and still
-        // reporting, the key the write that stored it named.
+        // version stored from now on is encrypted under, and the key the versions the
+        // staging labels name are re-wrapped onto below. A version no reserved label
+        // names is left exactly as it is — still sealed under, and still reporting, the
+        // key the write that stored it named.
         if input.kms_key_id.is_some() {
             secret.kms_key_id = target.kms_key_id.clone();
         }
@@ -557,6 +620,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // Each re-wrapped version takes the envelope sealed above and the key it is now
+        // held under, so `ListSecretVersionIds` reports the key holding it and a read of
+        // it is authorized against that key. A version whose value changed while the
+        // guard was released — a concurrent write of the same version id — keeps what
+        // that write stored: the envelope sealed here is of a value the version no longer
+        // holds.
+        for rewrap in rewrapped {
+            let Some(version) = secret
+                .versions
+                .iter_mut()
+                .find(|version| version.version_id == rewrap.version_id)
+            else {
+                continue;
+            };
+            if !version.value.holds(&rewrap.opened) {
+                continue;
+            }
+            version.value = rewrap.value;
+            version.kms_key_id = target.kms_key_id.clone();
+        }
+
         Ok(UpdateSecretOutput {
             arn: Some(secret.arn.clone()),
             name: Some(secret.name.clone()),
@@ -575,6 +659,49 @@ struct Target {
     arn: String,
     kms_key_id: Option<String>,
     replay: bool,
+}
+
+/// One version a key change re-wraps, as the store held it when the change was resolved:
+/// its id and the envelope to open.
+struct HeldVersion {
+    version_id: String,
+    value: crate::state::envelope::StoredValue,
+}
+
+/// One version re-wrapped under the key this call names: its id, the value that was
+/// opened — which is what says the stored version is still the one that was re-wrapped —
+/// and the envelope to store in its place.
+struct Rewrapped {
+    version_id: String,
+    opened: crate::state::envelope::SecretValue,
+    value: crate::state::envelope::StoredValue,
+}
+
+/// The versions a change of the secret's key re-wraps: "any existing versions with the
+/// staging labels `AWSCURRENT`, `AWSPENDING`, or `AWSPREVIOUS`"
+/// (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model).
+///
+/// A version carrying none of those three is deprecated — it is no longer reachable by a
+/// staging label — and the key change leaves it sealed under, and reporting, the key that
+/// holds it.
+fn rewrapped_versions(secret: &crate::state::Secret) -> Vec<HeldVersion> {
+    secret
+        .versions
+        .iter()
+        .filter(|version| {
+            [
+                crate::state::STAGE_CURRENT,
+                crate::state::STAGE_PENDING,
+                crate::state::STAGE_PREVIOUS,
+            ]
+            .iter()
+            .any(|stage| version.has_stage(stage))
+        })
+        .map(|version| HeldVersion {
+            version_id: version.version_id.clone(),
+            value: version.value.clone(),
+        })
+        .collect()
 }
 
 /// Every refusal this update is subject to, decided against the secret the store

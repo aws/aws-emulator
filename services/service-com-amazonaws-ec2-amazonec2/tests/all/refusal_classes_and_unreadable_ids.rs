@@ -129,9 +129,8 @@ type InstanceIdRow = (&'static str, String, &'static str, &'static str);
 
 /// RULE 1: a long-form id whose identifier this service spent on another kind of resource is
 /// no id of the kind the member declares — that kind's malformed class, before any lookup —
-/// while the retired short form is reported as a resource that is not there; an identifier it
-/// has issued to nothing is looked up by the operations that read the printed form and
-/// malformed for the ones that DECODE it first.
+/// while the retired short form is reported as a resource that is not there; an identifier
+/// the mint has issued to nothing but may yet reach is looked up and reported absent.
 #[tokio::test]
 async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_lookup() {
     let (router, engine) = emulator();
@@ -159,10 +158,10 @@ async fn a_long_form_id_the_mint_spent_on_another_kind_is_refused_before_any_loo
             "an AMI id carrying an identifier the mint has not reached".to_string(),
             "DescribeImages",
             indexed("ImageId", &[long_id("ami", never_issued).as_str()]),
-            // The report of this account's images DECODES a long-form id before it resolves
-            // anything, so an identifier outside the runs this service's mints allot from is
-            // no AMI id at all rather than an image that is not there.
-            "InvalidAMIID.Malformed",
+            // An identifier ABOVE the runs this service's mints have reached is one a mint
+            // may yet allot, so the report of this account's images looks it up and answers
+            // as an image that is not there.
+            "InvalidAMIID.NotFound",
         ),
         (
             "the retired short AMI id form, nothing stored under it".to_string(),

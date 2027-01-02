@@ -15,10 +15,10 @@
 //! the Amazon Web Services managed key names no key a caller can act on, so nothing
 //! stands between its reads and its value.
 //!
-//! Pointing a secret at another key re-points the SECRET: the versions it already holds
-//! stay sealed under the key each was written with, so the key a version was written
-//! under goes on deciding every read of that version, and only the versions written from
-//! the change onwards are held under the new key (the tables in
+//! Pointing a secret at another key re-wraps the versions the service's own staging labels
+//! name, so those versions are held under the key the change named and the key they came
+//! from is no longer needed, while a version no such label names stays sealed under the key
+//! that holds it (the tables in
 //! [`crate::secret_key_change_keeps_each_versions_key`] span that rule).
 //!
 //! The rows span what the rule generalises over rather than one recorded request:
@@ -724,11 +724,13 @@ async fn a_secret_on_the_service_managed_key_needs_no_customer_key() {
 }
 
 #[tokio::test]
-async fn a_key_change_holds_the_next_version_under_the_new_key() {
+async fn a_key_change_re_wraps_the_labelled_versions_and_holds_the_next_one_too() {
     // A key change decides the key every version stored FROM THEN ON is encrypted
-    // under, and leaves the versions already stored exactly as they are: each stays
-    // sealed under the key it was written with, and that key goes on deciding its
-    // read.
+    // under, and re-wraps the versions the service's own staging labels name — "any
+    // existing versions with the staging labels AWSCURRENT, AWSPENDING, or AWSPREVIOUS"
+    // (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model) — leaving a
+    // deprecated version sealed under the key it was written with, which goes on
+    // deciding its read.
     //
     // The rows span the key the update names — another customer managed key, and the
     // Amazon Web Services managed key, which the empty string names — and whether the
@@ -813,16 +815,11 @@ async fn a_key_change_holds_the_next_version_under_the_new_key() {
                  AWSPENDING",
                 "case {case:?}: expected the staging-label sentence, got {message:?}"
             );
-            // A value STORED by that same call is stored under the key it named, so
-            // it is held as that key holds a value: sealed under a customer managed
-            // key, and as sent on the key no caller can act on. Without a value of
-            // its own the call stored nothing, and the version `AWSCURRENT` still
-            // names is the one the first key sealed.
-            let current_is_sealed = if carries_a_value {
-                names_a_customer_key
-            } else {
-                true
-            };
+            // A value STORED by that same call is stored under the key it named, and
+            // the version `AWSCURRENT` names without one is that version re-wrapped
+            // under it: either way it is held as that key holds a value — sealed under a
+            // customer managed key, and as sent on the key no caller can act on.
+            let current_is_sealed = names_a_customer_key;
             assert_eq!(
                 emulator.current_version_is_sealed(&name, &case),
                 current_is_sealed,
@@ -830,16 +827,45 @@ async fn a_key_change_holds_the_next_version_under_the_new_key() {
                  managed key wrote it"
             );
 
-            // With the key the secret was pointed AT disabled, every version stored
-            // BEFORE the change still reads back: none of them moved onto it.
+            // With the key the secret was pointed AT disabled, the versions its labels
+            // name are the ones refused — the change re-wrapped them onto it — while the
+            // deprecated version, which no label names, still reads back. Pointed at the
+            // managed key instead, the re-wrap holds them as sent, so no key's state
+            // stands between any of these reads and their values.
             emulator
                 .kms_ok("DisableKey", &json!({"KeyId": second_key.clone()}), &case)
                 .await;
-            for (stored, value) in [
-                (&deprecated_id, &deprecated),
-                (&previous_id, &previous),
-                (&current_id, &current),
-            ] {
+            deprecated.assert_round_trip(
+                &emulator
+                    .sm_ok(
+                        "GetSecretValue",
+                        &json!({"SecretId": name.clone(), "VersionId": deprecated_id.clone()}),
+                        &case,
+                    )
+                    .await,
+                &case,
+            );
+            for (stored, value) in [(&previous_id, &previous), (&current_id, &current)] {
+                if names_a_customer_key {
+                    let (code, message) = emulator
+                        .sm_err(
+                            "GetSecretValue",
+                            &json!({"SecretId": name.clone(), "VersionId": stored.clone()}),
+                            &case,
+                        )
+                        .await;
+                    assert_eq!(
+                        code, "DecryptionFailure",
+                        "case {case:?}: expected the version {stored} to depend on the key it \
+                         was re-wrapped onto, got {code} with {message:?}"
+                    );
+                    assert!(
+                        message.contains(&second_key),
+                        "case {case:?}: expected the relayed refusal to name the key \
+                         {second_key}, got {message:?}"
+                    );
+                    continue;
+                }
                 value.assert_round_trip(
                     &emulator
                         .sm_ok(
@@ -852,26 +878,39 @@ async fn a_key_change_holds_the_next_version_under_the_new_key() {
                 );
             }
 
-            // With the first key disabled instead, those same versions are refused:
-            // that key is the one that holds them, whatever key the secret names now.
+            // With the first key disabled instead, the deprecated version is the refused
+            // one: that key is the one that still holds it, and the labelled versions no
+            // longer need it.
             emulator
                 .kms_ok("EnableKey", &json!({"KeyId": second_key.clone()}), &case)
                 .await;
             emulator
                 .kms_ok("DisableKey", &json!({"KeyId": first_key.clone()}), &case)
                 .await;
-            for stored in [&deprecated_id, &previous_id, &current_id] {
+            for (stored, value) in [(&previous_id, &previous), (&current_id, &current)] {
+                value.assert_round_trip(
+                    &emulator
+                        .sm_ok(
+                            "GetSecretValue",
+                            &json!({"SecretId": name.clone(), "VersionId": stored.clone()}),
+                            &case,
+                        )
+                        .await,
+                    &case,
+                );
+            }
+            {
                 let (code, message) = emulator
                     .sm_err(
                         "GetSecretValue",
-                        &json!({"SecretId": name.clone(), "VersionId": stored.clone()}),
+                        &json!({"SecretId": name.clone(), "VersionId": deprecated_id.clone()}),
                         &case,
                     )
                     .await;
                 assert_eq!(
                     code, "DecryptionFailure",
-                    "case {case:?}: expected the version {stored} to stay under the key it was \
-                     written with, got {code} with {message:?}"
+                    "case {case:?}: expected the deprecated version {deprecated_id} to stay \
+                     under the key it was written with, got {code} with {message:?}"
                 );
                 assert_relays_kms(
                     &message,

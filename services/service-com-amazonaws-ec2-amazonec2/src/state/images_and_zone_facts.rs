@@ -1379,17 +1379,20 @@ pub fn image_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> 
 }
 
 /// Whether this service's id DECODER can READ `id` as an AMI id at all: the printed form
-/// ([`image_id_is_well_formed`]) plus the decode asked against the WHOLE of each run this
-/// store's mints allot from ([`ComAmazonawsEc2Amazonec2State::image_identifier_was_never_allotted`]).
+/// ([`image_id_is_well_formed`]) plus the decode asked against the FLOOR of each run this
+/// store's mints allot from
+/// ([`ComAmazonawsEc2Amazonec2State::image_identifier_is_below_every_run`]).
 ///
-/// Stricter than [`image_id_is_readable`], which asks only whether the runs have REACHED the
-/// identifier and so reads a value below them as one the mint may yet spend. Which of the two
-/// an operation takes is a fact of that operation, recorded by its caller — exactly the split
-/// [`instance_id_reads_as_one`] states for an instance id — and this is the reading of the
-/// REPORT of the account's images, whose own recorded refusal answers
-/// `InvalidAMIID.Malformed` for a hand-written long-form id below those runs.
+/// Different from [`image_id_is_readable`], which asks whether the runs have REACHED the
+/// identifier and so reads a value above them as one this service never issued: this is the
+/// reading of the REPORT of the account's images, whose own recorded refusals answer
+/// `InvalidAMIID.Malformed` for a hand-written long-form id BELOW those runs and
+/// `InvalidAMIID.NotFound` for a well-formed one above them — an identifier a mint may yet
+/// reach names an image that is not there rather than a value the service cannot read.
+/// Which of the two an operation takes is a fact of that operation, recorded by its caller —
+/// exactly the split [`instance_id_reads_as_one`] states for an instance id.
 pub fn image_id_decodes_as_one(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
-    image_id_is_well_formed(id) && !store.image_identifier_was_never_allotted(id)
+    image_id_is_well_formed(id) && !store.image_identifier_is_below_every_run(id)
 }
 
 /// The id prefix of an Amazon Machine Image, as every reading of an AMI id here spells it.
@@ -2762,26 +2765,23 @@ impl ComAmazonawsEc2Amazonec2State {
         !counted && !minted
     }
 
-    /// Whether `id` carries a LONG-form identifier NO MINT of this store could have ALLOTTED —
-    /// [`Self::image_identifier_was_never_issued`] asked against both ENDS of each run rather
-    /// than against their tops alone.
+    /// Whether `id` carries a LONG-form identifier BELOW every run this store's mints allot
+    /// from — a value no mint of this service could ever have reached.
     ///
-    /// The two runs this store's mints allot from start high in the identifier space and climb
-    /// ([`ComAmazonawsEc2Amazonec2State::allotted_long_identifier_is_in_the_run`], and the AMI
-    /// mint's own from [`FIRST_IMAGE_IDENTIFIER`]), so an identifier BELOW them was issued to
-    /// nothing just as surely as one above them: the `ami-0000000000000000f` and
-    /// `ami-00000000000000001` shapes a hand-written probe reaches for name no AMI this service
-    /// could ever have held. An id the store HOLDS an image under, holds a recycled image under,
-    /// or REMEMBERS having spent on an AMI is one it issued whatever the runs look like now, so
-    /// those are read first, and the retired SHORT form carries no identifier to decode.
-    ///
-    /// This is the reading of the operations whose OWN recorded refusals answer
-    /// `InvalidAMIID.Malformed` for such a value — the report of the account's images
-    /// (`ec2.op-contract-describe-images`) — and not of every AMI id reader: the operations that
-    /// merely REFERENCE an AMI from another resource's request keep
-    /// [`Self::image_identifier_was_never_issued`], whose ceiling-only reading reports a value
-    /// the mint may yet reach as an image that is not there.
-    pub fn image_identifier_was_never_allotted(&self, id: &str) -> bool {
+    /// [`Self::image_identifier_was_never_issued`] asked in the other direction: the two runs
+    /// this store's mints allot from start high in the identifier space and climb
+    /// ([`ComAmazonawsEc2Amazonec2State::allotted_long_identifier_is_below_the_run`], and the
+    /// AMI mint's own from [`FIRST_IMAGE_IDENTIFIER`]), so an identifier below BOTH of them
+    /// was issued to nothing at all and decodes to no AMI: the `ami-0000000000000000f` and
+    /// `ami-00000000000000001` shapes a hand-written probe reaches for name no AMI this
+    /// service could ever have held. One ABOVE the runs is the conservative case \u2014 a mint may
+    /// yet reach it \u2014 so it is looked up and a value no image carries is reported ABSENT,
+    /// which is what the report of this account's images was recorded answering for a
+    /// well-formed id of that shape. An id the store HOLDS an image under, holds a recycled
+    /// image under, or REMEMBERS having spent on an AMI is one it issued whatever the runs
+    /// look like now, so those are read first, and the retired SHORT form carries no
+    /// identifier to decode.
+    pub fn image_identifier_is_below_every_run(&self, id: &str) -> bool {
         if self.images.contains_key(id) || self.images_in_recycle_bin.contains_key(id) {
             return false;
         }
@@ -2793,10 +2793,8 @@ impl ComAmazonawsEc2Amazonec2State {
         {
             return false;
         }
-        let counted = self.allotted_long_identifier_is_in_the_run(identifier);
-        let minted = identifier >= u128::from(FIRST_IMAGE_IDENTIFIER)
-            && identifier <= u128::from(self.image_identifier_block_top());
-        !counted && !minted
+        self.allotted_long_identifier_is_below_the_run(identifier)
+            && identifier < u128::from(FIRST_IMAGE_IDENTIFIER)
     }
 
     /// Whether `image_id` is a long-form id whose identifier names a resource this service

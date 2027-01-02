@@ -1336,9 +1336,9 @@ async fn image_ids_narrow_the_report_to_the_ids_named() {
 
 /// An `ImageIds` entry the account can see no image for is refused: `InvalidAMIID.Malformed`
 /// for something this report cannot read as an AMI id — a value that is not one at all, and a
-/// long-form identifier no mint of this service could have allotted — and
-/// `InvalidAMIID.NotFound` for a readable id no visible image has, even alongside ids that do
-/// exist.
+/// long-form identifier below every run this service's mints allot from — and
+/// `InvalidAMIID.NotFound` for a readable id no visible image has, a well-formed long-form id
+/// above those runs included, even alongside ids that do exist.
 #[tokio::test]
 async fn an_image_id_that_names_no_visible_image_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
@@ -1350,9 +1350,15 @@ async fn an_image_id_that_names_no_visible_image_is_refused() {
 
     let not_found: Vec<Vec<String>> = vec![
         vec!["ami-0abc1234".to_string()],
+        // A well-formed long-form id ABOVE the runs this service's mints have reached: one a
+        // mint may yet allot, so it names an image that is not there.
+        vec!["ami-0fedcba9876543210".to_string()],
+        vec!["ami-0ffffffffffffffff".to_string()],
         vec![invisible.clone()],
         vec![known.clone(), invisible.clone()],
         vec![invisible.clone(), known.clone()],
+        // A list holding one absent id is refused WHOLE, whichever position it is in.
+        vec![known.clone(), "ami-0fedcba9876543210".to_string()],
     ];
     for ids in not_found {
         let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -1374,16 +1380,15 @@ async fn an_image_id_that_names_no_visible_image_is_refused() {
     }
 
     // Rows: another resource's id, an id with a non-hex digit, one with the wrong number
-    // of digits, an uppercase suffix, free text, and the long-form identifiers no mint of this
-    // service could have allotted — above the runs it allots from and below them — which this
-    // report's own decode cannot read back to any AMI.
+    // of digits, an uppercase suffix, free text, and the long-form identifier BELOW every run
+    // this service allots from, which this report's own decode cannot read back to any AMI.
     let malformed = [
         "i-0123456789abcdef0",
         "ami-0123456789abcdefg",
         "ami-0123456",
         "ami-0123456789ABCDEF0",
         "not-an-ami",
-        "ami-0ffffffffffffffff",
+        "ami-00000000000000001",
         "ami-0000000000000000f",
     ];
     for id in malformed {
