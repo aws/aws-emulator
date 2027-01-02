@@ -790,6 +790,36 @@ pub fn read_conditions() -> Vec<(String, String)> {
     ObjectWriteContext::default().conditions()
 }
 
+/// The condition keys a call ANOTHER SERVICE makes over one of this service's buckets FOR a
+/// caller answers ([`performed_call_conditions`]): the transport alone.
+///
+/// Such a call is not a request this service is serving, so nothing of the connection it arrived
+/// on or the credential it presented is known about it and a clause over any other key stays
+/// undecided there — the same fail-closed reading
+/// [`OBJECT_WRITE_CONDITION_KEYS`] records for the object write the same kind of caller makes.
+/// The transport it DOES know, because this emulator serves every endpoint over TLS.
+pub const PERFORMED_CALL_CONDITION_KEYS: &[&str] = &[SECURE_TRANSPORT_KEY];
+
+/// The condition context of a call another service makes over one of this service's buckets FOR
+/// a caller — the read of where a bucket resides that verifies a destination, say.
+///
+/// One pair: the transport. Every endpoint of this emulator is served over TLS, so
+/// "whether the request was sent using SSL" is answered `true` for such a call exactly as it is
+/// for a request arriving here directly ([`SECURE_TRANSPORT_KEY`]) — which is what makes the
+/// guardrail a destination bucket routinely carries, a `Deny` of `s3:*` whenever that key is
+/// `false`, leave such a call alone instead of refusing it.
+///
+/// Nothing else is stated, because nothing else is known about a call this service is not the
+/// one serving: no `Referer` travels on it and it arrived on no connection of this service's,
+/// so every other clause keeps its fail-closed reading.
+#[must_use]
+pub fn performed_call_conditions() -> Vec<(String, String)> {
+    vec![(
+        SECURE_TRANSPORT_KEY.to_string(),
+        SECURE_TRANSPORT_VALUE.to_string(),
+    )]
+}
+
 /// The same, for a call ADDRESSING one version of an object: the keys every request answers,
 /// plus the version the request named ([`VERSION_ID_KEY`]).
 ///

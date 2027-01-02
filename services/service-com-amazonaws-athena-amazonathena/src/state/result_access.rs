@@ -29,7 +29,9 @@
 //!    WHERE THAT BUCKET RESIDES ([`verification_refusal`]) has nothing Athena could verify
 //!    the location with: the submission is refused with the same sentence every failed
 //!    verification answers ([`unverifiable_output_bucket`]), before any bucket is claimed for
-//!    the account and before any execution is minted.
+//!    the account and before any execution is minted. That call is made over an encrypted
+//!    transport like every other this emulator serves, so a destination whose policy denies
+//!    UNENCRYPTED access denies nothing here ([`verification_refusal`]).
 //! 4. **The caller has to be allowed to write it.** The object write is made with the
 //!    CALLER's permissions, so it is decided by exactly the two documents Amazon S3 would
 //!    decide it by: the identity-based policies in force on the caller, and the bucket's own
@@ -187,9 +189,14 @@ pub fn unverifiable_output_bucket(bucket: &str) -> String {
 /// it could not verify or create that bucket — it learns nothing else from a call it was not
 /// allowed to make — so, unlike the result write, the two halves are not worded apart here.
 ///
-/// The call carries no request member a policy is written over and answers no condition key of
-/// its own, so it publishes none: a clause over any key leaves its statement undecided, which
-/// grants nothing and denies nothing.
+/// The call carries no request member a policy is written over, but it does answer the one key
+/// every request answers: the TRANSPORT. This emulator serves every endpoint over TLS and that
+/// call is no exception, so the key saying whether a request was sent using SSL carries `true`
+/// for it ([`s3_service::authorization::performed_call_conditions`]) and a clause over that key
+/// is decided against that value — which is what leaves the guardrail a destination bucket
+/// routinely carries, a `Deny` whenever the transport is NOT encrypted, out of this decision
+/// instead of refusing every verification. A clause over any OTHER key leaves its statement
+/// undecided, which grants nothing and denies nothing.
 ///
 /// `None` for an engine carrying no object store at all, for the reason
 /// [`verified_output_bucket`] reports nothing there: a submission is not refused for what this
@@ -214,8 +221,8 @@ pub fn verification_refusal<Eng: Send + Sync + 'static>(
         &super::authorization::PerformedCall {
             action: OUTPUT_BUCKET_VERIFY_ACTION,
             resource: &s3_state::bucket_arn(bucket),
-            conditions: &[],
-            published: &[],
+            conditions: &s3_service::authorization::performed_call_conditions(),
+            published: s3_service::authorization::PERFORMED_CALL_CONDITION_KEYS,
         },
     )
     .map(|_| unverifiable_output_bucket(bucket))
