@@ -35,8 +35,15 @@ const REGION: &str = "us-east-1";
 /// The hub every seeded case addresses.
 const HUB: &str = "artifact-hub";
 
-/// A `HubContentType` member (`smithy_query(query="shape",shape="HubContentType")`).
+/// The `HubContentType` member the published catalogue's own content carries
+/// (`smithy_query(query="shape",shape="HubContentType")`), and so the one type a request
+/// naming the published hub addresses.
 const MODEL: &str = "Model";
+
+/// The `HubContentType` a hub of the ACCOUNT holds a published model as, which is the one
+/// type a request naming a private hub addresses
+/// (`state::presigned_urls_address_servable_content`).
+const CONTENT_TYPE: &str = "ModelReference";
 
 /// The `HubContentVersion` every seeded content is held at.
 const VERSION: &str = "1.0.0";
@@ -113,15 +120,15 @@ fn seed(emulator: &Emulator, hub: &str, contents: &[(&str, String)]) {
         store.hub_contents.insert(
             HubContentKey {
                 hub_name: hub.to_string(),
-                hub_content_type: MODEL.to_string(),
+                hub_content_type: CONTENT_TYPE.to_string(),
                 hub_content_name: (*name).to_string(),
                 version: state::version_key(VERSION),
                 version_text: VERSION.to_string(),
             },
             HubContent {
                 name: (*name).to_string(),
-                arn: state::hub_content_arn(REGION, hub, MODEL, name, VERSION),
-                content_type: MODEL.to_string(),
+                arn: state::hub_content_arn(REGION, hub, CONTENT_TYPE, name, VERSION),
+                content_type: CONTENT_TYPE.to_string(),
                 version: VERSION.to_string(),
                 document_schema_version: VERSION.to_string(),
                 display_name: Some(format!("{name} display")),
@@ -153,7 +160,7 @@ fn seed(emulator: &Emulator, hub: &str, contents: &[(&str, String)]) {
 fn request(content: &str, extra: Value) -> Value {
     let mut body = json!({
         "HubName": HUB,
-        "HubContentType": MODEL,
+        "HubContentType": CONTENT_TYPE,
         "HubContentName": content,
     });
     for (member, value) in extra.as_object().expect("an object of extra members") {
@@ -437,8 +444,10 @@ async fn walking_the_token_hands_out_every_file_exactly_once() {
 }
 
 /// RULE: content the account does not hold serves no URL — the hub, the content name, the
-/// content type and the version all have to name a version the store holds, and the fact is
-/// stated in the class this service's hub family states an absent resource in.
+/// content type and the version all have to name a version the store holds. An absent HUB is
+/// stated in the class this service's hub family states an absent resource in; hub content
+/// that is not there is stated as a refusal of the request, naming the content by the fully
+/// qualified hub-content ARN the request addresses.
 #[tokio::test]
 async fn content_the_account_does_not_hold_serves_no_url() {
     let emulator = Emulator::new();
@@ -451,44 +460,72 @@ async fn content_the_account_does_not_hold_serves_no_url() {
         )],
     );
 
-    // Rows differ along WHICH part of the address names nothing.
-    let cases: [(&str, Value, String); 4] = [
+    // Rows differ along WHICH part of the address names nothing, and along the owner of the
+    // hub named: a hub of this account and the catalogue Amazon Web Services publishes, whose
+    // content is ARN'd under the literal `aws` rather than under an account id.
+    let cases: [(&str, Value, &str, String); 5] = [
         (
             "a hub the account does not hold",
             json!({
                 "HubName": "no-such-hub",
-                "HubContentType": MODEL,
+                "HubContentType": CONTENT_TYPE,
                 "HubContentName": "held-model",
             }),
+            "ResourceNotFound",
             state::hub_not_found("no-such-hub"),
         ),
         (
             "a content the hub does not hold",
             request("no-such-content", json!({})),
-            state::hub_content_not_found("no-such-content"),
-        ),
-        (
-            "a content held under another type",
-            json!({
-                "HubName": HUB,
-                "HubContentType": "Notebook",
-                "HubContentName": "held-model",
-            }),
-            state::hub_content_not_found("held-model"),
+            "ValidationException",
+            state::hub_content_not_found(&format!(
+                "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{HUB}/{CONTENT_TYPE}/\
+                 no-such-content"
+            )),
         ),
         (
             "a version the hub does not hold",
             request("held-model", json!({ "HubContentVersion": "9.9.9" })),
-            state::hub_content_not_found("held-model"),
+            "ValidationException",
+            state::hub_content_not_found(&format!(
+                "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{HUB}/{CONTENT_TYPE}/held-model"
+            )),
+        ),
+        (
+            "the hub addressed by its ARN",
+            json!({
+                "HubName": state::resource_arn(REGION, state::HUB_KIND, HUB),
+                "HubContentType": CONTENT_TYPE,
+                "HubContentName": "no-such-content",
+            }),
+            "ValidationException",
+            state::hub_content_not_found(&format!(
+                "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/{HUB}/{CONTENT_TYPE}/\
+                 no-such-content"
+            )),
+        ),
+        (
+            "content the published catalogue does not publish",
+            json!({
+                "HubName": state::PUBLIC_HUB_NAME,
+                "HubContentType": MODEL,
+                "HubContentName": "definitely-nonexistent-probe-model",
+            }),
+            "ValidationException",
+            state::hub_content_not_found(&format!(
+                "arn:aws:sagemaker:{REGION}:aws:hub-content/{}/{MODEL}/\
+                 definitely-nonexistent-probe-model",
+                state::PUBLIC_HUB_NAME
+            )),
         ),
     ];
-    for (case, body, expected) in cases {
+    for (case, body, code, expected) in cases {
         let (status, answered) = emulator
             .call("CreateHubContentPresignedUrls", &body)
             .await;
         assert_eq!(
             (status, error_code(&answered).as_str()),
-            (400, "ResourceNotFound"),
+            (400, code),
             "case {case:?}: got {answered:?}"
         );
         assert_eq!(
@@ -497,6 +534,117 @@ async fn content_the_account_does_not_hold_serves_no_url() {
             "case {case:?}: got {answered:?}"
         );
     }
+}
+
+/// RULE: only two addressings name content this operation serves — the hub Amazon Web Services
+/// publishes at `Model`, and a hub of the account at `ModelReference` — and any other pairing
+/// of `HubName` and `HubContentType` is refused as a refusal of the request, before either the
+/// hub or the content is resolved.
+#[tokio::test]
+async fn only_the_two_served_hub_and_content_type_pairings_are_addressed() {
+    let emulator = Emulator::new();
+    seed(
+        &emulator,
+        HUB,
+        &[(
+            "held-model",
+            document(&[("s3://artifact-cache/paired/infer.tar.gz", None)]),
+        )],
+    );
+    let public_hub_arn = format!(
+        "arn:aws:sagemaker:{REGION}:aws:hub/{}",
+        state::PUBLIC_HUB_NAME
+    );
+
+    // Rows pair each hub the operation can be pointed at — the published catalogue by name and
+    // by ARN, a hub of this account, and a hub that does not exist — with each member of the
+    // modelled `HubContentType` enum
+    // (`smithy_query(query="shape",shape="HubContentType")`) the case needs. `true` means the
+    // pairing is not one this operation serves. The absent hub shows the pairing is decided
+    // before the hub is resolved: the same hub answers the pairing refusal under one type and
+    // the hub refusal under the other.
+    let cases: [(&str, Value, &str, bool); 11] = [
+        ("the published hub, a model", json!(state::PUBLIC_HUB_NAME), MODEL, false),
+        (
+            "the published hub by ARN, a model",
+            json!(public_hub_arn),
+            MODEL,
+            false,
+        ),
+        (
+            "the published hub, a reference",
+            json!(state::PUBLIC_HUB_NAME),
+            CONTENT_TYPE,
+            true,
+        ),
+        (
+            "the published hub, a notebook",
+            json!(state::PUBLIC_HUB_NAME),
+            "Notebook",
+            true,
+        ),
+        (
+            "the published hub, a data set",
+            json!(state::PUBLIC_HUB_NAME),
+            "DataSet",
+            true,
+        ),
+        ("a hub of this account, a reference", json!(HUB), CONTENT_TYPE, false),
+        ("a hub of this account, a model", json!(HUB), MODEL, true),
+        ("a hub of this account, a notebook", json!(HUB), "Notebook", true),
+        ("a hub of this account, a document", json!(HUB), "JsonDoc", true),
+        ("a hub that does not exist, a model", json!("no-such-hub"), MODEL, true),
+        (
+            "a hub that does not exist, a reference",
+            json!("no-such-hub"),
+            CONTENT_TYPE,
+            false,
+        ),
+    ];
+    for (case, hub_name, content_type, refused) in cases {
+        let (status, answered) = emulator
+            .call(
+                "CreateHubContentPresignedUrls",
+                &json!({
+                    "HubName": hub_name,
+                    "HubContentType": content_type,
+                    "HubContentName": "held-model",
+                }),
+            )
+            .await;
+        if refused {
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {case:?}: got {answered:?}"
+            );
+            assert_eq!(
+                message(&answered),
+                state::PRESIGNED_URL_HUB_CONTENT_TYPE_COMBINATION,
+                "case {case:?}: got {answered:?}"
+            );
+            continue;
+        }
+        assert_ne!(
+            message(&answered),
+            state::PRESIGNED_URL_HUB_CONTENT_TYPE_COMBINATION,
+            "case {case:?}: the pairing is one this operation serves, got {answered:?}"
+        );
+    }
+
+    // The pairing this account's hub serves is served all the way through: the seeded content
+    // hands out its file rather than being refused for either member.
+    let served = emulator
+        .ok("CreateHubContentPresignedUrls", &request("held-model", json!({})))
+        .await;
+    assert_eq!(
+        reported(&served)
+            .iter()
+            .map(|(url, _)| named_object(url))
+            .collect::<Vec<String>>(),
+        vec!["/artifact-cache/paired/infer.tar.gz".to_string()],
+        "case \"the served pairing hands out the file\": got {served:?}"
+    );
 }
 
 /// RULE: gated content — one whose document declares the end-user licence agreement its
@@ -728,12 +876,15 @@ async fn a_reference_serves_the_published_files_until_it_is_released() {
     let (status, refused) = emulator.call("CreateHubContentPresignedUrls", &urls).await;
     assert_eq!(
         (status, error_code(&refused).as_str()),
-        (400, "ResourceNotFound"),
+        (400, "ValidationException"),
         "case \"a released reference\": got {refused:?}"
     );
     assert_eq!(
         message(&refused),
-        state::hub_content_not_found(REFERENCE),
+        state::hub_content_not_found(&format!(
+            "arn:aws:sagemaker:{REGION}:{ACCOUNT}:hub-content/\
+             {PRIVATE_HUB}/{REFERENCE_TYPE}/{REFERENCE}"
+        )),
         "case \"a released reference\": got {refused:?}"
     );
 

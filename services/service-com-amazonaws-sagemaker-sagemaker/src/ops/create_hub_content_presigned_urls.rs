@@ -5,10 +5,16 @@
 //! version the request addresses — the files that content's own document declares
 //! ([`crate::state::hub_content_artifacts`]), each pre-signed for the window the model
 //! publishes and carrying the local path a download writes it to — paged by `MaxResults` and
-//! `NextToken` through this service's one pagination walk. A hub the account does not hold, a
-//! content name the hub holds nothing under and a version it does not hold are each refused
-//! with `ResourceNotFound`, the class this service is recorded answering for absent hub
-//! content; gated content (a document declaring its end-user
+//! `NextToken` through this service's one pagination walk. Only two addressings name content
+//! a URL is served over — the hub Amazon Web Services publishes at `Model`, and a hub of the
+//! account at `ModelReference` ([`crate::state::presigned_urls_address_servable_content`]) —
+//! and any other pairing of `HubName` and `HubContentType` is refused before either is
+//! resolved. A hub the account does not hold is
+//! refused with `ResourceNotFound`, the class this service is recorded answering for an absent
+//! hub; a content name the hub holds nothing under and a version it does not hold are refused
+//! with `ValidationException`, the class this operation is recorded answering for hub content
+//! that is not there, naming the content by its fully qualified hub-content ARN
+//! ([`crate::state::addressed_hub_content_arn`]); gated content (a document declaring its end-user
 //! licence agreement) serves nothing to a request that did not accept that agreement, and an
 //! `ExpectedS3Url` the content's files are not published under refuses the call rather than
 //! answering from another location. This is the ONLY file to touch for this operation.
@@ -94,7 +100,12 @@
 //!   operation's own `errors` list is empty
 //!   (`smithy_query(query="operation",operation="CreateHubContentPresignedUrls")`), while the
 //!   SERVICE models the shape and every other operation of the hub family is recorded stating
-//!   an absent hub or hub content with it.
+//!   an absent hub with it.
+//! * `ValidationException` (HTTP 400) — not a shape of this service's model, so it travels
+//!   through `crate::scaffolded`: a `HubName`/`HubContentType` pairing this operation does not
+//!   serve, hub content this operation cannot resolve, a stale page
+//!   token, unaccepted gated content and an `ExpectedS3Url` the files are not published under
+//!   are each recorded refused in this class.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -113,11 +124,11 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-sagemaker-sagemaker.jso
 //
 // `ResourceNotFound` is widened in through `extra_errors`: this operation's own error list is
 // empty, while the SERVICE models the shape and the rest of the hub family is recorded stating
-// an absent hub or hub content with it (`DescribeHubContent`, `DeleteHubContentReference`,
-// whose recorded refusal is `ResourceNotFound` carrying
-// `crate::state::hub_content_not_found`'s sentence). A caller addressing content that is not
-// there is told exactly that, in the one class this service states the fact in, rather than
-// being answered a refusal of the request itself.
+// an absent HUB with it. Hub CONTENT that is not there is a different class here: recorded
+// wire behaviour refuses this operation's unresolvable content with `ValidationException`
+// rather than with the `ResourceNotFound` the content family's own operations
+// (`DescribeHubContent`, `DeleteHubContentReference`) state it in, so that refusal goes out
+// through `crate::scaffolded` — see the handler.
 #[smithy_macros::operation_error(
     "com.amazonaws.sagemaker#CreateHubContentPresignedUrls",
     extra_errors = ["ResourceNotFound"]
@@ -185,6 +196,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `HubContentType` is a modelled enum, so a value outside its set is refused before
         // this handler runs.
         let hub_name = crate::state::name_from_arn_or_name(&input.hub_name).to_string();
+        // The Region the request signed for, which is the Region every ARN this call names a
+        // resource by carries.
+        let region = crate::state::request_region(ctx);
+
+        // WHICH content this operation hands out URLs for at all: the published catalogue's
+        // models, and a hub of the account's references to them. Any other pairing of the two
+        // members addresses content no presigned URL is served over, and recorded wire
+        // behaviour refuses it as a refusal of the REQUEST — decided here, before the hub or
+        // the content is resolved, so the answer does not depend on what the store happens to
+        // hold under a pairing the operation never serves.
+        if !crate::state::presigned_urls_address_servable_content(
+            &hub_name,
+            &input.hub_content_type,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PRESIGNED_URL_HUB_CONTENT_TYPE_COMBINATION,
+            ));
+        }
 
         let (content, settled) = {
             let mut store = state.lock();
@@ -226,12 +255,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned();
             (content, settled)
         };
+        // Content the hub holds nothing under — under this type, under this name, or at this
+        // version — is refused as a refusal of the REQUEST, which is the class recorded wire
+        // behaviour states this operation's absent hub content in, and the content is named by
+        // the fully qualified ARN the request addresses rather than by the bare name it
+        // carried: the hub, the content type and the owning account are part of WHICH content
+        // was missed, and two types under two hubs sharing one name are otherwise stated
+        // identically.
         let content = content.ok_or_else(|| {
-            CreateHubContentPresignedUrlsErrorModeled::ResourceNotFound(ResourceNotFound {
-                message: Some(crate::state::hub_content_not_found(
+            crate::scaffolded::Scaffolded::validation(crate::state::hub_content_not_found(
+                &crate::state::addressed_hub_content_arn(
+                    &region,
+                    &hub_name,
+                    &input.hub_content_type,
                     &input.hub_content_name,
-                )),
-            })
+                ),
+            ))
         })?;
 
         // The files this content version HAS, read off the record the write left behind.

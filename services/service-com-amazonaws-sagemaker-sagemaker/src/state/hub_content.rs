@@ -449,10 +449,42 @@ fn unversioned_hub_content_arn(content: &HubContent) -> Option<&str> {
 /// family words its own missing resource with ([`hub_not_found`]), over the content.
 ///
 /// The sentence names the CONTENT, never the version, even where the request pinned one:
-/// recorded wire behaviour words the fact over `HubContentName` alone, so a reader and a
-/// delete of one version answer the same sentence a reader of the content answers.
+/// recorded wire behaviour words the fact over one name of the content alone, so a reader
+/// and a delete of one version answer the same sentence a reader of the content answers.
+///
+/// `content_name` is what the answering operation is recorded naming the content BY: its
+/// `HubContentName` for the operations of the content family, and the content's fully
+/// qualified ARN ([`addressed_hub_content_arn`]) where the recorded refusal carries that
+/// instead.
 pub fn hub_content_not_found(content_name: &str) -> String {
     format!("Hub content with name {content_name} does not exist.")
+}
+
+/// The ARN naming the hub content a request addresses, under the account that OWNS the hub
+/// it names: [`hub_content_arn_of_name`] for a hub of this account, and the same form under
+/// the `aws` account segment ([`PUBLIC_HUB_ACCOUNT`]) for the hub Amazon Web Services
+/// publishes, whose content belongs to no account of this emulator
+/// ([`public_hub_content_arn`]).
+///
+/// Composed from the three members that IDENTIFY a hub content — the hub, the
+/// `HubContentType` and the `HubContentName` — and the Region the request signed for, so it
+/// names the content whether or not the hub holds anything under it. That is what lets a
+/// refusal name content that is not there, which a lookup of the stored record cannot: a
+/// record that is absent carries no ARN to report.
+#[must_use]
+pub fn addressed_hub_content_arn(
+    region: &str,
+    hub_name: &str,
+    content_type: &str,
+    content_name: &str,
+) -> String {
+    if is_public_hub(hub_name) {
+        return format!(
+            "arn:aws:{ARN_SERVICE}:{region}:{PUBLIC_HUB_ACCOUNT}:{HUB_CONTENT_KIND}/\
+             {hub_name}/{content_type}/{content_name}"
+        );
+    }
+    hub_content_arn_of_name(region, hub_name, content_type, content_name)
 }
 
 impl HubContent {
@@ -679,6 +711,93 @@ mod tests {
                 "case {declared} declared: expected at most {HUB_CONTENT_DEPENDENCY_MAX} \
                  reported, got {}",
                 read.len()
+            );
+        }
+    }
+
+    /// RULE: the ARN naming the hub content a request addresses carries the Region the
+    /// request signed for, the account that OWNS the addressed hub — the literal `aws` for
+    /// the hub Amazon Web Services publishes, this account otherwise — and the hub, the
+    /// content type and the content name the request named, in that order and with no
+    /// version segment.
+    #[test]
+    fn the_addressed_content_arn_names_the_owner_of_the_hub() {
+        let account = ::emulator_server::EMULATOR_ACCOUNT_ID;
+        // Rows differ along what the rule generalises over: the owner of the addressed hub
+        // (the published catalogue's and this account's), the Region signed for, the
+        // `HubContentType` member named (every member of the modelled enum,
+        // `smithy_query(query="shape",shape="HubContentType")`) and the content name.
+        let cases: [(&str, &str, &str, &str, String); 7] = [
+            (
+                "the published catalogue, a model",
+                "us-west-2",
+                PUBLIC_HUB_NAME,
+                "Model",
+                format!("arn:aws:sagemaker:us-west-2:aws:hub-content/{PUBLIC_HUB_NAME}/Model/probe"),
+            ),
+            (
+                "the published catalogue, another Region",
+                "eu-central-1",
+                PUBLIC_HUB_NAME,
+                "Notebook",
+                format!(
+                    "arn:aws:sagemaker:eu-central-1:aws:hub-content/{PUBLIC_HUB_NAME}/Notebook/probe"
+                ),
+            ),
+            (
+                "a hub of this account",
+                "us-west-2",
+                "team-hub",
+                "Model",
+                format!("arn:aws:sagemaker:us-west-2:{account}:hub-content/team-hub/Model/probe"),
+            ),
+            (
+                "a hub of this account, a reference",
+                "us-east-1",
+                "team-hub",
+                "ModelReference",
+                format!(
+                    "arn:aws:sagemaker:us-east-1:{account}:hub-content/team-hub/ModelReference/probe"
+                ),
+            ),
+            (
+                "a hub of this account, a data set",
+                "us-east-1",
+                "team-hub",
+                "DataSet",
+                format!("arn:aws:sagemaker:us-east-1:{account}:hub-content/team-hub/DataSet/probe"),
+            ),
+            (
+                "a hub of this account, a document",
+                "us-east-1",
+                "team-hub",
+                "JsonDoc",
+                format!("arn:aws:sagemaker:us-east-1:{account}:hub-content/team-hub/JsonDoc/probe"),
+            ),
+            (
+                "a hub named like the published one, in this account's namespace",
+                "us-east-1",
+                "SageMakerPublicHubCopy",
+                "Model",
+                format!(
+                    "arn:aws:sagemaker:us-east-1:{account}:hub-content/\
+                     SageMakerPublicHubCopy/Model/probe"
+                ),
+            ),
+        ];
+        for (case, region, hub_name, content_type, expected) in cases {
+            let composed = addressed_hub_content_arn(region, hub_name, content_type, "probe");
+            assert_eq!(
+                composed, expected,
+                "case {case:?}: expected {expected}, got {composed}"
+            );
+            let resource_path = composed
+                .split_once(&format!("{HUB_CONTENT_KIND}/"))
+                .map_or("", |(_, path)| path);
+            assert!(
+                hub_content_arn_names_a_content(resource_path),
+                "case {case:?}: the ARN names the content itself and no version, \
+                 got {composed}"
             );
         }
     }

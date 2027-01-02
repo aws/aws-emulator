@@ -168,6 +168,36 @@ pub fn hub_content_eula_not_accepted(content_name: &str) -> String {
     )
 }
 
+/// Whether a presigned-URL request may address hub content through `hub_name` at
+/// `content_type`.
+///
+/// A presigned URL is handed out over the MODEL artifacts the catalogue Amazon Web Services
+/// publishes holds ("For public content, use SageMakerPublicHub",
+/// `CreateHubContentPresignedUrlsRequest$HubName`), and a hub of the account holds those
+/// models as REFERENCES to them ([`HUB_CONTENT_TYPE_MODEL_REFERENCE`], "the only supported
+/// type of hub content reference"). So exactly two addressings name artifacts this operation
+/// serves — the published hub at `Model`, and a hub of the account at `ModelReference` — and
+/// recorded wire behaviour refuses every other pairing of the two members
+/// ([`PRESIGNED_URL_HUB_CONTENT_TYPE_COMBINATION`]) before it resolves either the hub or the
+/// content.
+#[must_use]
+pub fn presigned_urls_address_servable_content(hub_name: &str, content_type: &str) -> bool {
+    if is_public_hub(hub_name) {
+        return content_type == HUB_CONTENT_TYPE_MODEL;
+    }
+    content_type == HUB_CONTENT_TYPE_MODEL_REFERENCE
+}
+
+/// How a presigned-URL request pairing the two members any other way is refused: the members
+/// that disagree and the two pairings the operation serves
+/// ([`presigned_urls_address_servable_content`]).
+///
+/// Fixed text, carrying nothing from the request — the same sentence answers whatever hub and
+/// content type arrived, so it states the RULE rather than the values that broke it.
+pub const PRESIGNED_URL_HUB_CONTENT_TYPE_COMBINATION: &str =
+    "Invalid combination of HubName and HubContentType arguments, either use SageMakerPublicHub \
+     with Model type, or a private hub with ModelReference type.";
+
 /// Why a request whose `ExpectedS3Url` does not cover the content's artifacts gets no URL:
 /// the prefix the request stated and the location it does not cover.
 ///
