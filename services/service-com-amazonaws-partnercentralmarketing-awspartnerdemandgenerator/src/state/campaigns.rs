@@ -98,6 +98,46 @@ impl CampaignRecord {
             .iter()
             .any(|asset| asset.state == CAMPAIGN_ASSET_STATE_ACTIVE)
     }
+
+    /// The value stored under the tag key `key`, or `None` when the campaign carries no
+    /// tag with that key. A tag set is keyed by `Key`, so at most one entry can match.
+    pub fn tag_value(&self, key: &str) -> Option<&str> {
+        self.tags
+            .iter()
+            .find(|tag| tag.key == key)
+            .map(|tag| tag.value.as_str())
+    }
+
+    /// How many tags this campaign would carry once `tags` were applied: the ones it
+    /// already has plus every key among `tags` it does not.
+    ///
+    /// Counted BEFORE anything is written, so a request over
+    /// [`MAX_TAGS_PER_RESOURCE`] applies none of its tags. `tags` carries each key at
+    /// most once — a list repeating one is refused before this is asked
+    /// ([`super::tag_refusal`]).
+    pub fn tag_count_with(&self, tags: &[Tag]) -> usize {
+        self.tags.len()
+            + tags
+                .iter()
+                .filter(|tag| self.tag_value(&tag.key).is_none())
+                .count()
+    }
+
+    /// Add or replace `tags`: a key the campaign already carries takes the new value in
+    /// place, and a key it does not is appended.
+    ///
+    /// That is what makes tagging idempotent, as `TagResource` documents — "applying a
+    /// tag that is already present with the same value is a no-op, and supplying a key
+    /// that already exists replaces its value" — and it is why no key can come to appear
+    /// twice in a stored tag set.
+    pub fn apply_tags(&mut self, tags: &[Tag]) {
+        for tag in tags {
+            match self.tags.iter_mut().find(|stored| stored.key == tag.key) {
+                Some(stored) => stored.value.clone_from(&tag.value),
+                None => self.tags.push(tag.clone()),
+            }
+        }
+    }
 }
 
 /// The campaign's `State`, derived from its `EndOn` and its assets as `CampaignState`

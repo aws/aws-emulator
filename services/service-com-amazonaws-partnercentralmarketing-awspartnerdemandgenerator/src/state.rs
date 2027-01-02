@@ -69,6 +69,14 @@ pub const MAX_PAGE_SIZE: usize = 100;
 /// `ServiceQuotaExceededException`, which is the refusal once the store is full.
 pub const MAX_CAMPAIGNS_PER_CATALOG: usize = 500;
 
+/// The most tags one resource carries.
+///
+/// `TagList`'s own modelled maximum length, which is the number of tags a resource of
+/// these services holds ("the bound matches the sibling Partner Central services"): one
+/// request can therefore fill a resource's tag set, and a request that would push it
+/// past this is what `TagResource`'s `ServiceQuotaExceededException` refuses.
+pub const MAX_TAGS_PER_RESOURCE: usize = 200;
+
 /// The most `ClientToken` entries kept for idempotency.
 ///
 /// At most two tokens are recorded per stored campaign (the create's and the last
@@ -363,6 +371,25 @@ pub fn campaign_id_of(catalog: &str, identifier: &str) -> Option<String> {
     Some(campaign_id.to_string())
 }
 
+/// The catalog and the `CampaignId` a `TaggableResourceArn` names, or `None` when it
+/// names no campaign of this store.
+///
+/// One resource type is taggable — the campaign — and its ARN carries the catalog it
+/// lives in (`catalog/<Catalog>/campaign/<CampaignId>`), so the catalog is read off the
+/// ARN rather than taken from a request member. The rest of the resolution is
+/// [`campaign_id_of`]'s, so an ARN naming another account, another service or a
+/// resource of another type names no campaign here for a tag operation either.
+pub fn taggable_campaign(resource_arn: &str) -> Option<(String, String)> {
+    let arn = ::service_common::arn::parse(resource_arn)?;
+    let mut segments = arn.resource.split('/');
+    if segments.next()? != CATALOG_SEGMENT {
+        return None;
+    }
+    let catalog = segments.next()?.to_string();
+    let campaign_id = campaign_id_of(&catalog, resource_arn)?;
+    Some((catalog, campaign_id))
+}
+
 /// Whether `value` has the form of a `CampaignId`: the prefix this service mints one
 /// under, then 13 characters of `[A-Za-z0-9]`.
 fn is_campaign_id(value: &str) -> bool {
@@ -512,6 +539,25 @@ pub fn campaign_quota_exceeded(
     }
 }
 
+/// `ServiceQuotaExceededException` for a tag request that would give one campaign more
+/// than [`MAX_TAGS_PER_RESOURCE`] tags — the only quota a tag operation of this service
+/// can exceed, since the resource itself already exists.
+pub fn tag_quota_exceeded(
+    campaign_id: &str,
+) -> crate::ops::types::ServiceQuotaExceededException {
+    crate::ops::types::ServiceQuotaExceededException {
+        message: format!(
+            "Campaign {campaign_id} cannot carry more than {MAX_TAGS_PER_RESOURCE} tags."
+        ),
+        resource_type: Some(CAMPAIGN_RESOURCE_TYPE.to_string()),
+        // No `QuotaCode`: a Service Quotas code is AWS's own identifier for the quota
+        // and this ceiling is read off the modelled list bound, so none is reported
+        // rather than invented.
+        quota_code: None,
+        service_code: Some(SERVICE_CODE.to_string()),
+    }
+}
+
 /// `ValidationException` for a request whose own members failed, with every failing
 /// member named in `FieldList`.
 ///
@@ -602,6 +648,10 @@ pub fn campaign_has_active_assets(campaign_id: &str) -> crate::ops::types::Confl
 /// "A key beginning `aws:` (any case) is reserved for AWS-applied system tags and is
 /// refused with `ValidationException`, as is a key repeated in the list; nothing is
 /// created." A tag refusal "carries `Message` only".
+///
+/// The rule is the tag SET's, not one operation's, so every request that writes tags is
+/// judged by it — tag-on-create and `TagResource` alike — and nothing is written for a
+/// list that breaks it.
 pub fn tag_refusal(
     tags: &[crate::ops::types::Tag],
 ) -> Option<crate::ops::types::ValidationException> {

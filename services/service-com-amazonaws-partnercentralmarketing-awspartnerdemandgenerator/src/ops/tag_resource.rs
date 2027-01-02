@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op TagResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `TagResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`TagResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds or replaces tags on the one taggable resource of this service, the campaign.
 //!
 //! ## Shape of an operation
 //!
@@ -66,6 +59,9 @@
 //!   resource.
 //! * `ResourceNotFoundException` (HTTP 404) — The specified resource does not exist.
 //! * `ServiceQuotaExceededException` (HTTP 402) — The request exceeds a service quota.
+//! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints the
+//!   service specifies, which for a tag set is a reserved key or a key repeated in the
+//!   list.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -81,12 +77,23 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-partnercentralmarketing
 // here — hence the `TagResourceError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.partnercentralmarketing#TagResource")]
+// `InternalServerException` and `ValidationException` are widened in through
+// `extra_errors`: this SERVICE models both as service-wide errors and this operation's
+// own error list names neither, so a store that is not mounted is answered as the
+// modelled server fault and a tag set this service refuses on its own terms as the
+// modelled client refusal — with the `Reason` that shape carries beside `Message` —
+// rather than as some other status.
+#[smithy_macros::operation_error(
+    "com.amazonaws.partnercentralmarketing#TagResource",
+    extra_errors = ["InternalServerException", "ValidationException"]
+)]
 #[derive(Debug)]
 pub enum TagResourceErrorModeled {
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -140,18 +147,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `TagResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(TagResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("TagResource"))
+        // Nothing about this request is read off the transport: the resource it names
+        // carries its own Region and account in its ARN.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(TagResourceErrorModeled::InternalServerException(
+                crate::state::no_store(),
+            )
+            .into());
+        };
+
+        // The tag set's own rules first, as tag-on-create applies them: a reserved key
+        // or a key repeated in the list is refused and nothing is written.
+        if let Some(refusal) = crate::state::tag_refusal(&input.tags) {
+            return Err(TagResourceErrorModeled::ValidationException(refusal).into());
+        }
+
+        // "One resource type is taggable — the campaign", and its ARN names the catalog
+        // it lives in, so the resource is resolved from the ARN alone. An ARN naming no
+        // campaign of this store — another account, another catalog, a campaign that was
+        // deleted or never minted — is absent.
+        let not_found = || {
+            TagResourceErrorModeled::ResourceNotFoundException(crate::state::campaign_not_found(
+                &input.resource_arn,
+            ))
+        };
+        let (catalog, campaign_id) =
+            crate::state::taggable_campaign(&input.resource_arn).ok_or_else(not_found)?;
+        let mut store = state.lock();
+        let Some(campaign) = store.campaign_mut(&catalog, &campaign_id) else {
+            return Err(not_found().into());
+        };
+
+        // The tag set is bounded, and the bound is read on the set this request WOULD
+        // leave behind — replacing the value of a key the campaign already carries adds
+        // nothing to it — so a request over the bound applies none of its tags.
+        if campaign.tag_count_with(&input.tags) > crate::state::MAX_TAGS_PER_RESOURCE {
+            return Err(TagResourceErrorModeled::ServiceQuotaExceededException(
+                crate::state::tag_quota_exceeded(&campaign.id),
+            )
+            .into());
+        }
+
+        // Idempotent: a key already present takes the new value in place and a tag
+        // already present with the same value changes nothing, so repeating the call
+        // leaves the same tag set. `UpdatedAt` is NOT moved: it is the campaign's own
+        // last update and a tag is not a member of `Campaign`.
+        campaign.apply_tags(&input.tags);
+
+        // The operation reports nothing beyond the success itself; the tags are read
+        // back with `ListTagsForResource`.
+        Ok(TagResourceOutput {})
     }
 }
