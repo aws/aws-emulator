@@ -46,7 +46,7 @@ const EBS_ONLY_STORAGE: &str = "EBS only";
 const VPC_NETWORKING_SUPPORT: &str = "true";
 
 /// The `yes`/`no` attributes as the Price List API spells them.
-const PUBLISHED_YES: &str = "Yes";
+pub(super) const PUBLISHED_YES: &str = "Yes";
 const PUBLISHED_NO: &str = "No";
 
 /// The normalized size, in hundredths of a normalization unit, of a size the published

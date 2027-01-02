@@ -388,10 +388,12 @@ mod published_walk {
     //!   a selection one product per page reads exactly the products a single large page
     //!   holds, in the same order, and a token comes back only while products remain
     //!   behind the page;
-    //! * that order is the catalog's: it opens with the SMALLEST instance the selection
-    //!   holds and climbs, whatever family each instance belongs to, measured by the
-    //!   `vcpu` and `memory` each product publishes for itself and by the normalized size
-    //!   the catalog publishes for the size in its name;
+    //! * that order is the catalog's: within the generation a product states for itself
+    //!   — the fleet AWS currently offers before the previous-generation types it keeps
+    //!   pricing beside it — it opens with the SMALLEST instance the selection holds and
+    //!   climbs, whatever family each instance belongs to, measured by the `vcpu` and
+    //!   `memory` each product publishes for itself and by the normalized size the catalog
+    //!   publishes for the size in its name;
     //! * the page continued at ANY boundary of the selection holds exactly the products
     //!   behind that boundary, so a client resuming a walk reads the remainder rather
     //!   than another part of the selection.
@@ -625,17 +627,22 @@ mod published_walk {
         price_list(&get_products(router, &body).await)
     }
 
-    /// Walk a selection `page_size` products at a time, continuing on the token each page
-    /// is answered with, and return the documents it read in the order it read them.
+    /// Walk a selection from the boundary `query` names, `page_size` products at a time,
+    /// continuing on the token each page is answered with, and return the documents it
+    /// read in the order it read them.
     ///
-    /// Asserts the pagination rule itself as it goes: no page is longer than it asked
-    /// for, and a page carries a token only while the walk has products left to read.
+    /// Asserts the pagination rule itself as it goes: a page holds between one and the
+    /// products it asked for — the token a page is answered with names the remainder
+    /// BEHIND it, so the page it continues at is never empty — and, where the caller
+    /// already knows how many products the selection holds (`selected`), that a token
+    /// comes back only while the walk has products left to read. A walk of a selection
+    /// wider than one answer passes `None`, which is how it is read without a count.
     async fn walk(
         router: &MultiServiceRouter,
         case: &str,
         query: &Value,
         page_size: usize,
-        selected: usize,
+        selected: Option<usize>,
     ) -> Vec<String> {
         let mut body = query.clone();
         body["MaxResults"] = json!(page_size);
@@ -644,9 +651,9 @@ mod published_walk {
             let response = get_products(router, &body).await;
             let page = price_list(&response);
             assert!(
-                page.len() <= page_size,
-                "case {case}: a page holds at most the {page_size} products it asked \
-                 for, got {}",
+                !page.is_empty() && page.len() <= page_size,
+                "case {case}: a page holds between one and the {page_size} products it \
+                 asked for, got {}",
                 page.len()
             );
             read.extend(page);
@@ -654,13 +661,16 @@ mod published_walk {
                 .get("NextToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            assert_eq!(
-                token.is_some(),
-                read.len() < selected,
-                "case {case} at MaxResults={page_size}: a token comes back only while \
-                 products remain behind the page ({} of {selected} read), got {response}",
-                read.len()
-            );
+            if let Some(selected) = selected {
+                assert_eq!(
+                    token.is_some(),
+                    read.len() < selected,
+                    "case {case} at MaxResults={page_size}: a token comes back only while \
+                     products remain behind the page ({} of {selected} read), got \
+                     {response}",
+                    read.len()
+                );
+            }
             match token {
                 Some(token) => body["NextToken"] = json!(token),
                 None => return read,
@@ -686,7 +696,7 @@ mod published_walk {
             // However the walk is bounded, it reads the SAME products in the SAME order
             // as the one answer that holds them all.
             for page_size in [1, 2, 3] {
-                let read = walk(&router, &case, &query, page_size, whole.len()).await;
+                let read = walk(&router, &case, &query, page_size, Some(whole.len())).await;
                 assert_eq!(
                     read, whole,
                     "case {case} at MaxResults={page_size}: a bounded walk must read the \
@@ -908,6 +918,201 @@ mod published_walk {
                  opens at (the {:?} offer)",
                 published.first()
             );
+        }
+    }
+
+    /// One selection a price lookup makes by pinning the dimensions a CONFIGURATION is
+    /// priced under — the Region, the operating system, the tenancy, the capacity status
+    /// and the pre-installed software — and nothing about the instance itself, so the
+    /// selection spans the whole fleet the Region prices and holds more products than
+    /// one answer can carry.
+    struct PinnedConfiguration {
+        /// The field the Region is pinned by: the API publishes it both as a code and as
+        /// the Region's own name, and a lookup pins either.
+        region_field: &'static str,
+        region_value: &'static str,
+        operating_system: &'static str,
+        tenancy: &'static str,
+        capacity_status: &'static str,
+    }
+
+    impl PinnedConfiguration {
+        /// How a case names this selection.
+        fn case(&self) -> String {
+            format!(
+                "{}={} / {} / {} / {}",
+                self.region_field,
+                self.region_value,
+                self.operating_system,
+                self.tenancy,
+                self.capacity_status
+            )
+        }
+
+        /// The `GetProducts` request this selection is read with.
+        fn query(&self) -> Value {
+            json!({
+                "ServiceCode": "AmazonEC2",
+                "Filters": [
+                    { "Type": "TERM_MATCH", "Field": self.region_field,
+                      "Value": self.region_value },
+                    { "Type": "TERM_MATCH", "Field": "operatingSystem",
+                      "Value": self.operating_system },
+                    { "Type": "TERM_MATCH", "Field": "tenancy", "Value": self.tenancy },
+                    { "Type": "TERM_MATCH", "Field": "capacitystatus",
+                      "Value": self.capacity_status },
+                    { "Type": "TERM_MATCH", "Field": "preInstalledSw", "Value": "NA" },
+                ],
+            })
+        }
+    }
+
+    /// The configurations the walk below is read over. The rows differ along what the
+    /// rule generalises over: whether the Region is pinned by its code or by its name,
+    /// the platform, the tenancy the hardware is dedicated under and the capacity status
+    /// the hour is billed as. Each is pinned to the Region that prices the whole fleet,
+    /// so each selection is several pages long.
+    const PINNED_CONFIGURATIONS: &[PinnedConfiguration] = &[
+        PinnedConfiguration {
+            region_field: "regionCode",
+            region_value: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "Used",
+        },
+        PinnedConfiguration {
+            region_field: "location",
+            region_value: "US East (N. Virginia)",
+            operating_system: "Linux",
+            tenancy: "Shared",
+            capacity_status: "UnusedCapacityReservation",
+        },
+        PinnedConfiguration {
+            region_field: "regionCode",
+            region_value: "us-east-1",
+            operating_system: "Windows",
+            tenancy: "Dedicated",
+            capacity_status: "Used",
+        },
+        PinnedConfiguration {
+            region_field: "regionCode",
+            region_value: "us-east-1",
+            operating_system: "Linux",
+            tenancy: "Dedicated",
+            capacity_status: "AllocatedCapacityReservation",
+        },
+    ];
+
+    /// The page sizes a selection wider than one page is walked at below: two bounds that
+    /// divide it differently, so no boundary of one walk is a boundary of the other.
+    const WALK_PAGE_SIZES: [usize; 2] = [17, 40];
+
+    /// The value the API publishes for a product of the generation it currently offers,
+    /// as the `currentGeneration` attribute states it.
+    const PUBLISHED_CURRENT_GENERATION: &str = "Yes";
+
+    /// Where one published offer document sits in the catalog's published order, read
+    /// from the document itself: the generation the product states for itself (the
+    /// current fleet before the previous-generation types priced beside it), then the
+    /// size of the instance it prices, then that instance's own name.
+    fn published_place(text: &str) -> (u8, u64, String) {
+        let instance_type = attribute(text, "instanceType");
+        let generation =
+            u8::from(attribute(text, "currentGeneration") != PUBLISHED_CURRENT_GENERATION);
+        let (size, name) = published_position(&instance_type);
+        (generation, size, name)
+    }
+
+    #[tokio::test]
+    async fn a_page_and_its_token_are_paired_on_a_selection_wider_than_one_page() {
+        let router = router();
+
+        for configuration in PINNED_CONFIGURATIONS {
+            let case = configuration.case();
+            let query = configuration.query();
+
+            // The selection read page by page, at two page sizes that divide it
+            // differently: it holds ONE published order, so both walks read the same
+            // products in the same order.
+            let walked = walk(&router, &case, &query, WALK_PAGE_SIZES[0], None).await;
+            let again = walk(&router, &case, &query, WALK_PAGE_SIZES[1], None).await;
+            assert!(
+                walked.len() > WALK_PAGE_SIZES[1],
+                "case {case}: the selection must be wider than a page for this rule to \
+                 read, got {} products",
+                walked.len()
+            );
+            assert_eq!(
+                walked, again,
+                "case {case}: a selection holds one published order, whatever page size \
+                 reads it"
+            );
+
+            // That order climbs from the smallest instance the selection holds, whatever
+            // family each belongs to, within the generation the catalog publishes it
+            // under: the current fleet first, then the previous-generation types priced
+            // beside it.
+            let published: Vec<(u8, u64, String)> =
+                walked.iter().map(|text| published_place(text)).collect();
+            let generations: BTreeSet<u8> =
+                published.iter().map(|(generation, ..)| *generation).collect();
+            assert!(
+                generations.len() > 1,
+                "case {case}: the selection must span both generations for this rule to \
+                 read, got {generations:?}"
+            );
+            let mut climbing = published.clone();
+            climbing.sort();
+            assert_eq!(
+                published, climbing,
+                "case {case}: a selection is published current generation first and, \
+                 within a generation, smallest instance first"
+            );
+
+            // The walk reads each product of the selection once.
+            let mut skus: Vec<String> = walked.iter().map(|text| product_sku(text)).collect();
+            let read = skus.len();
+            skus.sort_unstable();
+            skus.dedup();
+            assert_eq!(
+                skus.len(),
+                read,
+                "case {case}: the walk reads each product of the selection once"
+            );
+
+            // And the PAIRING itself: a page is the window the published order opens
+            // with, and the token it is answered with names the remainder immediately
+            // behind that window — whatever the page is bounded at.
+            for opening in [1, WALK_PAGE_SIZES[0], WALK_PAGE_SIZES[1]] {
+                let mut body = query.clone();
+                body["MaxResults"] = json!(opening);
+                let response = get_products(&router, &body).await;
+                assert_eq!(
+                    price_list(&response),
+                    walked[..opening],
+                    "case {case}: the page of {opening} the lookup opens with is the \
+                     window the published order opens with"
+                );
+                let token = response
+                    .get("NextToken")
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case}: a page of {opening} leaves the rest of the \
+                             selection behind it, so it is answered with a token, got \
+                             {response}"
+                        )
+                    })
+                    .to_string();
+                let mut continued = query.clone();
+                continued["NextToken"] = json!(token);
+                assert_eq!(
+                    walk(&router, &case, &continued, WALK_PAGE_SIZES[1], None).await,
+                    walked[opening..],
+                    "case {case}: the walk continued on the token of a page of {opening} \
+                     reads the products immediately behind it, once each"
+                );
+            }
         }
     }
 }

@@ -34,6 +34,7 @@ mod instance_shapes;
 mod offer_json;
 
 use instance_shapes::instance_shape_attributes;
+use instance_shapes::PUBLISHED_YES;
 pub(crate) use instance_shapes::published_size_hundredths;
 use offer_json::{attributes_object, PublishedObject};
 
@@ -3316,24 +3317,41 @@ fn planned_instance_types(plan: &ComputePlan) -> Vec<&'static InstanceTypeSeed> 
 }
 
 /// The instance types a Region's compute products are PUBLISHED in the order of: the
-/// smallest instance first and climbing, measured by the normalized size the API
-/// publishes for the size in a type's name, and between two types of the same size by the
-/// type's own name.
+/// generation the API publishes each type under, then the smallest instance of that
+/// generation first and climbing, measured by the normalized size the API publishes for
+/// the size in a type's name, and between two types of the same size by the type's own
+/// name.
 ///
-/// The catalog publishes one order per service, and this is the order its compute
-/// instances hold in it — so every selection a price lookup makes over them, be it one
-/// family's sizes, a Region's whole fleet or anything between, is published
-/// smallest-first, and a page of it opens at the smallest instance the selection holds.
+/// AWS publishes the instance types it currently offers as its fleet and the
+/// previous-generation types it keeps pricing beside them as two groups — which is what
+/// the `currentGeneration` attribute it publishes per product states — and the current
+/// fleet is the one it offers first. So the catalog publishes one order per service, and
+/// this is the order its compute instances hold in it: every selection a price lookup
+/// makes over them, be it one family's sizes, a Region's whole fleet or anything between,
+/// is published current generation first and smallest-first within a generation, and a
+/// page of it opens at the smallest instance of the newest generation the selection
+/// holds.
 fn published_instance_order(
     mut instance_types: Vec<&'static InstanceTypeSeed>,
 ) -> Vec<&'static InstanceTypeSeed> {
     instance_types.sort_by_key(|seed| {
         (
+            published_generation_rank(seed),
             published_size_hundredths(seed.instance_type),
             seed.instance_type,
         )
     });
     instance_types
+}
+
+/// Where an instance type's GENERATION sits in the published order: the current fleet
+/// first, then the previous-generation types offered beside it.
+fn published_generation_rank(instance: &InstanceTypeSeed) -> u8 {
+    if instance.current_generation == PUBLISHED_YES {
+        0
+    } else {
+        1
+    }
 }
 
 /// The `Storage` product of one EBS volume type in one Region: the volume itself,
