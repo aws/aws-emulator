@@ -18,12 +18,12 @@
 //!   model declares, plus a quick response as the rule's negative side. Which members the
 //!   model declares each form on is re-derived from the model file itself, so the service's
 //!   own list cannot drift from it.
-//! * RULE 2 — `channel` is the Amazon Connect contact channel the template's `channelSubtype`
-//!   is a subtype of: the EMAIL subtype is the EMAIL channel, and the messaging subtypes are
-//!   subtypes of the CHAT channel. Every projection of the record reports it — the data
+//! * RULE 2 — `channel` is the channel the template's `channelSubtype` is delivered on: the
+//!   EMAIL subtype on the EMAIL channel, the conversational subtypes as chat contacts, and
+//!   the PUSH subtype as a notification. Every projection of the record reports it — the data
 //!   shapes and a version summary alike.
-//! * RULE 3 — `attributeTypes` is ALWAYS reported, as the empty list for a template that
-//!   holds no attribute of any category, so a client can tell "none" from "not returned".
+//! * RULE 3 — `attributeTypes` is ALWAYS reported, as the empty list for a template whose
+//!   content names no variable, so a client can tell "none" from "not returned".
 //! * RULE 4 — a template always HAS a language: the create's own `language` when it named
 //!   one, and the endpoint's default when it named none.
 //! * RULE 5 — `UpdateMessageTemplateMetadata` writes the name, description and grouping
@@ -616,8 +616,8 @@ async fn channel_attribute_types_and_language_are_reported_by_every_projection()
             assert_eq!(
                 reply.field("/messageTemplate/attributeTypes").cloned(),
                 Some(json!([] as [&str; 0])),
-                "case {case:?}: a template that holds no attribute reports the EMPTY list, got \
-                 {:?}",
+                "case {case:?}: a template whose content names no variable reports the EMPTY \
+                 list, got {:?}",
                 reply.field("/messageTemplate/attributeTypes")
             );
             assert_eq!(
@@ -646,57 +646,90 @@ async fn channel_attribute_types_and_language_are_reported_by_every_projection()
     }
 }
 
-/// RULE 3's entries: each attribute category the template holds contributes its own type,
-/// and a template that holds none reports the empty list. One row per category, plus all four
-/// at once and none at all.
+/// RULE 3's entries: the categories of the variables the template's CONTENT names, and the
+/// empty list for content that names none — whatever default attribute values the template
+/// carries. One row per category, plus several at once, none at all, and defaults the content
+/// never names.
 #[tokio::test]
-async fn attribute_types_reports_the_categories_the_template_holds() {
+async fn attribute_types_reports_the_categories_the_content_names() {
     let emulator = Emulator::new();
     let knowledge_base_id = emulator.message_template_knowledge_base("attributes").await;
 
+    /// One SMS body, which is this row's whole template content: the variables it names are
+    /// what the template contains.
+    fn sms(body: &str) -> Value {
+        json!({ "sms": { "body": { "plainText": { "content": body } } } })
+    }
+
     // Every value the modelled `MessageTemplateAttributeType` enumeration declares
-    // (`smithy_query(query="shape",shape="MessageTemplateAttributeType")`), paired with the
-    // `MessageTemplateAttributes` member that carries it
+    // (`smithy_query(query="shape",shape="MessageTemplateAttributeType")`): the three
+    // structured categories, whose variables are named inside the category's own name space,
+    // and the two map categories, whose keys are the variable names themselves
     // (`smithy_query(query="shape",shape="MessageTemplateAttributes")`).
-    let rows: [(&str, Value, Vec<&str>); 6] = [
-        ("none at all", Value::Null, Vec::new()),
+    let rows: [(&str, Value, Value, Vec<&str>); 9] = [
+        ("content naming no variable", sms("Your order shipped."), Value::Null, Vec::new()),
         (
-            "an empty custom map, which defines no variable",
-            json!({ "customAttributes": {} }),
+            "defaults the content never names",
+            sms("Your order shipped."),
+            json!({
+                "systemAttributes": { "name": "Contact" },
+                "customerProfileAttributes": { "firstName": "Grace" },
+                "customAttributes": { "orderId": "A-1" },
+            }),
+            Vec::new(),
+        ),
+        (
+            "an unterminated placeholder, which names no variable",
+            sms("Your order {{Customer.FirstName shipped."),
+            Value::Null,
             Vec::new(),
         ),
         (
             "the system category",
-            json!({ "systemAttributes": { "name": "Contact" } }),
+            sms("From {{System.Name}}."),
+            Value::Null,
             vec!["SYSTEM"],
         ),
         (
             "the agent category",
-            json!({ "agentAttributes": { "firstName": "Ada" } }),
+            sms("From {{Agent.FirstName}} {{Agent.LastName}}."),
+            Value::Null,
             vec!["AGENT"],
         ),
         (
-            "the customer-profile category",
-            json!({ "customerProfileAttributes": { "firstName": "Grace" } }),
+            "the customer-profile category, rooted at the attributes object",
+            sms("Hello {{Attributes.Customer.FirstName}}."),
+            Value::Null,
             vec!["CUSTOMER_PROFILE"],
         ),
         (
-            "all four categories",
-            json!({
-                "systemAttributes": { "name": "Contact" },
-                "agentAttributes": { "firstName": "Ada" },
-                "customerProfileAttributes": { "firstName": "Grace" },
-                "customAttributes": { "orderId": "A-1" },
-            }),
-            vec!["SYSTEM", "AGENT", "CUSTOMER_PROFILE", "CUSTOM"],
+            "a variable nothing declares, which the caller supplies itself",
+            sms("Order {{orderId}} shipped."),
+            Value::Null,
+            vec!["CUSTOM"],
+        ),
+        (
+            "a variable the case attributes declare",
+            sms("Case {{caseTitle}} updated."),
+            json!({ "caseAttributes": { "caseTitle": "Refund requested" } }),
+            vec!["CASE"],
+        ),
+        (
+            "every category at once",
+            sms(
+                "{{System.Name}} / {{Agent.FirstName}} / {{Customer.FirstName}} / \
+                 {{orderId}} / {{caseTitle}}",
+            ),
+            json!({ "caseAttributes": { "caseTitle": "Refund requested" } }),
+            vec!["SYSTEM", "AGENT", "CUSTOMER_PROFILE", "CUSTOM", "CASE"],
         ),
     ];
 
-    for (case, attributes, expected) in rows {
+    for (index, (case, content, attributes, expected)) in rows.into_iter().enumerate() {
         let mut body = json!({
-            "name": format!("attributes-{}", case.replace(' ', "-").replace(',', "")),
+            "name": format!("attribute-types-{index}"),
             "channelSubtype": "SMS",
-            "content": content_for("SMS"),
+            "content": content,
         });
         if !attributes.is_null() {
             body["defaultAttributes"] = attributes.clone();

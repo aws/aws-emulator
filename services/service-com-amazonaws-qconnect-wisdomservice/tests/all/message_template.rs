@@ -21,11 +21,11 @@
 //!   is calculated over — content, language, `defaultAttributes` and attachments — so two
 //!   templates built from the same four have the same checksum, a change to any of them
 //!   changes it, and a change to anything else does not;
-//! * `attributeTypes` reports the categories of attribute the template holds, derived from
-//!   the stored record, and is always reported — the empty list for a template that holds
-//!   none;
-//! * `channel` is the Amazon Connect contact channel the template's `channelSubtype` is a
-//!   subtype of, and `language` is the one the create named or the endpoint's default when
+//! * `attributeTypes` reports the categories of attribute the template CONTAINS, derived
+//!   from the variables its stored content names, and is always reported — the empty list
+//!   for a template whose content names none;
+//! * `channel` is the channel the template's `channelSubtype` is delivered on, and
+//!   `language` is the one the create named or the endpoint's default when
 //!   it named none;
 //! * a message template's `name` is unique INSIDE one knowledge base: a second create
 //!   claiming it is `ConflictException` (HTTP 409) and leaves the first record untouched,
@@ -94,14 +94,16 @@ const LANGUAGES: [&str; 11] = [
 /// so the assertion pins the answer a client sees.
 pub(crate) const DEFAULT_LANGUAGE: &str = "en_US";
 
-/// The Amazon Connect contact channel one `ChannelSubtype` is a subtype of, which is what
-/// `channel` reports: an email template is sent on the EMAIL channel, and the messaging
-/// subtypes (SMS, WhatsApp Business, mobile push) are subtypes of the CHAT channel — the
-/// channel a quick response's `channels` member documents for this same endpoint ("The
-/// supported contact channel types include Chat").
+/// The channel one `ChannelSubtype` is delivered on, which is what `channel` reports: an
+/// email template is sent as an email on the EMAIL channel; SMS and WhatsApp Business are
+/// conversational messaging, which Amazon Connect carries as chat contacts — the channel a
+/// quick response's `channels` member documents for this same endpoint ("The supported
+/// contact channel types include Chat") — and a push template is delivered to a mobile
+/// application as a push NOTIFICATION, which is no conversational contact at all.
 pub(crate) fn expected_channel(channel_subtype: &str) -> &'static str {
     match channel_subtype {
         "EMAIL" => "EMAIL",
+        "PUSH" => "NOTIFICATION",
         _ => "CHAT",
     }
 }
@@ -116,9 +118,10 @@ const NAME_MAX: usize = 255;
 const DESCRIPTION_MAX: usize = 255;
 const EMAIL_HEADERS_MAX: usize = 15;
 
-/// Every value the modelled `MessageTemplateAttributeType` enumeration declares
-/// (`smithy_query(query="shape",shape="MessageTemplateAttributeType")`), in the order the
-/// model declares them.
+/// The attribute categories the `email-every-member` row's content names a variable of, in
+/// the order the model declares the enumeration
+/// (`smithy_query(query="shape",shape="MessageTemplateAttributeType")` declares SYSTEM,
+/// AGENT, CUSTOMER_PROFILE, CUSTOM, CASE; the fifth has a row of its own).
 const ATTRIBUTE_TYPES: [&str; 4] = ["SYSTEM", "AGENT", "CUSTOMER_PROFILE", "CUSTOM"];
 
 /// The version qualifiers the operation's own documentation names
@@ -343,11 +346,39 @@ pub(crate) fn content_for(channel_subtype: &str) -> Value {
     }
 }
 
+/// The content union member that applies to one channel subtype, with one template VARIABLE
+/// named per entry of `variables` in its body text: a variable is written
+/// `{{<attribute key>}}` in the content, which is what makes the template contain an attribute
+/// of that key's category.
+pub(crate) fn content_naming(channel_subtype: &str, variables: &[&str]) -> Value {
+    let named: Vec<String> = variables
+        .iter()
+        .map(|variable| format!("{{{{{variable}}}}}"))
+        .collect();
+    let body = format!("Your order is on its way, {}.", named.join(" "));
+    match channel_subtype {
+        "EMAIL" => json!({
+            "email": {
+                "subject": "Your order has shipped",
+                "body": { "plainText": { "content": body } },
+            }
+        }),
+        "SMS" => json!({ "sms": { "body": { "plainText": { "content": body } } } }),
+        "WHATSAPP" => json!({ "whatsApp": { "data": body } }),
+        "PUSH" => json!({
+            "push": {
+                "apns": { "title": "Order update", "body": { "content": body }, "action": "OPEN_APP" }
+            }
+        }),
+        other => panic!("no content member is modelled for channel subtype {other:?}"),
+    }
+}
+
 /// A `sourceConfiguration` the modelled constraints admit
 /// (`smithy_query(query="shape",shape="WhatsAppMessageTemplateSourceConfiguration")`:
 /// `businessAccountId` matches `(^waba-[0-9a-zA-Z]+$)|(^arn:.*:waba/[0-9a-zA-Z]+$)` and
 /// `templateId` matches `^[0-9]+$`).
-fn whatsapp_source_configuration() -> Value {
+pub(crate) fn whatsapp_source_configuration() -> Value {
     json!({ "whatsApp": { "businessAccountId": "waba-1a2b3c", "templateId": "1234567890" } })
 }
 
@@ -375,15 +406,18 @@ fn template_cases() -> Vec<TemplateCase> {
     }
 
     // An EMAIL row carrying EVERY optional member: both body formats, the maximum number
-    // of email headers, `description` at its published maximum, a language, all four
-    // attribute categories, a grouping configuration, tags, and `name` at its published
-    // maximum.
+    // of email headers, `description` at its published maximum, a language, content naming a
+    // variable of all four attribute categories, a grouping configuration, tags, and `name`
+    // at its published maximum.
     let mut full = TemplateCase::new("email-every-member", &"n".repeat(NAME_MAX), "EMAIL");
     full.content = Some(json!({
         "email": {
             "subject": "Order {{Customer.FirstName}}",
             "body": {
-                "plainText": { "content": "Hello {{Customer.FirstName}}." },
+                "plainText": {
+                    "content": "Hello {{Customer.FirstName}}, {{Agent.FirstName}} here about \
+                                {{System.Name}} order {{orderId}}."
+                },
                 "html": { "content": "<p>Hello {{Customer.FirstName}}.</p>" },
             },
             "headers": (0..EMAIL_HEADERS_MAX)
@@ -418,45 +452,68 @@ fn template_cases() -> Vec<TemplateCase> {
     contentless.content = None;
     cases.push(contentless);
 
-    // One row per attribute category on its own, so each category's contribution to
-    // `attributeTypes` is asserted rather than only the all-four case.
-    let per_category: [(&'static str, &'static str, Value, &'static str); 4] = [
+    // One row per attribute category, each a template whose CONTENT names one variable of
+    // that category, so each category's contribution to `attributeTypes` is asserted rather
+    // than only the all-four case. Every row also carries a default value for the variable,
+    // which is what a render would fill it from; the rooted spelling of a variable
+    // (`Attributes.<name>`) names the same attribute as the bare one, so one row writes it
+    // that way.
+    let per_category: [(&'static str, &'static str, &'static str, Value, &'static str); 5] = [
         (
             "attributes-system-only",
             "SMS",
+            "System.Name",
             json!({ "systemAttributes": { "name": "Contact" } }),
             "SYSTEM",
         ),
         (
             "attributes-agent-only",
             "EMAIL",
+            "Agent.FirstName",
             json!({ "agentAttributes": { "firstName": "Ada" } }),
             "AGENT",
         ),
         (
             "attributes-customer-profile-only",
             "PUSH",
+            "Attributes.Customer.LastName",
             json!({ "customerProfileAttributes": { "lastName": "Hopper" } }),
             "CUSTOMER_PROFILE",
         ),
         (
             "attributes-custom-only",
-            "SMS",
+            "WHATSAPP",
+            "orderId",
             json!({ "customAttributes": { "orderId": "A-2" } }),
             "CUSTOM",
         ),
+        (
+            "attributes-case-only",
+            "SMS",
+            "caseTitle",
+            json!({ "caseAttributes": { "caseTitle": "Refund requested" } }),
+            "CASE",
+        ),
     ];
-    for (label, channel_subtype, attributes, expected) in per_category {
+    for (label, channel_subtype, variable, attributes, expected) in per_category {
         let mut case = TemplateCase::new(label, label, channel_subtype);
+        case.content = Some(content_naming(channel_subtype, &[variable]));
+        if channel_subtype == "WHATSAPP" {
+            case.source_configuration = Some(whatsapp_source_configuration());
+        }
         case.default_attributes = Some(attributes);
         case.attribute_types = vec![expected];
         cases.push(case);
     }
 
-    // An EMPTY `customAttributes` map declares no attribute, so it contributes no type.
-    let mut empty_custom = TemplateCase::new("attributes-empty-custom", "empty-custom", "SMS");
-    empty_custom.default_attributes = Some(json!({ "customAttributes": {} }));
-    cases.push(empty_custom);
+    // A template whose content names NO variable contains no attribute, whatever default
+    // attribute values it carries for variables it does not name.
+    let mut unreferenced = TemplateCase::new("attributes-unreferenced", "unreferenced", "SMS");
+    unreferenced.default_attributes = Some(json!({
+        "customerProfileAttributes": { "accountNumber": "A-3" },
+        "customAttributes": { "orderId": "A-4" },
+    }));
+    cases.push(unreferenced);
 
     cases
 }

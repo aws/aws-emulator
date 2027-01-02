@@ -46,6 +46,16 @@ const PLACEHOLDER_CLOSE: &str = "}}";
 /// the SAME attribute, so both resolve to the same value ([`attribute_name`]).
 const ATTRIBUTES_ROOT: &str = "Attributes.";
 
+/// The name space each STRUCTURED attribute category names its attributes inside: every one
+/// of its members is addressed by the category's name followed by the member's
+/// (`System.Name`, `Agent.FirstName`, `Customer.FirstName` and the rest, as [`hold_system`],
+/// [`hold_agent`] and [`hold_customer_profile`] hold them). A variable written inside one of
+/// them therefore names an attribute of that category, and one written outside all three
+/// names an attribute of a category whose keys are the variable names themselves.
+pub const ATTRIBUTE_CATEGORY_ROOT_SYSTEM: &str = "System.";
+pub const ATTRIBUTE_CATEGORY_ROOT_AGENT: &str = "Agent.";
+pub const ATTRIBUTE_CATEGORY_ROOT_CUSTOMER_PROFILE: &str = "Customer.";
+
 /// The brackets one path segment of a placeholder may be written inside, as in
 /// `Recommendations.[0]`: a segment that addresses one entry of a LIST is the entry's
 /// index, and bracketing it is how a path written for a template engine separates an index
@@ -88,7 +98,7 @@ fn push_segment(name: &mut String, segment: &str) {
 /// THE ONE PLACE a placeholder key becomes an attribute name, so every text of every
 /// channel subtype resolves a variable the same way. A key that spells its attribute's name
 /// already is handed back as it stands, which is the common case and allocates nothing.
-fn attribute_name(key: &str) -> Cow<'_, str> {
+pub fn attribute_name(key: &str) -> Cow<'_, str> {
     let path = key.strip_prefix(ATTRIBUTES_ROOT).unwrap_or(key);
     if !path.contains(SEGMENT_OPEN) {
         return Cow::Borrowed(path);
@@ -671,4 +681,24 @@ pub fn render_message_template(
         content,
         attributes_not_interpolated: renderer.missing,
     })
+}
+
+/// Every variable one piece of message-template CONTENT names, each once and in the order the
+/// content first names it.
+///
+/// The keys are the ones the content writes, with nothing resolved: a render of that content
+/// against an attributes object that fills NOTHING leaves every variable standing and reports
+/// each of their keys, which is exactly this list — so the variables a template is said to
+/// contain and the variables a render resolves are read off the content by one traversal and
+/// cannot disagree about which members of which channel subtype carry template text.
+pub fn content_variables(content: &MessageTemplateContentProvider) -> Vec<String> {
+    let mut renderer = Renderer {
+        values: BTreeMap::new(),
+        missing: Vec::new(),
+        missing_seen: BTreeSet::new(),
+        remaining: MAX_RENDERED_CONTENT_BYTES,
+        exceeded: false,
+    };
+    renderer.content(content);
+    renderer.missing
 }

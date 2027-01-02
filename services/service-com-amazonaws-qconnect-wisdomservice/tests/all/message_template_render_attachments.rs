@@ -342,8 +342,8 @@ async fn a_render_reports_the_attachments_the_working_copy_holds_as_date_time_st
             None => addressed.clone(),
         };
 
-        // A template holding no attachment reports no member for them at all, so the
-        // element the rows below assert on cannot come from an empty default.
+        // A template holding no attachment renders the EMPTY list, so the element the rows
+        // below assert on is one the upload put there.
         let bare = render(&emulator, &knowledge_base_id, &render_label).await;
         assert_eq!(
             bare.status, 200,
@@ -351,10 +351,11 @@ async fn a_render_reports_the_attachments_the_working_copy_holds_as_date_time_st
              got HTTP {} with body {}",
             bare.status, bare.body
         );
-        assert!(
-            bare.field("/attachments").is_none(),
-            "case {case:?}: a template holding no attachment reports no attachments member, got \
-             {:?}",
+        assert_eq!(
+            bare.field("/attachments"),
+            Some(&json!([])),
+            "case {case:?}: a template holding no attachment reports the empty attachments list, \
+             got {:?}",
             bare.field("/attachments")
         );
 
@@ -461,8 +462,8 @@ async fn a_render_reports_the_attachments_the_working_copy_holds_as_date_time_st
 }
 
 /// The attachments a render must report: exactly the elements of `live`, in upload order,
-/// each identical to the one the upload that minted it answered with, and reported as no
-/// member at all when nothing is left.
+/// each identical to the one the upload that minted it answered with, and the EMPTY list when
+/// nothing is left.
 fn assert_rendered(
     case: &str,
     when: &str,
@@ -477,10 +478,11 @@ fn assert_rendered(
         reply.status, reply.body
     );
     if live.is_empty() {
-        assert!(
-            reply.field("/attachments").is_none(),
-            "case {case:?}: the render {when} holds no attachment, so it reports no attachments \
-             member, got {:?}",
+        assert_eq!(
+            reply.field("/attachments"),
+            Some(&json!([])),
+            "case {case:?}: the render {when} holds no attachment, so it reports the empty \
+             attachments list, got {:?}",
             reply.field("/attachments")
         );
         return;

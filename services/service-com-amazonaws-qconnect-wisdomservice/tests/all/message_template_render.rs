@@ -584,11 +584,13 @@ async fn a_render_substitutes_the_variables_the_attributes_fill_and_reports_the_
             not_interpolated(&reply)
         );
         // The template holds no attachment — `CreateMessageTemplateAttachment` is its own
-        // operation — so a render of it claims none.
+        // operation — so a render of it reports the EMPTY list: the member names what the
+        // rendered message would be delivered with, and is always reported.
         assert_eq!(
             reply.field("/attachments"),
-            None,
-            "case {case_label:?}: a template holding no attachment renders none, got {:?}",
+            Some(&json!([])),
+            "case {case_label:?}: a template holding no attachment renders the empty list, got \
+             {:?}",
             reply.field("/attachments")
         );
 

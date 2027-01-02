@@ -19,8 +19,8 @@
 //!   declares `channel` beside the required `channelSubtype`, and
 //!   `smithy_query(query="shape",shape="MessageTemplateVersionSummary")` declares it on a
 //!   version summary too); the template's effective `language`; and `attributeTypes`, the
-//!   categories of attribute the stored `defaultAttributes` hold, ALWAYS reported — the
-//!   empty list for a template that holds none. The projections are
+//!   categories of the attributes the stored CONTENT names variables of, ALWAYS reported —
+//!   the empty list for a template whose content names none. The projections are
 //!   `UpdateMessageTemplateResponse.messageTemplate` (`MessageTemplateData`),
 //!   `CreateMessageTemplateVersionResponse.messageTemplate`
 //!   (`ExtendedMessageTemplateData`) and each
@@ -37,7 +37,9 @@
 
 use serde_json::{json, Value};
 
-use super::message_template::{content_for, expected_channel, CHANNEL_SUBTYPES, DEFAULT_LANGUAGE};
+use super::message_template::{
+    content_for, content_naming, expected_channel, CHANNEL_SUBTYPES, DEFAULT_LANGUAGE,
+};
 use super::resource_tags::{label, Emulator, Reply};
 
 /// The message-template surface this suite drives. An inherent impl in this module: the
@@ -151,9 +153,12 @@ struct Row {
     /// The `defaultAttributes` the UPDATE writes, or `None` for a row whose update carries
     /// none at all.
     attributes: Option<Value>,
+    /// The variables the CONTENT the update writes names, which is what the updated record
+    /// reports `attributeTypes` for; empty for a row whose update writes content naming none.
+    variables: Vec<&'static str>,
     /// The `attributeTypes` the updated record must report, in the order the model declares
     /// the values in (`smithy_query(query="shape",shape="MessageTemplateAttributeType")`:
-    /// SYSTEM, AGENT, CUSTOMER_PROFILE, CUSTOM).
+    /// SYSTEM, AGENT, CUSTOMER_PROFILE, CUSTOM, CASE).
     attribute_types: Vec<&'static str>,
 }
 
@@ -165,6 +170,13 @@ impl Row {
         if let Some(attributes) = &self.attributes {
             body["defaultAttributes"] = attributes.clone();
         }
+        // The content the row's variables are named in, which is what the updated record
+        // derives `attributeTypes` from; a row naming none writes the plain content.
+        body["content"] = if self.variables.is_empty() {
+            content_for(self.channel_subtype)
+        } else {
+            content_naming(self.channel_subtype, &self.variables)
+        };
         body
     }
 
@@ -178,29 +190,43 @@ impl Row {
 /// documented language code
 /// (`smithy_query(query="doc",shape="CreateMessageTemplateRequest",member="language")`: "de_DE,
 /// en_US, es_ES, fr_FR, id_ID, it_IT, ja_JP, ko_KR, pt_BR, zh_CN, zh_TW") and a different
-/// category of attribute (`smithy_query(query="shape",shape="MessageTemplateAttributes")`
-/// carries one member per category, `customAttributes` as a MAP whose keys are the
-/// attributes), plus a row that writes every category at once and one that writes none.
+/// category of attribute, named by a variable of the content the update writes and given a
+/// default value beside it (`smithy_query(query="shape",shape="MessageTemplateAttributes")`
+/// carries one member per category), plus a row that names every category at once and one
+/// that names none.
+/// One category row of the table: the case label, the `defaultAttributes` the update writes,
+/// the variables its content names, and the `attributeTypes` the record must then report.
+type Category = (
+    &'static str,
+    Option<Value>,
+    Vec<&'static str>,
+    Vec<&'static str>,
+);
+
 fn rows() -> Vec<Row> {
-    let categories: [(&str, Option<Value>, Vec<&str>); 4] = [
+    let categories: [Category; 4] = [
         (
             "the system category",
             Some(json!({ "systemAttributes": { "name": "Contact" } })),
+            vec!["System.Name"],
             vec!["SYSTEM"],
         ),
         (
             "the agent category",
             Some(json!({ "agentAttributes": { "firstName": "Ada" } })),
+            vec!["Agent.FirstName"],
             vec!["AGENT"],
         ),
         (
             "the customer-profile category",
             Some(json!({ "customerProfileAttributes": { "firstName": "Grace" } })),
+            vec!["Customer.FirstName"],
             vec!["CUSTOMER_PROFILE"],
         ),
         (
             "the custom category",
             Some(json!({ "customAttributes": { "orderId": "A-1" } })),
+            vec!["orderId"],
             vec!["CUSTOM"],
         ),
     ];
@@ -211,12 +237,15 @@ fn rows() -> Vec<Row> {
         .zip(categories)
         .zip(languages)
         .map(
-            |(((channel_subtype, _), (case, attributes, attribute_types)), language)| Row {
-                case,
-                channel_subtype,
-                language,
-                attributes,
-                attribute_types,
+            |(((channel_subtype, _), (case, attributes, variables, attribute_types)), language)| {
+                Row {
+                    case,
+                    channel_subtype,
+                    language,
+                    attributes,
+                    variables,
+                    attribute_types,
+                }
             },
         )
         .collect();
@@ -229,14 +258,23 @@ fn rows() -> Vec<Row> {
             "agentAttributes": { "firstName": "Ada" },
             "customerProfileAttributes": { "firstName": "Grace" },
             "customAttributes": { "orderId": "A-1" },
+            "caseAttributes": { "caseTitle": "Refund requested" },
         })),
-        attribute_types: vec!["SYSTEM", "AGENT", "CUSTOMER_PROFILE", "CUSTOM"],
+        variables: vec![
+            "System.Name",
+            "Agent.FirstName",
+            "Customer.FirstName",
+            "orderId",
+            "caseTitle",
+        ],
+        attribute_types: vec!["SYSTEM", "AGENT", "CUSTOMER_PROFILE", "CUSTOM", "CASE"],
     });
     rows.push(Row {
         case: "no attribute of any category",
         channel_subtype: "SMS",
         language: "ko_KR",
         attributes: None,
+        variables: Vec::new(),
         attribute_types: Vec::new(),
     });
     rows

@@ -30,6 +30,17 @@ pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_SYSTEM: &str = "SYSTEM";
 pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_AGENT: &str = "AGENT";
 pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOMER_PROFILE: &str = "CUSTOMER_PROFILE";
 pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOM: &str = "CUSTOM";
+pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CASE: &str = "CASE";
+
+/// The same five values in that declaration order, as the order a reported
+/// `attributeTypes` list holds them in.
+pub const MESSAGE_TEMPLATE_ATTRIBUTE_TYPES: [&str; 5] = [
+    MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_SYSTEM,
+    MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_AGENT,
+    MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOMER_PROFILE,
+    MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOM,
+    MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CASE,
+];
 
 /// The message a read or a write of a message template this knowledge base does not hold
 /// is refused with, worded as this endpoint words the other not-found resources of this
@@ -97,10 +108,15 @@ pub const CHANNEL_SUBTYPE_WHATSAPP: &str = "WHATSAPP";
 /// EMAIL channel ([`channel_of_subtype`]).
 pub const CHANNEL_SUBTYPE_EMAIL: &str = "EMAIL";
 
-/// The two Amazon Connect contact channels this model's channel subtypes divide into, as
-/// [`channel_of_subtype`] states the division.
+/// The `ChannelSubtype` of a template delivered as a mobile PUSH notification, the one
+/// subtype that is no conversational contact at all ([`channel_of_subtype`]).
+pub const CHANNEL_SUBTYPE_PUSH: &str = "PUSH";
+
+/// The channels this model's channel subtypes divide into, as [`channel_of_subtype`] states
+/// the division.
 pub const CHANNEL_EMAIL: &str = "EMAIL";
 pub const CHANNEL_CHAT: &str = "CHAT";
+pub const CHANNEL_NOTIFICATION: &str = "NOTIFICATION";
 
 /// The language code a message template takes when the create names none.
 ///
@@ -210,30 +226,34 @@ pub fn content_channel_subtype(content: &MessageTemplateContentProvider) -> &'st
     }
 }
 
-/// The Amazon Connect `channel` a template of one `ChannelSubtype` applies to.
+/// The `channel` a template of one `ChannelSubtype` applies to.
 ///
-/// A channel subtype is a subtype OF a contact channel: `MessageTemplateData.channel` is
-/// "the channel of the message template" and `channelSubtype` "the channel subtype this
-/// message template applies to" (`smithy_query(query="shape",shape="MessageTemplateData")`),
-/// so the channel a template reports is the channel its subtype belongs to rather than a
+/// A channel subtype is a subtype OF a channel: `MessageTemplateData.channel` is "the
+/// channel of the message template" and `channelSubtype` "the channel subtype this message
+/// template applies to" (`smithy_query(query="shape",shape="MessageTemplateData")`), so the
+/// channel a template reports is the channel its subtype is delivered on rather than a
 /// second thing a request names — no message-template request carries a `channel` member at
 /// all.
 ///
-/// Amazon Connect contacts reach a customer over one of its contact channels, and the
-/// message-template subtypes (`EMAIL`, `SMS`, `WHATSAPP`, `PUSH`,
-/// `smithy_query(query="shape",shape="ChannelSubtype")`) divide into two of them: an email
-/// template is sent on the EMAIL channel, while the messaging subtypes — SMS, WhatsApp
-/// Business and mobile push — are subtypes of Connect's CHAT channel, the channel a quick
-/// response's own `channels` member documents for the same endpoint ("The Connect Customer
-/// contact channels this quick response applies to. The supported contact channel types
-/// include Chat", `smithy_query(query="shape",shape="QuickResponseSummary")`). Both tokens
-/// are inside the modelled `Channel` bound (`@length 1..10`).
+/// The modelled subtypes (`EMAIL`, `SMS`, `WHATSAPP`, `PUSH`,
+/// `smithy_query(query="shape",shape="ChannelSubtype")`) divide by HOW the message reaches
+/// the customer:
+///
+/// * an email template is sent as an email, on the EMAIL channel;
+/// * SMS and WhatsApp Business are conversational messaging, which Amazon Connect carries as
+///   chat contacts — the channel a quick response's own `channels` member documents for this
+///   same endpoint ("The Connect Customer contact channels this quick response applies to.
+///   The supported contact channel types include Chat",
+///   `smithy_query(query="shape",shape="QuickResponseSummary")`);
+/// * a push template is delivered to a mobile application as a push NOTIFICATION, which is no
+///   conversational contact at all, so it is neither of the two.
 ///
 /// THE ONE PLACE this service decides that, so a read of the template, of one of its
 /// versions and of a listing cannot disagree about the channel it applies to.
 pub fn channel_of_subtype(channel_subtype: &str) -> String {
     match channel_subtype {
         CHANNEL_SUBTYPE_EMAIL => CHANNEL_EMAIL,
+        CHANNEL_SUBTYPE_PUSH => CHANNEL_NOTIFICATION,
         _ => CHANNEL_CHAT,
     }
     .to_string()
@@ -314,47 +334,101 @@ impl MessageTemplate {
         )
     }
 
-    /// The `attributeTypes` this template reports: the categories of attribute the
-    /// template holds, which the member documents as "the types of attributes that the
-    /// message template contains".
+    /// The `attributeTypes` this template reports: the categories of attribute the template
+    /// CONTAINS, which the member documents as "the types of attributes that the message
+    /// template contains"
+    /// (`smithy_query(query="doc",shape="MessageTemplateData",member="attributeTypes")`).
     ///
-    /// A category counts as held when the template's `defaultAttributes` carries it, since
-    /// that object is what "defines a variable or placeholder in the message template"
-    /// (`smithy_query(query="doc",shape="MessageTemplateData",member="defaultAttributes")`)
-    /// — so the list is derived from the stored record rather than kept beside it.
+    /// What a template contains is what its CONTENT references: a template variable is
+    /// written `{{<attribute key>}}` in the content, and the attribute a variable names is
+    /// the one a render must be given a value for ("For any variable present in the message
+    /// template, if the attribute value is neither provided in the attribute request
+    /// parameter nor the default attribute of the message template, the rendered message
+    /// content will keep the variable placeholder as it is and return the attribute keys that
+    /// are missing", `smithy_query(query="operation",operation="RenderMessageTemplate")`).
+    /// So the list is the set of categories the content's variables belong to, read off the
+    /// content by [`content_variables`] — the one place this service reads a variable
+    /// off text, which is what keeps the list and a render's own resolution in step.
     ///
-    /// The list is ALWAYS reported, as the EMPTY list for a template that holds no attribute
-    /// of any category: the member is a modelled list whose entries this service computes, so
-    /// a client that iterates it to discover which categories a render must supply can tell
-    /// "none" from "not returned" — which it cannot when the member is absent.
+    /// `defaultAttributes` does NOT put a category in the list: it supplies VALUES for
+    /// variables ("The default attribute values to be used in a message template"), so a
+    /// value the template carries for a variable its content never names is no attribute the
+    /// template contains. It does decide, for a variable whose name is in no category's own
+    /// name space, which of the two MAP categories defines it
+    /// ([`Self::attribute_type_of_key`]).
     ///
-    /// The three STRUCTURED categories name their attributes as members, so the category is
-    /// held as soon as the structure is there. `customAttributes` is a MAP whose KEYS are
-    /// the attributes — "Each key defines a variable or placeholder in the message template"
-    /// — so an empty map defines none and the category is held only when it carries an
-    /// entry. One rule, read off how the model carries each category.
+    /// The list is ALWAYS reported, as the EMPTY list for a template whose content names no
+    /// variable: the member is a modelled list whose entries this service computes, so a
+    /// client that iterates it to discover which attribute sources a render must supply can
+    /// tell "none" from "not returned" — which it cannot when the member is absent. Each
+    /// category appears once, in the order the model declares the enumeration
+    /// ([`MESSAGE_TEMPLATE_ATTRIBUTE_TYPES`]), so the list does not depend on the order the
+    /// content happens to name its variables in and satisfies the member's `@uniqueItems`.
     pub fn attribute_types(&self) -> Vec<String> {
-        let mut types = Vec::new();
-        let Some(attributes) = self.default_attributes.as_ref() else {
-            return types;
-        };
-        if attributes.system_attributes.is_some() {
-            types.push(MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_SYSTEM.to_string());
-        }
-        if attributes.agent_attributes.is_some() {
-            types.push(MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_AGENT.to_string());
-        }
-        if attributes.customer_profile_attributes.is_some() {
-            types.push(MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOMER_PROFILE.to_string());
-        }
-        if attributes
-            .custom_attributes
+        let mut held: Vec<&'static str> = Vec::new();
+        for key in self
+            .content
             .as_ref()
-            .is_some_and(|custom| !custom.is_empty())
+            .map(content_variables)
+            .unwrap_or_default()
         {
-            types.push(MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOM.to_string());
+            let attribute_type = self.attribute_type_of_key(&key);
+            if !held.contains(&attribute_type) {
+                held.push(attribute_type);
+            }
         }
-        types
+        MESSAGE_TEMPLATE_ATTRIBUTE_TYPES
+            .iter()
+            .filter(|declared| held.contains(declared))
+            .map(|declared| declared.to_string())
+            .collect()
+    }
+
+    /// The category one variable of this template's content belongs to.
+    ///
+    /// Three categories name their attributes as MEMBERS and qualify every one of them with
+    /// the category's own name — `System.Name`, `Agent.FirstName`, `Customer.FirstName` and
+    /// the rest ([`attribute_values`] holds them under exactly those names) — so a variable
+    /// in one of those name spaces belongs to that category whatever the template carries a
+    /// default for. The two remaining categories are MAPS whose keys are the variable names
+    /// themselves ("Each key defines a variable or placeholder in the message template"),
+    /// which name spaces nothing, so a variable outside the three belongs to whichever map
+    /// defines it, and to the custom category when nothing defines it: an undeclared variable
+    /// is one the caller supplies itself.
+    ///
+    /// The variable's name is taken with the spelling the content may root it at the
+    /// attributes object under removed ([`attribute_name`]), so one attribute is one category
+    /// however a placeholder addresses it.
+    fn attribute_type_of_key(&self, key: &str) -> &'static str {
+        let name = attribute_name(key);
+        for (root, attribute_type) in [
+            (
+                ATTRIBUTE_CATEGORY_ROOT_SYSTEM,
+                MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_SYSTEM,
+            ),
+            (
+                ATTRIBUTE_CATEGORY_ROOT_AGENT,
+                MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_AGENT,
+            ),
+            (
+                ATTRIBUTE_CATEGORY_ROOT_CUSTOMER_PROFILE,
+                MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOMER_PROFILE,
+            ),
+        ] {
+            if name.starts_with(root) {
+                return attribute_type;
+            }
+        }
+        let defines_case = self.default_attributes.as_ref().is_some_and(|attributes| {
+            attributes
+                .case_attributes
+                .as_ref()
+                .is_some_and(|case| case.contains_key(&*name))
+        });
+        if defines_case {
+            return MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CASE;
+        }
+        MESSAGE_TEMPLATE_ATTRIBUTE_TYPE_CUSTOM
     }
 
     /// The stored source configuration as the modelled

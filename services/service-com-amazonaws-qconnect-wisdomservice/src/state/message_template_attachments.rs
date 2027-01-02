@@ -237,16 +237,26 @@ impl MessageTemplate {
     /// or `None` when it holds none: a template with nothing to report under the member
     /// reports no member rather than an empty list.
     ///
-    /// THE ONE PLACE this record is projected onto that member, so every operation that
-    /// reports a template's attachments — the extended read and a render — reports them
-    /// alike.
+    /// THE ONE PLACE this record is projected onto that member of a template DATA shape, so
+    /// every read of a template's attachments reports them alike. A render reports the list
+    /// it would deliver with the message instead ([`Self::attachments_delivered`]).
     pub fn attachments_out(&self) -> Option<Vec<MessageTemplateAttachment>> {
-        (!self.attachments.is_empty()).then(|| {
-            self.attachments
-                .iter()
-                .map(MessageTemplateAttachmentFile::to_attachment)
-                .collect()
-        })
+        (!self.attachments.is_empty()).then(|| self.attachments_delivered())
+    }
+
+    /// The attachments one RENDER of this template answers with: the list the rendered
+    /// message would be delivered with, ALWAYS reported — as the EMPTY list for a template
+    /// that holds none.
+    ///
+    /// A render answers with the message a client is to send, so every part of that message
+    /// it computes is part of the answer: a client reads the list to attach the files and
+    /// must be able to tell "this message carries no file" from "this answer does not say",
+    /// which it cannot when the member is absent.
+    pub fn attachments_delivered(&self) -> Vec<MessageTemplateAttachment> {
+        self.attachments
+            .iter()
+            .map(MessageTemplateAttachmentFile::to_attachment)
+            .collect()
     }
 
     /// The attachment this template's working copy holds under `attachment_id`, or `None`

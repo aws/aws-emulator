@@ -257,10 +257,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             content: rendered.content,
             // The source configuration and the attachments are the rendered copy's own:
             // a render substitutes variables into the content, it does not change anything
-            // else the template holds.
+            // else the template holds. The attachments are the list this message would be
+            // delivered with, so they are ALWAYS reported — empty for a template that holds
+            // none ([`crate::state::MessageTemplate::attachments_delivered`]).
             source_configuration_summary: rendered_template.source_configuration_summary(),
             attributes_not_interpolated: Some(rendered.attributes_not_interpolated),
-            attachments: rendered_template.attachments_out(),
+            attachments: Some(rendered_template.attachments_delivered()),
         })
     }
 }
