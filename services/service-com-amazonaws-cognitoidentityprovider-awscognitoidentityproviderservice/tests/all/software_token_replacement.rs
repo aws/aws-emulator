@@ -13,7 +13,10 @@
 //! (`AssociateSoftwareToken`) and `VerifySoftwareToken` "marks the user's software
 //! token MFA status as verified" (this service's model) — so a code from the
 //! replaced key is refused at that challenge while a code from the new key, of any
-//! time step the sign-in has not spent, completes the sign-in.
+//! time step the sign-in has not spent, completes the sign-in. The rule holds for
+//! every round of the enrolment, not just the second: each association mints a key
+//! of its own and each verification retires whatever key it replaces, whatever the
+//! user has already retired.
 //!
 //! The one-time passwords are computed here from the keys the associations
 //! answered with ([`super::software_token_setup::one_time_password`]), over the
@@ -29,6 +32,15 @@ use super::software_token_setup::{
     app_client, current_step, dispatch, emulator, error_code, error_message, ok, ok_self_service,
     one_time_password, pool, Emulator, GOOD_PASSWORD,
 };
+
+/// How many times [`every_retired_authenticator_is_refused_and_only_the_last_one_signs_in`]
+/// replaces the authenticator after the first enrolment.
+///
+/// The rows differ along the one thing the rule generalises over — HOW MANY
+/// authenticators the user has retired — because the key a challenge is answered
+/// against is the one the LAST verification put in force whatever went before it,
+/// and every key before that one is retired alike.
+const REPLACEMENT_ROUNDS: [usize; 3] = [1, 2, 3];
 
 /// The user every fixture of this suite enrols an authenticator for.
 const USERNAME: &str = "ada";
@@ -176,6 +188,39 @@ async fn answer_challenge(
     .await
 }
 
+/// What the user `access_token` names reads as to itself: its name, the MFA
+/// settings it has activated and the one it prefers.
+///
+/// The name is what the token a completed challenge issued has to resolve to,
+/// and the two MFA members are what a replacement must leave exactly as it found
+/// them: the enrolment the user completed once is not re-run by registering
+/// another key.
+async fn self_read(emulator: &Emulator, access_token: &str) -> (String, Vec<String>, Option<String>) {
+    let payload = ok_self_service(
+        emulator,
+        "GetUser",
+        &json!({ "AccessToken": access_token }),
+    )
+    .await;
+    let settings = payload["UserMFASettingList"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|value| value.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let preferred = payload
+        .get("PreferredMfaSetting")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    (
+        payload["Username"].as_str().unwrap_or_default().to_string(),
+        settings,
+        preferred,
+    )
+}
+
 /// Activate the software token as the user's preferred factor.
 async fn prefer_software_token(emulator: &Emulator, access_token: &str) {
     ok_self_service(
@@ -274,4 +319,131 @@ async fn a_second_association_replaces_the_authenticator_the_first_one_enrolled(
         "case {:?}: expected tokens for the replacement key's code, got {status} with {signed_in}",
         "the replacement key's code"
     );
+}
+
+#[tokio::test]
+async fn every_retired_authenticator_is_refused_and_only_the_last_one_signs_in() {
+    for rounds in REPLACEMENT_ROUNDS {
+        let case = format!("{rounds} replacement round(s) after the first enrolment");
+        let emulator = emulator();
+        let fixture = enrolled_fixture(&emulator, &format!("totp-re-enrolment-{rounds}")).await;
+        // The passwords of the rounds come from one step and the ones the
+        // sign-ins present from the step after it, which the service accepts as
+        // the step either side of the current one: no row waits for a boundary
+        // to pass (see the module docs).
+        let step = current_step(SystemTime::now());
+
+        // The first enrolment and then `rounds` replacements of it. Every
+        // association mints a key of its own, and every verification registers
+        // the key the association before it handed out.
+        let mut keys: Vec<String> = Vec::new();
+        for round in 0..=rounds {
+            let secret = associate(&emulator, &fixture.access_token, &case).await;
+            assert!(
+                !keys.contains(&secret),
+                "case {case:?}: association {round} must mint a key of its own, got one this user \
+                 was already handed"
+            );
+            let (status, answered) = verify(
+                &emulator,
+                &fixture.access_token,
+                &one_time_password(&secret, step),
+            )
+            .await;
+            assert_eq!(
+                (status, answered["Status"].as_str()),
+                (200, Some("SUCCESS")),
+                "case {case:?}: verification {round} must register its key, got {status} with \
+                 {answered}"
+            );
+            keys.push(secret);
+            // The factor is activated ONCE, by the first enrolment: from there
+            // on the user is already enrolled, which is the state a replacement
+            // starts from.
+            if round == 0 {
+                prefer_software_token(&emulator, &fixture.access_token).await;
+            }
+        }
+        let (in_force, retired) = keys
+            .split_last()
+            .unwrap_or_else(|| panic!("case {case:?}: the rounds registered at least one key"));
+
+        // What the user holds as an MFA configuration is what the first
+        // enrolment activated: registering another key neither re-enrols the
+        // user nor drops the preference it expressed.
+        let held = self_read(&emulator, &fixture.access_token).await;
+        assert_eq!(
+            held,
+            (
+                USERNAME.to_string(),
+                vec![SOFTWARE_TOKEN_MFA.to_string()],
+                Some(SOFTWARE_TOKEN_MFA.to_string())
+            ),
+            "case {case:?}: the replacements must leave the activated factor and the preference \
+             as they were, got {held:?}"
+        );
+
+        // Every key the replacements retired authenticates nobody: each one is
+        // presented to a sign-in of its own, exactly as a client that still
+        // holds the old authenticator app would present it.
+        for (round, key) in retired.iter().enumerate() {
+            let (name, session) = challenge(&emulator, &fixture, &case).await;
+            assert_eq!(
+                name, SOFTWARE_TOKEN_MFA,
+                "case {case:?}: the enrolled factor must be challenged, got {name:?}"
+            );
+            let (status, refused) =
+                answer_challenge(&emulator, &fixture, &session, &one_time_password(key, step + 1))
+                    .await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused).rsplit('#').next().unwrap_or_default(),
+                    error_message(&refused)
+                ),
+                (400, "CodeMismatchException", INVALID_CODE),
+                "case {case:?}: the key of round {round} is retired and must be refused, got \
+                 {status} with {refused}"
+            );
+            assert!(
+                refused.get("AuthenticationResult").is_none(),
+                "case {case:?}: the refusal of round {round}'s key issues no tokens, got {refused}"
+            );
+        }
+
+        // The key the LAST verification put in force completes a sign-in of its
+        // own, and the tokens it issues are the signed-in user's.
+        let (name, session) = challenge(&emulator, &fixture, &case).await;
+        assert_eq!(
+            name, SOFTWARE_TOKEN_MFA,
+            "case {case:?}: the enrolled factor must be challenged, got {name:?}"
+        );
+        let (status, signed_in) = answer_challenge(
+            &emulator,
+            &fixture,
+            &session,
+            &one_time_password(in_force, step + 1),
+        )
+        .await;
+        let issued = signed_in["AuthenticationResult"]["AccessToken"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            status == 200 && !issued.is_empty(),
+            "case {case:?}: the key in force must complete the sign-in, got {status} with \
+             {signed_in}"
+        );
+        let (name, settings, preferred) = self_read(&emulator, &issued).await;
+        assert_eq!(
+            (name.as_str(), settings.as_slice(), preferred.as_deref()),
+            (
+                USERNAME,
+                [SOFTWARE_TOKEN_MFA.to_string()].as_slice(),
+                Some(SOFTWARE_TOKEN_MFA)
+            ),
+            "case {case:?}: the issued token must resolve the enrolled user, got {name:?} with \
+             {settings:?} and {preferred:?}"
+        );
+    }
 }
