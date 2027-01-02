@@ -3,8 +3,9 @@
 //! Engine state for the com-amazonaws-cloudhsmv2-baldrapiservice service.
 //!
 //! This module owns the cluster/HSM records the implemented operations read and
-//! write, the id minting that satisfies the modelled id patterns, and the single
-//! place where a clock-owed status transition is materialised ([`settle`]).
+//! write, the id minting that issues identifiers in the form CloudHSM issues them in,
+//! and the single place where a clock-owed status transition is materialised
+//! ([`settle`]).
 //!
 //! The network a cluster is placed in is NOT held here: a subnet is Amazon EC2's
 //! resource, so [`ec2_subnets`] resolves what a request names against the service
@@ -258,13 +259,18 @@ pub fn names_unwritable_tag(tags: &[Tag]) -> bool {
     tags.iter().any(|tag| is_reserved_tag_key(&tag.key))
 }
 
-/// The alphabet the modelled cloudhsm id patterns accept — `[2-7a-zA-Z]` for
-/// `^cluster-[2-7a-zA-Z]{11,16}$`, `^hsm-[2-7a-zA-Z]{11,16}$` and
-/// `^backup-[2-7a-zA-Z]{11,16}$`.
-const ID_ALPHABET: &[u8] = b"234567abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+/// The alphabet every cloudhsm identifier this service ISSUES draws its body from: the
+/// lowercase base32 alphabet `[a-z2-7]`.
+///
+/// The modelled patterns (`^cluster-[2-7a-zA-Z]{11,16}$`, `^hsm-[2-7a-zA-Z]{11,16}$`,
+/// `^backup-[2-7a-zA-Z]{11,16}$`) are wider ACCEPTANCE patterns: they also admit
+/// uppercase letters and bodies of up to 16 characters, because a pattern says what a
+/// request may carry, not what the service hands back. An identifier CloudHSM issues is
+/// lowercase base32, so nothing minted here carries a character outside this alphabet.
+const ID_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz234567";
 
-/// How many alphabet characters a minted `cluster-`/`hsm-` id carries. Inside the
-/// modelled 11..16 window.
+/// How many alphabet characters a minted `cluster-`/`hsm-` id carries: the length of an
+/// issued body, inside the modelled 11..16 acceptance window.
 const ID_BODY_LEN: usize = 11;
 
 /// The direction tokens an Availability Zone name may carry, per the
@@ -303,7 +309,8 @@ impl Pending {
 /// One HSM inside a cluster.
 #[derive(Debug, Clone)]
 pub struct HsmRecord {
-    /// The HSM's id, matching `^hsm-[2-7a-zA-Z]{11,16}$`.
+    /// The HSM's id, of the issued form `^hsm-[a-z2-7]{11}$` — inside the modelled
+    /// acceptance pattern `^hsm-[2-7a-zA-Z]{11,16}$`.
     pub hsm_id: String,
     /// The cluster that contains it.
     pub cluster_id: String,
@@ -354,7 +361,8 @@ impl HsmRecord {
 /// One CloudHSM cluster.
 #[derive(Debug, Clone)]
 pub struct ClusterRecord {
-    /// The cluster's id, matching `^cluster-[2-7a-zA-Z]{11,16}$`.
+    /// The cluster's id, of the issued form `^cluster-[a-z2-7]{11}$` — inside the
+    /// modelled acceptance pattern `^cluster-[2-7a-zA-Z]{11,16}$`.
     pub cluster_id: String,
     /// The HSM type every HSM in the cluster has.
     pub hsm_type: String,
@@ -458,6 +466,19 @@ impl ClusterRecord {
     /// `InitializeCluster` installs a cluster certificate from.
     pub fn is_awaiting_claim(&self) -> bool {
         self.state == CLUSTER_UNINITIALIZED
+    }
+
+    /// The Region the cluster is placed in, read off the Availability Zones of the subnets
+    /// it was created in ([`region_of_zone`]): a cluster lives in the Region whose zones
+    /// hold its subnets, and its ARN carries that Region. `None` for a record mapped to no
+    /// zone at all.
+    pub fn region(&self) -> Option<&str> {
+        // The lowest zone name, so the answer does not depend on a hash order; every zone
+        // of one cluster is in one Region, because every one of its subnets is in one VPC.
+        self.subnet_mapping
+            .keys()
+            .filter_map(|zone| region_of_zone(zone))
+            .min()
     }
 
     /// The position of `az` among this cluster's mapped Availability Zones, used
@@ -653,7 +674,7 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
         hasher.finalize().into()
     }
 
-    /// A fresh cluster id matching `^cluster-[2-7a-zA-Z]{11,16}$`.
+    /// A fresh cluster id of the form CloudHSM issues one in, `^cluster-[a-z2-7]{11}$`.
     pub fn mint_cluster_id(&mut self) -> String {
         loop {
             let body = encode_in_id_alphabet(&self.digest("cluster"), ID_BODY_LEN);
@@ -664,8 +685,8 @@ impl ComAmazonawsCloudhsmv2BaldrapiserviceState {
         }
     }
 
-    /// A fresh HSM id matching `^hsm-[2-7a-zA-Z]{11,16}$`, unique across every
-    /// cluster this emulator holds.
+    /// A fresh HSM id of the form CloudHSM issues one in, `^hsm-[a-z2-7]{11}$`, unique
+    /// across every cluster this emulator holds.
     pub fn mint_hsm_id(&mut self) -> String {
         loop {
             let body = encode_in_id_alphabet(&self.digest("hsm"), ID_BODY_LEN);
@@ -727,7 +748,8 @@ pub fn resource_kind(resource_id: &str) -> &'static str {
     }
 }
 
-/// `len` characters of `digest`, each byte folded into [`ID_ALPHABET`].
+/// `len` characters of `digest`, each byte folded into [`ID_ALPHABET`] — so every
+/// character of a minted id body is one that alphabet holds.
 fn encode_in_id_alphabet(digest: &[u8], len: usize) -> String {
     digest
         .iter()
@@ -762,6 +784,42 @@ pub fn request_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> Stri
         .map(|scope| scope.region)
         .filter(|region| region_names_modelled_azs(region))
         .unwrap_or_else(|| DEFAULT_REGION.to_string())
+}
+
+/// The ARN CloudHSM addresses the resource `resource_id` names by, in `region`.
+///
+/// The modelled `CloudHsmArn`
+/// (`^arn:aws(-(us-gov))?:cloudhsm:<region>:<account>:(backup/backup|cluster/cluster|hsm/hsm)-[2-7a-zA-Z]{11,16}$`)
+/// writes the resource field as `<kind>/<identifier>`, and the identifier itself names the
+/// kind ([`resource_kind`]), so one function serves every kind of resource this service
+/// addresses. Built through the one builder every ARN of this emulator comes from, so the
+/// partition, the account and the field order are not spelled here.
+pub fn resource_arn(region: &str, resource_id: &str) -> String {
+    ::engine::emulator_arn(
+        ARN_NAMESPACE,
+        region,
+        &format!("{}/{resource_id}", resource_kind(resource_id)),
+    )
+}
+
+/// The vendor namespace a CloudHSM ARN carries — the service's own, shared with CloudHSM
+/// Classic, as the modelled `CloudHsmArn` pattern spells it.
+pub const ARN_NAMESPACE: &str = "cloudhsm";
+
+/// The Region an Availability Zone name belongs to: the zone's trailing letter dropped.
+///
+/// An AZ name is its Region followed by one letter (the modelled `ExternalAz` pattern
+/// `^[a-z]{2}(-(gov))?-(east|west|north|south|central){1,2}-\d[a-z]$`), so a zone name
+/// carries the Region it is in. `None` for a value that is no such zone name.
+pub fn region_of_zone(zone: &str) -> Option<&str> {
+    // Read back to front: the zone letter is one ASCII character, so what precedes it is
+    // the Region label, which has to be one this service's zones are named from.
+    let letter = zone.chars().next_back()?;
+    if !letter.is_ascii_lowercase() {
+        return None;
+    }
+    let region = &zone[..zone.len() - 1];
+    region_names_modelled_azs(region).then_some(region)
 }
 
 /// Whether `<region><letter>` can satisfy the modelled `ExternalAz` pattern
@@ -1038,6 +1096,150 @@ mod deleted_clusters {
                 held, expected,
                 "case {case:?}: expected the {excess} clusters deleted longest ago to be \
                  reclaimed and nothing else, got {held:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod minted_ids {
+    //! The FORM of the identifiers this service issues.
+    //!
+    //! A modelled id pattern is what a request may CARRY; an identifier this service hands
+    //! back is one it ISSUED, and CloudHSM issues `cluster-`, `hsm-` and `backup-` ids as a
+    //! fixed-length body of lowercase base32 characters, so every minter draws from that
+    //! one alphabet and nothing wider.
+
+    use super::*;
+
+    /// The characters a minted cloudhsm id body may carry: the lowercase base32 alphabet
+    /// `[a-z2-7]`, written out rather than read off [`ID_ALPHABET`] so a change to that
+    /// constant fails here.
+    const ISSUED_ALPHABET: &str = "abcdefghijklmnopqrstuvwxyz234567";
+
+    /// Whether `character` is one the issued alphabet holds.
+    fn is_issued_character(character: char) -> bool {
+        ISSUED_ALPHABET.contains(character)
+    }
+
+    /// Whether `value` satisfies the modelled ACCEPTANCE pattern for an id prefixed
+    /// `prefix` — `^<prefix>[2-7a-zA-Z]{11,16}$`
+    /// (`smithy_query(query="shape",shape="ClusterId,HsmId,BackupId")`). Every issued id is
+    /// inside it, which is the relation between the two classes.
+    fn is_modelled_id(value: &str, prefix: &str) -> bool {
+        let Some(body) = value.strip_prefix(prefix) else {
+            return false;
+        };
+        (11..=16).contains(&body.chars().count())
+            && body
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || ('2'..='7').contains(&c))
+    }
+
+    /// How many ids a case mints of one kind: enough that a minter folding its digest into
+    /// a wider alphabet shows up, since each minted body draws 11 characters.
+    const MINTS_PER_KIND: usize = 64;
+
+    /// One kind of identifier this service mints: the prefix AWS gives it and the minter
+    /// that issues it.
+    type Minter = (
+        &'static str,
+        fn(&mut ComAmazonawsCloudhsmv2BaldrapiserviceState) -> String,
+    );
+
+    /// Every cloudhsm identifier this service mints from the issued alphabet.
+    const MINTERS: &[Minter] = &[
+        (
+            "cluster-",
+            ComAmazonawsCloudhsmv2BaldrapiserviceState::mint_cluster_id,
+        ),
+        (
+            "hsm-",
+            ComAmazonawsCloudhsmv2BaldrapiserviceState::mint_hsm_id,
+        ),
+    ];
+
+    #[test]
+    fn every_minted_id_is_drawn_from_the_lowercase_base32_alphabet() {
+        for (prefix, mint) in MINTERS {
+            let mut store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+            let mut minted: Vec<String> = Vec::with_capacity(MINTS_PER_KIND);
+
+            for index in 0..MINTS_PER_KIND {
+                let case = format!("{prefix} id #{index}");
+                let id = mint(&mut store);
+                let body = id.strip_prefix(prefix).unwrap_or_default();
+
+                assert!(
+                    id.starts_with(prefix),
+                    "case {case:?}: expected an id prefixed {prefix:?}, got {id:?}"
+                );
+                assert_eq!(
+                    body.chars().count(),
+                    ID_BODY_LEN,
+                    "case {case:?}: expected a body of {ID_BODY_LEN} characters, got {id:?}"
+                );
+                let outside: Vec<char> = body.chars().filter(|c| !is_issued_character(*c)).collect();
+                assert!(
+                    outside.is_empty(),
+                    "case {case:?}: expected every body character to come from \
+                     {ISSUED_ALPHABET:?}, got {outside:?} in {id:?}"
+                );
+                // The issued class sits INSIDE the modelled acceptance pattern, so an id
+                // this service hands back is still one a client may send back to it.
+                assert!(
+                    is_modelled_id(&id, prefix),
+                    "case {case:?}: expected the issued id to satisfy the modelled \
+                     acceptance pattern, got {id:?}"
+                );
+
+                minted.push(id);
+            }
+
+            // Distinctness is the other half of the rule: narrowing the alphabet may not
+            // make two resources share an identifier.
+            let mut distinct = minted.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            assert_eq!(
+                distinct.len(),
+                minted.len(),
+                "case {prefix:?}: expected {MINTS_PER_KIND} distinct ids, got {minted:?}"
+            );
+            // Lowercase ids cannot collide in a case-insensitive store either: folded to
+            // one case they are still as many.
+            let mut folded: Vec<String> = minted.iter().map(|id| id.to_lowercase()).collect();
+            folded.sort_unstable();
+            folded.dedup();
+            assert_eq!(
+                folded.len(),
+                minted.len(),
+                "case {prefix:?}: expected {MINTS_PER_KIND} ids that stay distinct when \
+                 case is folded, got {minted:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_minted_eni_id_is_lowercase_hex() {
+        // The ENI a cluster's HSM reports is Amazon EC2's id class,
+        // `^eni-[0-9a-fA-F]{8,17}$`, and EC2 issues it in lowercase hex — a different
+        // alphabet from the cloudhsm ids above, pinned here so the two do not drift into
+        // each other.
+        let mut store = ComAmazonawsCloudhsmv2BaldrapiserviceState::default();
+        for index in 0..MINTS_PER_KIND {
+            let case = format!("eni id #{index}");
+            let id = store.mint_eni_id();
+            let body = id.strip_prefix("eni-").unwrap_or_default();
+            assert_eq!(
+                body.chars().count(),
+                17,
+                "case {case:?}: expected a 17-character body, got {id:?}"
+            );
+            assert!(
+                body.chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                "case {case:?}: expected a lowercase hex body, got {id:?}"
             );
         }
     }

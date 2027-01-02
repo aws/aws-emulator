@@ -33,6 +33,9 @@
 //!    a value its enum declares (asserted against the value sets rendered FROM the model,
 //!    so a name this service spells by hand and the model no longer declares fails), and
 //!    every value this service mints for one satisfies that member's modelled constraint.
+//!    An identifier it mints satisfies more than that constraint: a modelled id pattern is
+//!    a wide ACCEPTANCE pattern, while an id the service hands back is one it ISSUED, so
+//!    every `ClusterId` and `HsmId` projected here is of the issued form as well.
 //! 8. `Cluster$SecurityGroup` names a security group the owner of security groups REALLY
 //!    holds: created in the VPC the cluster was placed in, named and described after that
 //!    cluster, admitting only itself on the ports an HSM client reaches an HSM on — and
@@ -54,7 +57,8 @@ use service_com_amazonaws_cloudhsmv2_baldrapiservice::ops::types::shared_types::
 };
 
 use crate::cluster_lifecycle::{
-    claim, error_code, is_hex_id, is_modelled_id, poll_until, Emulator, REGION, SMITHY_PROTOCOL,
+    claim, error_code, is_hex_id, is_issued_id, is_modelled_id, poll_until, Emulator, REGION,
+    SMITHY_PROTOCOL,
 };
 
 /// The value the `smithy-protocol` header carries on every request and response of the
@@ -1267,6 +1271,11 @@ fn assert_cluster_inside_the_model(cluster: &Value, case: &str, seen_through: &s
 
     let cluster_id = cluster["ClusterId"].as_str().unwrap_or_default();
     assert!(
+        is_issued_id(cluster_id, "cluster-"),
+        "case {case:?}: {what} reports ClusterId {cluster_id:?}, which is not of the form \
+         CloudHSM issues, ^cluster-[a-z2-7]{{11}}$"
+    );
+    assert!(
         is_modelled_id(cluster_id, "cluster-"),
         "case {case:?}: {what} reports ClusterId {cluster_id:?}, outside the modelled \
          ^cluster-[2-7a-zA-Z]{{11,16}}$"
@@ -1387,6 +1396,11 @@ fn assert_hsm_inside_the_model(hsm: &Value, cluster: &Value, case: &str, seen_th
     assert_modelled_enum(hsm, "State", HSM_STATE_VALUES, case, &what);
 
     let hsm_id = hsm["HsmId"].as_str().unwrap_or_default();
+    assert!(
+        is_issued_id(hsm_id, "hsm-"),
+        "case {case:?}: {what} reports HsmId {hsm_id:?}, which is not of the form CloudHSM \
+         issues, ^hsm-[a-z2-7]{{11}}$"
+    );
     assert!(
         is_modelled_id(hsm_id, "hsm-"),
         "case {case:?}: {what} reports HsmId {hsm_id:?}, outside the modelled \

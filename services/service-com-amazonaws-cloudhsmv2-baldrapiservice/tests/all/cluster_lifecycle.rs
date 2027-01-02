@@ -185,6 +185,27 @@ pub(crate) fn is_modelled_id(value: &str, prefix: &str) -> bool {
             .all(|b| b.is_ascii_alphabetic() || (b'2'..=b'7').contains(&b))
 }
 
+/// How many characters the body of an ISSUED cloudhsm id carries.
+pub(crate) const ISSUED_BODY_LEN: usize = 11;
+
+/// Whether `value` is a cloudhsm id of the form the service ISSUES one in,
+/// `^<prefix>[a-z2-7]{11}$`: a body of [`ISSUED_BODY_LEN`] characters drawn from the
+/// lowercase base32 alphabet.
+///
+/// Every issued id also satisfies [`is_modelled_id`] — the wider pattern the model
+/// ACCEPTS, which admits uppercase letters and longer bodies — while most values that
+/// pattern accepts are not ids CloudHSM ever hands out, which is why a client that
+/// validates or canonicalises an id against the issued form needs this narrower one.
+pub(crate) fn is_issued_id(value: &str, prefix: &str) -> bool {
+    let Some(body) = value.strip_prefix(prefix) else {
+        return false;
+    };
+    body.len() == ISSUED_BODY_LEN
+        && body
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b))
+}
+
 /// Whether `value` is one of the ids modelled as `^<prefix>[0-9a-fA-F]{8,17}$`.
 pub(crate) fn is_hex_id(value: &str, prefix: &str) -> bool {
     let Some(body) = value.strip_prefix(prefix) else {
@@ -393,6 +414,11 @@ async fn create_cluster_computes_the_cluster_and_describe_clusters_returns_it() 
 
         let cluster_id = cluster["ClusterId"].as_str().unwrap_or_default().to_string();
         assert!(
+            is_issued_id(&cluster_id, "cluster-"),
+            "case {name:?}: expected an id of the form CloudHSM issues, \
+             ^cluster-[a-z2-7]{{11}}$, got {cluster_id:?}"
+        );
+        assert!(
             is_modelled_id(&cluster_id, "cluster-"),
             "case {name:?}: expected an id matching ^cluster-[2-7a-zA-Z]{{11,16}}$, got \
              {cluster_id:?}"
@@ -574,6 +600,11 @@ async fn an_hsm_is_visible_in_its_cluster_and_gone_after_it_is_deleted() {
         let hsm = created_hsm["Hsm"].clone();
 
         let hsm_id = hsm["HsmId"].as_str().unwrap_or_default().to_string();
+        assert!(
+            is_issued_id(&hsm_id, "hsm-"),
+            "case {name:?}: expected an id of the form CloudHSM issues, ^hsm-[a-z2-7]{{11}}$, \
+             got {hsm_id:?}"
+        );
         assert!(
             is_modelled_id(&hsm_id, "hsm-"),
             "case {name:?}: expected an id matching ^hsm-[2-7a-zA-Z]{{11,16}}$, got {hsm_id:?}"
@@ -2534,6 +2565,11 @@ async fn a_create_over_the_rpcv2_cbor_wire_is_the_same_call_as_over_the_json_wir
         );
         let cluster = response["Cluster"].clone();
         let cluster_id = cluster["ClusterId"].as_str().unwrap_or_default().to_string();
+        assert!(
+            is_issued_id(&cluster_id, "cluster-"),
+            "case {case:?}: expected an id of the form CloudHSM issues, \
+             ^cluster-[a-z2-7]{{11}}$, got {cluster_id:?}"
+        );
         assert!(
             is_modelled_id(&cluster_id, "cluster-"),
             "case {case:?}: expected an id matching ^cluster-[2-7a-zA-Z]{{11,16}}$, got \

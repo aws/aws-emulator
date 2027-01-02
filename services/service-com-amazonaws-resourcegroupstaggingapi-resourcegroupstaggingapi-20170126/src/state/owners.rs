@@ -82,6 +82,12 @@
 //! `GetResources` discovers, and a `sagemaker` ARN it holds no tag set for is ITS own
 //! refusal as a per-resource failure.
 //!
+//! AWS CloudHSM is linked in both halves too: a cluster carries ONE tag set, that service's
+//! own, so a tag written here is what its `ListTags` reports, a tag written there is what
+//! `GetResources` discovers, a cluster it has deleted is out of this API's answers with no
+//! untag, and a `cloudhsm` ARN naming a resource it holds none of is ITS not-found
+//! per-resource failure.
+//!
 //! The `apigateway` namespace is SHARED by two control planes, so [`visit`] offers
 //! an ARN of it to both: API Gateway's REST plane first, and — only for an ARN that
 //! plane does not address at all — API Gateway V2's. Each resolves against its own
@@ -96,6 +102,7 @@ use std::time::SystemTime;
 // workspace resolves them at stays in one place.
 use service_com_amazonaws_apigateway_backplanecontrolservice as owner_apigateway;
 use service_com_amazonaws_apigatewayv2_apigatewayv2 as owner_apigatewayv2;
+use service_com_amazonaws_cloudhsmv2_baldrapiservice as owner_cloudhsm;
 use service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as owner_cloudwatch;
 use service_com_amazonaws_cloudwatchlogs_logs_20140328 as owner_logs;
 use service_com_amazonaws_connecthealth_connecthealth as owner_connecthealth;
@@ -312,6 +319,7 @@ pub fn visit<Eng: Send + Sync + 'static>(
             resolved => resolved,
         },
         "cloudwatch" => cloudwatch(engine, arn, change),
+        "cloudhsm" => cloudhsm(engine, arn, change),
         "mediaconvert" => mediaconvert(engine, arn, change),
         "health-agent" => health_agent(engine, arn, change),
         "sqs" => sqs(engine, arn, change),
@@ -382,6 +390,36 @@ pub fn tagged_resources<Eng: Send + Sync + 'static>(
         let state = state.lock();
         for (arn, tags) in owner_cloudwatch::state::tag_index::tagged_resources(&state, region) {
             record(arn, cloudwatch_pairs(&tags));
+        }
+    }
+
+    if let Some(state) = owner_cloudhsm::state::service_state(engine) {
+        // A CloudHSM cluster is a REGIONAL resource of that service — it is placed in the
+        // subnets of one Region's Availability Zones, which is the Region its ARN carries —
+        // so the clusters this projection reports are the ones of the serving Region, each
+        // under the ARN that service addresses it by. Only the clusters it still resolves as
+        // resources are rows: one it has deleted is out of this projection with no untag.
+        //
+        // What the CLOCK already owes is materialised first, as it is for the owners below:
+        // the transition was owed at this instant whether or not anybody called.
+        let mut state = state.lock();
+        state.settle(SystemTime::now());
+        let rows: Vec<(String, Tags)> = state
+            .ordered_clusters()
+            .into_iter()
+            .filter(|cluster| cluster.region() == Some(region))
+            // The same rule that service resolves a tagging identifier by: a cluster it has
+            // deleted resolves to nothing, so it is no row here either.
+            .filter(|cluster| !cluster.is_gone())
+            .map(|cluster| {
+                (
+                    owner_cloudhsm::state::resource_arn(region, &cluster.cluster_id),
+                    plain_tag_pairs!(cluster.tags),
+                )
+            })
+            .collect();
+        for (arn, tags) in rows {
+            record(arn, tags);
         }
     }
 
@@ -1942,6 +1980,92 @@ fn cloudwatch_absent(
 /// raises its tag count by nothing, is accepted.
 fn cloudwatch_tag_ceiling() -> Resolution {
     absent_worded(400, "InvalidParameterValue", None)
+}
+
+/// The resource kinds a CloudHSM ARN can address a TAG SET of: the kinds its own
+/// `TagResource`, `UntagResource` and `ListTags` take an identifier of
+/// (`ResourceId`, `^(?:cluster|backup)-[2-7a-zA-Z]{11,16}$`). An ARN of that namespace
+/// naming any other kind of its resources — an HSM — addresses no tag set of its.
+const CLOUDHSM_TAGGED_KINDS: &[&str] = &["cluster", "backup"];
+
+/// AWS CloudHSM: a cluster, whose tags are that cluster's own — the resource kind that
+/// service holds a tag set for, which its own `TagResource`, `UntagResource` and `ListTags`
+/// address by the identifier CloudHSM issued for it. So the set this API reads and writes IS
+/// the set its `ListTags` reports: a tag written here is what that listing returns, a key
+/// untagged there disappears from this API's answers, and a cluster deleted there is out of
+/// them with no untag.
+///
+/// A cloudhsm ARN writes its resource field as `<kind>/<identifier>`
+/// (`CloudHsmArn`), and the identifier behind that separator is the value that service's own
+/// tagging calls take, resolved through the ONE accessor all of them go through
+/// ([`owner_cloudhsm::state::ComAmazonawsCloudhsmv2BaldrapiserviceState::resource_tags_mut`]),
+/// so the resources this API can tag are that service's own with no second copy of the
+/// resolution here to drift from them.
+///
+/// An identifier that service holds no resource for is [`Resolution::Absent`] carrying ITS
+/// own refusal for one it cannot resolve — its `CloudHsmResourceNotFoundException` at the
+/// HTTP 400 its model classifies it at, and the sentence it words that class with — so a
+/// client reading `FailedResourcesMap` gets that service's code, status and words, and the
+/// ARN is never written into this crate's store as if it had been tagged.
+fn cloudhsm<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    arn: &ParsedArn,
+    change: Option<&Change<'_>>,
+) -> Resolution {
+    let Some(state) = owner_cloudhsm::state::service_state(engine) else {
+        return Resolution::Unowned;
+    };
+    let Some((kind, resource_id)) = arn.resource.split_once('/') else {
+        return Resolution::Unowned;
+    };
+    if !CLOUDHSM_TAGGED_KINDS.contains(&kind) {
+        return Resolution::Unowned;
+    }
+
+    let mut store = state.lock();
+    // A resolution sees the store a report of it sees: what the CLOCK already owes is
+    // materialised first — as that service's own tag writers do it — so a resource it has
+    // already reclaimed is not tagged back into being.
+    store.settle(SystemTime::now());
+
+    let Some(held) = store.resource_tags_mut(resource_id) else {
+        return absent(
+            "CloudHsmResourceNotFoundException",
+            owner_cloudhsm::state::resource_not_found_text(resource_id),
+        );
+    };
+
+    let mut pairs: Tags = plain_tag_pairs!(held);
+    if let Some(change) = change {
+        if let Err(would_hold) = change.apply(&mut pairs) {
+            return Resolution::TooManyTags(would_hold);
+        }
+        // That service's own ceiling on one resource's tag set, which a write through this
+        // API is held to exactly as a write through its own `TagResource` is — and, as
+        // there, NOTHING is written when the merged set would pass it.
+        if pairs.len() > owner_cloudhsm::state::MAX_TAGS_PER_RESOURCE {
+            return Resolution::TooManyTags(pairs.len());
+        }
+        // Edited IN PLACE, which is what keeps one tag set per resource: a tag the change
+        // does not name keeps its position and the exact value that service stored for it.
+        match change {
+            Change::Upsert { tags: upserts, .. } => {
+                for (key, value) in upserts.iter() {
+                    match held.iter_mut().find(|tag| &tag.key == key) {
+                        Some(carried) => carried.value = value.clone(),
+                        None => held.push(owner_cloudhsm::ops::types::Tag {
+                            key: key.clone(),
+                            value: value.clone(),
+                        }),
+                    }
+                }
+            }
+            Change::Remove(keys) => {
+                held.retain(|tag| !keys.iter().any(|removed| removed == &tag.key));
+            }
+        }
+    }
+    Resolution::Present { tags: Some(pairs) }
 }
 
 /// Amazon CloudWatch Logs: the resources that service holds a tag set for — a log group,
