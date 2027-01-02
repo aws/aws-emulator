@@ -280,8 +280,31 @@ impl EvaluationGrid {
         Some(periods_back)
     }
 
-    /// How long the end of the range an evaluation running at `now_secs` grades LAGS that
-    /// instant, for periods `period` seconds wide — the span the evaluation range has to reach
+    /// The instant this grid next yields a period an evaluation running at `now_secs` has NOT
+    /// graded yet, for periods `period` seconds wide.
+    ///
+    /// An alarm reaches one verdict per period it grades — `Period` is "the length, in seconds,
+    /// used each time the metric specified in `MetricName` is evaluated"
+    /// (`PutMetricAlarmInput$Period`) — so an evaluation run before this instant grades exactly
+    /// the windows the last one did and has nothing further to read out of the series, while one
+    /// run at or after it reads a window no evaluation of this alarm has seen.
+    ///
+    /// The range this grid grades ends on its own boundaries and advances one of them at a time
+    /// ([`Self::range_end`]): a period at a time for an ALIGNED grid, whose boundaries are the
+    /// clock boundaries the alarm's period repeats at, and a storage granule at a time for a
+    /// ROLLING one ([`rolling_range_end`]), whose "fastest detection" is exactly that its end does
+    /// not wait for a calendar boundary of the alarm's own period.
+    #[must_use]
+    pub fn next_graded_period_secs(self, now_secs: f64, period: f64) -> f64 {
+        let step = if self.aligned {
+            period
+        } else {
+            period.clamp(1.0, REGULAR_RESOLUTION_SECS)
+        };
+        self.range_end(now_secs, period) + step
+    }
+
+    /// How long the end of the range an evaluation running at `now_secs` grades LAGS that    /// instant, for periods `period` seconds wide — the span the evaluation range has to reach
     /// back over on top of the look-back ([`super::evaluation_range_periods`]).
     ///
     /// For an ALIGNED grid, however long the period the clock is in has been open, since nothing
@@ -785,6 +808,54 @@ mod tests {
                             "case {case:?}: a look-back of {evaluation_periods} periods is counted \
                              back from the end of the newest period graded ({end}), so it opens at \
                              {expected}, got {start}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// RULE: the instant a grid next yields a period it has not graded yet is the FIRST instant
+    /// past the evaluation instant whose range ends later — so an evaluation run before it grades
+    /// exactly the periods this one did, and one run at it reads a period no earlier evaluation of
+    /// the alarm has seen. Asserted for both windows, every period width an alarm may carry and
+    /// every phase into that width.
+    #[test]
+    fn the_next_graded_period_is_the_first_instant_whose_range_ends_later() {
+        for (window_case, window, _) in windows() {
+            let alarm = MetricAlarm {
+                evaluation_window: window,
+                ..MetricAlarm::default()
+            };
+            for &period in EVERY_PERIOD_SECS {
+                for now in phases(period) {
+                    let case =
+                        format!("{window_case}, a {period}-second period evaluated at {now}");
+                    let grid = EvaluationGrid::of(&alarm, now);
+                    let end = grid.range_end(now, period);
+                    let next = grid.next_graded_period_secs(now, period);
+                    assert!(
+                        next > now,
+                        "case {case:?}: a period the evaluation at {now} has not graded yet opens \
+                         after it, got {next}"
+                    );
+                    assert!(
+                        grid.range_end(next, period) > end,
+                        "case {case:?}: the range of an evaluation at {next} must end later than \
+                         the {end} this one's did, got {}",
+                        grid.range_end(next, period)
+                    );
+                    // And it is the FIRST such instant: a hair before it, the range still ends
+                    // exactly where this evaluation's did.
+                    let hair = (period / 1_000.0).clamp(TOLERANCE_SECS, 1.0);
+                    let before = next - hair;
+                    if before > now {
+                        assert!(
+                            (grid.range_end(before, period) - end).abs() < TOLERANCE_SECS,
+                            "case {case:?}: an evaluation at {before}, a hair before {next}, still \
+                             grades the periods this one did, so its range must end at {end}, got \
+                             {}",
+                            grid.range_end(before, period)
                         );
                     }
                 }

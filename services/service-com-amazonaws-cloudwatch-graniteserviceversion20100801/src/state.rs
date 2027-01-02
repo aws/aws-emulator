@@ -1710,6 +1710,25 @@ pub struct StoredAlarm {
     /// decides exactly as one with them on, so what it has already decided is not forgotten when
     /// the switch comes back on.
     pub decided_over_measurement_secs: Option<f64>,
+    /// The newest instant, in epoch seconds, of a datapoint the EXPLANATION this alarm now
+    /// reports was computed over; `None` for an explanation that rests on no measurement of the
+    /// series at all — one a caller forced, one a missing-data treatment decided, and the one a
+    /// write left behind.
+    ///
+    /// "An explanation for the alarm state" (`MetricAlarm$StateReason` / `$StateReasonData`) is
+    /// the record of the evaluation that last graded the series, so an evaluation that graded a
+    /// datapoint newer than this one writes its own explanation and stamps
+    /// `StateUpdatedTimestamp` with it — whether or not the state it computed differs from the
+    /// one the alarm already reports, since "the date and time that the alarm's `StateValue` most
+    /// recently changed" (`MetricAlarm$StateTransitionedTimestamp`) is the member that moves only
+    /// for a CHANGE. An evaluation that graded nothing newer found nothing out about the series,
+    /// so it leaves the record where it stands.
+    ///
+    /// Kept beside [`Self::decided_over_measurement_secs`] rather than folded into it, because
+    /// what the alarm has DECIDED over governs when the actions of a standing state are invoked
+    /// again — a cadence of its own ([`alarm_evaluation::REINVOCATION_INTERVAL_SECS`]) — while
+    /// this governs what the alarm REPORTS, which every read of it answers from.
+    pub explained_over_measurement_secs: Option<f64>,
 }
 
 /// One CONTRIBUTOR of a multi-time-series alarm, as the evaluation that graded it left it: the

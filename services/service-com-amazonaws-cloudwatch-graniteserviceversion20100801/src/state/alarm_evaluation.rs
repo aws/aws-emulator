@@ -511,6 +511,12 @@ const FORCED_STATE_SECS: f64 = 60.0;
 ///
 /// An alarm nothing publishes for keeps the full span above: there is no new measurement for an
 /// evaluation to find, so nothing was asked of it.
+///
+/// It is a FLOOR rather than the whole answer: the evaluation that takes the state back is owed no
+/// earlier than this, and no earlier than the alarm's own grid has a period it has not graded yet
+/// ([`EvaluationGrid::next_graded_period_secs`]), because an evaluation that re-grades the windows
+/// the alarm has already been evaluated over reaches the verdict the alarm already reported rather
+/// than the one the publish asked for ([`State::arm_forced_state`]).
 const FORCED_STATE_WITH_NEW_DATA_SECS: f64 = 5.0;
 
 /// How one evaluated window's datapoint stands against the alarm's threshold.
@@ -1245,7 +1251,9 @@ impl State {
     /// for: its next evaluation is owed at the end of it
     /// ([`Self::forced_state_span_secs`]), or at the end of the shorter span a force stands for
     /// against an arriving datapoint ([`FORCED_STATE_WITH_NEW_DATA_SECS`]) when the series is
-    /// published into meanwhile. A name no metric alarm carries arms nothing.
+    /// published into meanwhile — never before the alarm's own grid has a period it has not
+    /// graded yet, since that is what an evaluation reads
+    /// ([`EvaluationGrid::next_graded_period_secs`]). A name no metric alarm carries arms nothing.
     pub fn arm_forced_state(&mut self, name: &str, now_secs: f64) {
         // The alarm as it now stands, read before the write: the span is a function of its own
         // configuration.
@@ -1254,14 +1262,35 @@ impl State {
         };
         let span = self.forced_state_span_secs(&alarm, now_secs);
         let due = now_secs + span;
+        // The shortest span the force stands for, which is the one an arriving datapoint brings
+        // the evaluation forward to.
+        let shortest = span.min(FORCED_STATE_WITH_NEW_DATA_SECS);
+        // How long until the alarm's own grid yields a period no evaluation of it has graded yet
+        // ([`EvaluationGrid::next_graded_period_secs`]). An evaluation run before that instant
+        // would re-grade the windows the alarm has already been evaluated over, so it would take
+        // the forced state back with the explanation the alarm reported BEFORE the force, word for
+        // word: the same datapoints, of the same windows, against the same threshold. What takes a
+        // forced state back is the alarm's next evaluation, and an evaluation is a reading of
+        // something the alarm has not read yet — `Period` being "the length, in seconds, used each
+        // time the metric specified in `MetricName` is evaluated"
+        // (`PutMetricAlarmInput$Period`) — so the reclaim waits for that period, while still
+        // standing for no longer than the span above. An alarm whose configuration names no period
+        // at all has no grid of its own, so nothing further is waited for.
+        let fresh_reading = graded_window_secs(&alarm)
+            .map(|period| {
+                EvaluationGrid::of(&alarm, now_secs).next_graded_period_secs(now_secs, period)
+                    - now_secs
+            })
+            .unwrap_or(shortest);
         if let Some(stored) = self.alarms.get_mut(name) {
             stored.evaluation_due_secs = due;
             // The instant the force stands until against an arriving datapoint, which is the one
             // thing that brings the evaluation taking it back forward
             // ([`State::make_alarms_due`]): a client publishing into the series has asked for a
-            // verdict over it, so the force stands only as long as it takes to be read
-            // ([`FORCED_STATE_WITH_NEW_DATA_SECS`]) rather than for the whole span above.
-            stored.forced_state_until_secs = now_secs + span.min(FORCED_STATE_WITH_NEW_DATA_SECS);
+            // verdict over it, so the force stands only as long as it takes that verdict to be
+            // reached and read ([`FORCED_STATE_WITH_NEW_DATA_SECS`]) rather than for the whole
+            // span above.
+            stored.forced_state_until_secs = now_secs + fresh_reading.clamp(shortest, span);
             // The explanation the alarm now reports is the CALLER'S ("The reason that this
             // alarm is set to this specific state", `SetAlarmStateInput$StateReason`), so it is
             // not one an evaluation that grades a datapoint explains again
@@ -1270,15 +1299,65 @@ impl State {
         }
     }
 
-    /// Whether the state the metric alarm `name` now reports was decided over no datapoint of
-    /// the series at all — every slot of the window stood in for by its missing-data treatment.
+    /// Explain the state the alarm `name` ALREADY reports again, for an `evaluation` that
+    /// computed that same state over data the standing explanation does not rest on.
     ///
-    /// Read by the evaluation that grades a real datapoint, which explains such a state again
-    /// ([`Self::evaluate_metric_alarm`]). `false` for a name no metric alarm carries.
-    fn state_reached_without_datapoints(&self, name: &str) -> bool {
-        self.alarms
-            .get(name)
-            .is_some_and(|stored| stored.state_reached_without_datapoints)
+    /// "An explanation for the alarm state" (`MetricAlarm$StateReason`, and `$StateReasonData`
+    /// beside it) names what the state rests on — the datapoints that were graded, the instant
+    /// the series was queried at and the threshold they were compared against — so it is the
+    /// record of the LAST evaluation that graded the series rather than of the transition that
+    /// first announced the state: an alarm standing in `OK` while its metric goes on being
+    /// published into reports the reading its newest evaluation made, which is what lets a client
+    /// tell an alarm that is still being evaluated from one whose series has gone quiet. The
+    /// instant that record is stamped with moves with it, because `StateUpdatedTimestamp` is "the
+    /// time stamp of the last update to the value of either the `StateValue` or `EvaluationState`
+    /// parameters" (`MetricAlarm$StateUpdatedTimestamp`) while the member beside it reports "the
+    /// date and time that the alarm's `StateValue` most recently changed"
+    /// (`MetricAlarm$StateTransitionedTimestamp`) — so an update that re-asserts a state stamps
+    /// the first and leaves the second.
+    ///
+    /// Nothing else moves: the state did not change, so there is no transition instant, no
+    /// history item, no state-change event and no action — those belong to a transition
+    /// ([`Self::evaluate_metric_alarm`]).
+    ///
+    /// Three evaluations write nothing here, because none of them found anything out the record
+    /// does not already report: one that graded no real datapoint at all — every slot of its
+    /// window stood in for by the alarm's missing-data treatment, which is the same arm the
+    /// standing record already names; one whose newest graded datapoint is no newer than the one
+    /// the standing record was computed over ([`StoredAlarm::explained_over_measurement_secs`]);
+    /// and one that finds a record NO evaluation of the series wrote — the one the write that
+    /// configured the alarm left behind ("Unchecked: Initial alarm creation") or the one a caller
+    /// forced — which is an account of how the alarm came to be in this state rather than a
+    /// reading of the series, and is replaced by the TRANSITION that next moves the alarm rather
+    /// than by an evaluation that moves it nowhere. So the record is rewritten once per datapoint
+    /// the series really advances by, rather than once per evaluation this store happens to take.
+    fn re_explain_standing_state(&mut self, name: &str, evaluation: &Evaluation, now_secs: f64) {
+        if !evaluation.measured {
+            return;
+        }
+        let Some(stored) = self.alarms.get_mut(name) else {
+            return;
+        };
+        let graded_anew = match (
+            evaluation.measured_through_secs,
+            stored.explained_over_measurement_secs,
+        ) {
+            (Some(through), Some(over)) => through > over,
+            // A record no evaluation of the series computed is left to the rule that has always
+            // applied to it: only a state every slot of whose window was stood in for is
+            // explained again by the first evaluation that grades a real datapoint.
+            _ => stored.state_reached_without_datapoints,
+        };
+        if !graded_anew {
+            return;
+        }
+        stored.alarm.state_reason = Some(evaluation.reason.clone());
+        stored.alarm.state_reason_data = Some(evaluation.reason_data.clone());
+        stored.alarm.state_updated_timestamp = Some(to_timestamp(now_secs));
+        stored.state_reached_without_datapoints = false;
+        stored.explained_over_measurement_secs = evaluation
+            .measured_through_secs
+            .or(stored.explained_over_measurement_secs);
     }
 
     /// Record that the alarm `name` has INVOKED the actions the state it reports names again,
@@ -1466,32 +1545,16 @@ impl State {
             return;
         };
         budget.settled_one();
-        // An evaluation that computes the state the alarm already reports moves it nowhere, so
-        // NOTHING about the alarm changes: no history item, no action, no new instant on
-        // `StateUpdatedTimestamp` or `StateTransitionedTimestamp` — and not the EXPLANATION
-        // either. "An explanation for the alarm state" (`MetricAlarm$StateReason` /
-        // `$StateReasonData`, the decision record naming the datapoints that were graded) is the
-        // record of the evaluation that PUT the alarm in the state it is in, which is the one
-        // the state change announced for it: an evaluation that moved it nowhere decided nothing
-        // about that state, so the alarm goes on reporting the record of the evaluation that
-        // did, however many times it is graded again meanwhile.
+        // An evaluation that computes the state the alarm already reports moves it NOWHERE: it is
+        // no transition, so it records no history item, announces no state change and leaves
+        // `StateTransitionedTimestamp` — "the date and time that the alarm's `StateValue` most
+        // recently changed" (`MetricAlarm$StateTransitionedTimestamp`) — where the last real
+        // change left it.
         if alarm.state_value.as_deref() == Some(evaluation.state) {
-            // One exception, and it is about the EXPLANATION rather than the state: an alarm
-            // standing in a state its missing-data treatment decided — every slot of the window
-            // stood in for, so the record names no datapoint at all — is explained again by the
-            // first evaluation that grades a REAL datapoint of the series, even where that
-            // evaluation computes the same state. "An explanation for the alarm state" names
-            // what the state rests on, and from here it rests on the series rather than on the
-            // arm that stood in for it. Nothing else moves: the state did not change, so there
-            // is no transition instant, no history item and no action.
-            if evaluation.measured && self.state_reached_without_datapoints(name) {
-                if let Some(stored) = self.alarms.get_mut(name) {
-                    stored.alarm.state_reason = Some(evaluation.reason.clone());
-                    stored.alarm.state_reason_data = Some(evaluation.reason_data.clone());
-                    stored.state_reached_without_datapoints = false;
-                }
-            }
-            // What DOES happen again is the INVOCATION of the actions the state names, for an
+            // What it DOES write is its own decision record, where it graded data the standing
+            // one does not rest on ([`Self::re_explain_standing_state`]).
+            self.re_explain_standing_state(name, &evaluation, now_secs);
+            // And the INVOCATION of the actions the state names, for an
             // evaluation that re-asserted that state over a measurement the alarm had not
             // decided on yet: the series has been published into since, and the state this
             // evaluation computed from it is a fresh decision about the load rather than the one
@@ -1518,6 +1581,14 @@ impl State {
         stored.alarm.state_reason = Some(evaluation.reason.clone());
         stored.alarm.state_reason_data = Some(evaluation.reason_data.clone());
         stored.state_reached_without_datapoints = !evaluation.measured;
+        // The explanation this move wrote is the record of THIS evaluation, so what it rests on
+        // is the measurement this evaluation graded: a later evaluation of the same state that
+        // grades a newer one explains the state again over that newer data
+        // ([`Self::re_explain_standing_state`]). A move no datapoint decided rests on no
+        // measurement at all.
+        stored.explained_over_measurement_secs = evaluation
+            .measured_through_secs
+            .filter(|_| evaluation.measured);
         // The move itself invokes the actions the state it moved to names, over the measurement
         // this evaluation decided it on — which is the invocation a later evaluation re-asserting
         // the same state compares its own against. A move an alarm whose actions are switched off

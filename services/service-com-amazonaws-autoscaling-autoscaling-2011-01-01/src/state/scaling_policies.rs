@@ -1209,6 +1209,14 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
             .alarms
             .get(&name)
             .and_then(|stored| stored.decided_over_measurement_secs);
+        // And the measurement the EXPLANATION it reports was computed over, which belongs to that
+        // same state: the first evaluation after this write explains it again exactly when it
+        // grades something newer
+        // ([`cloudwatch::state::StoredAlarm::explained_over_measurement_secs`]).
+        let explained_over_measurement_secs = store
+            .alarms
+            .get(&name)
+            .and_then(|stored| stored.explained_over_measurement_secs);
         let (
             state_value,
             state_reason,
@@ -1298,6 +1306,7 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 // ([`cloudwatch::state::alarm_actions::ActionInvocation`]).
                 action_invocation,
                 decided_over_measurement_secs,
+                explained_over_measurement_secs,
             },
         );
         minted.push(Alarm {

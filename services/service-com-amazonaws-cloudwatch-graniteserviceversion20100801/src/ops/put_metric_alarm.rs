@@ -1543,6 +1543,15 @@ fn write_alarm(
         .alarms
         .get(&input.alarm_name)
         .and_then(|stored| stored.decided_over_measurement_secs);
+    // And so does the measurement the EXPLANATION the alarm reports was computed over: "its
+    // state is left unchanged" by an update, and the explanation is the record of the
+    // evaluation that decided that state, so the first evaluation after this write explains it
+    // again exactly when it grades something newer
+    // (`crate::state::StoredAlarm::explained_over_measurement_secs`).
+    let explained_over_measurement_secs = store
+        .alarms
+        .get(&input.alarm_name)
+        .and_then(|stored| stored.explained_over_measurement_secs);
     // The WARM-UP window this write leaves the alarm in: "After you create or update the alarm,
     // the alarm stays in INSUFFICIENT_DATA for this duration"
     // (`WarmUpConfiguration$WarmUpPeriodDurationInMinutes`), measured against the window the
@@ -1770,6 +1779,7 @@ fn write_alarm(
             state_reached_without_datapoints: false,
             action_invocation: existing_invocation,
             decided_over_measurement_secs,
+            explained_over_measurement_secs,
         },
     );
     // The alarm's own account of this write, for a write that CHANGED the alarm: history is the

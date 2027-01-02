@@ -3951,6 +3951,12 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
             .alarms
             .get(&spec.name)
             .and_then(|stored| stored.decided_over_measurement_secs);
+        // And so does the measurement the EXPLANATION it reports was computed over
+        // (`cloudwatch::state::StoredAlarm::explained_over_measurement_secs`).
+        let explained_over_measurement_secs = store
+            .alarms
+            .get(&spec.name)
+            .and_then(|stored| stored.explained_over_measurement_secs);
         let alarm = MetricAlarm {
             alarm_name: Some(spec.name.clone()),
             alarm_arn: Some(arn.clone()),
@@ -4031,6 +4037,7 @@ fn apply_alarms<Eng: Send + Sync + 'static>(
                 // decided, which is a fact about its grading rather than about this write
                 // (`cloudwatch::state::StoredAlarm::decided_over_measurement_secs`).
                 decided_over_measurement_secs,
+                explained_over_measurement_secs,
             },
         );
         minted.push(Alarm {

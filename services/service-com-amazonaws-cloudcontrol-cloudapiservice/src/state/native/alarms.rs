@@ -627,6 +627,12 @@ fn write(
         .alarms
         .get(identifier)
         .and_then(|stored| stored.decided_over_measurement_secs);
+    // And so does the measurement the EXPLANATION it reports was computed over
+    // (`cw::StoredAlarm::explained_over_measurement_secs`).
+    let explained_over_measurement_secs = store
+        .alarms
+        .get(identifier)
+        .and_then(|stored| stored.explained_over_measurement_secs);
     store.alarms.insert(
         identifier.to_string(),
         cw::StoredAlarm {
@@ -654,6 +660,7 @@ fn write(
             state_reached_without_datapoints: false,
             action_invocation,
             decided_over_measurement_secs,
+            explained_over_measurement_secs,
         },
     );
     store.record_history(
