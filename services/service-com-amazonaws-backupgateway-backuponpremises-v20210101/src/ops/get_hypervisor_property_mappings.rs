@@ -209,8 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         if let Some(missing) = missing {
             // One place chooses the status and the `ErrorCode` together
-            // (`crate::state::MissingResource`), so every operation of this service
-            // refuses a resource it holds no record for the same way.
+            // (`crate::state::MissingResource`), so every operation of this service the
+            // record is the SUBJECT of refuses a resource it holds no record for the same
+            // way — the scope `crate::state::HYPERVISOR_NOT_FOUND` states, which is not
+            // every operation that resolves such an ARN: one resolving a hypervisor for
+            // something ELSE settles that first and answers this nowhere.
             return Err(missing.refusal(
                 GetHypervisorPropertyMappingsErrorModeled::ResourceNotFoundException,
             ));

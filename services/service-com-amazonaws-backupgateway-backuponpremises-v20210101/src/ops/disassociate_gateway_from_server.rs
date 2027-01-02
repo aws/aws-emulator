@@ -207,13 +207,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let disassociated = match cleared {
             Ok(disassociated) => disassociated,
             // A gateway that was never created, or one already deleted, is simply absent
-            // from the store — the `ResourceNotFoundException` this operation models,
-            // refused the way every other operation of this service refuses an ARN it
-            // holds no record under: the status, the `ErrorCode` and the sentence are all
-            // read off `crate::state::MissingResource`, the one place this service chooses
-            // that refusal, rather than composed here. The member asked for is a
-            // `GatewayArn`, so what is missing is the GATEWAY whatever resource type the
-            // ARN spells.
+            // from the store — the `ResourceNotFoundException` this operation models. This
+            // call ACTS ON the gateway its ARN names, so the ARN is refused the way this
+            // service refuses one it holds no record under on every operation the gateway
+            // is the SUBJECT of — the scope `crate::state::GATEWAY_NOT_FOUND` states, which
+            // is not every operation that resolves such an ARN: the three
+            // `crate::state::INVALID_PARAMETER` names refuse the whole REQUEST for one
+            // instead. The status, the `ErrorCode` and the sentence are all read off
+            // `crate::state::MissingResource`, the one place this service chooses that
+            // refusal, rather than composed here. The member asked for is a `GatewayArn`,
+            // so what is missing is the GATEWAY whatever resource type the ARN spells.
             Err(crate::state::DisassociationRefusal::NoSuchGateway) => {
                 return Err(crate::state::MissingResource::Gateway.refusal(
                     DisassociateGatewayFromServerErrorModeled::ResourceNotFoundException,

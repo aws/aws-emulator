@@ -78,7 +78,11 @@ pub(crate) fn sentences(contract: &str) -> Vec<&str> {
 
 /// The ways a contract quantifies a claim over the OPERATIONS of this service, rather than
 /// over the shapes a model declares or the conditions one handler decides.
-const QUANTIFIES_OVER_OPERATIONS: [&str; 3] =
+///
+/// Shared with the sibling `record_less_arn_scope_claims_are_qualified` suite, which holds the
+/// same rule over every COMMENT of a handler and whose own catalog is asserted to be a
+/// superset of this one, so the two cannot drift apart silently.
+pub(crate) const QUANTIFIES_OVER_OPERATIONS: [&str; 3] =
     ["every operation", "every other operation", "no operation"];
 
 /// What a sentence that quantifies a REFUSAL over the operations of this service has to

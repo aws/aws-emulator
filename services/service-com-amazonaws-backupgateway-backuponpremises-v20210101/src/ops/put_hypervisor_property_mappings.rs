@@ -299,11 +299,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The RESOURCE the request names is resolved first. The hypervisor is the resource
         // required for this action, so an ARN this store holds no hypervisor under — never
         // imported, or imported and since deleted — is refused as that missing hypervisor,
-        // the one way this service answers the condition wherever it resolves one. A link a
-        // gateway record keeps to a server that was deleted names no record either, so what
-        // some OTHER resource still points at cannot change this answer. Nothing is written
-        // before either gate passes, so the refusal is the same however often it is
-        // repeated.
+        // the one way this service answers the condition wherever the record is the SUBJECT
+        // of the call. A link a gateway record keeps to a server that was deleted names no
+        // record either, so what some OTHER resource still points at cannot change this
+        // answer. Nothing is written before either gate passes, so the refusal is the same
+        // however often it is repeated.
         if store.hypervisor(&input.hypervisor_arn).is_none() {
             return Err(hypervisor_not_found());
         }

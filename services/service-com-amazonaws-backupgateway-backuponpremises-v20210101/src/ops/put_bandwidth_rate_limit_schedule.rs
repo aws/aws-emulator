@@ -281,9 +281,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The status, the `ErrorCode` and the sentence come from
             // `crate::state::MissingResource`, the one place this service chooses how it
             // refuses an ARN it holds no record under — not from this handler, so every
-            // operation that resolves such an ARN answers the condition alike. This
-            // operation resolves exactly one resource type, so what is missing is the
-            // GATEWAY it was asked for, whatever resource type the ARN spells.
+            // operation of this service the record is the SUBJECT of answers the condition
+            // alike. That is the scope `crate::state::GATEWAY_NOT_FOUND` states and not
+            // every operation that resolves such an ARN: the three
+            // `crate::state::INVALID_PARAMETER` names refuse the whole REQUEST for one
+            // instead. This operation resolves exactly one resource type, so what is
+            // missing is the GATEWAY it was asked for, whatever resource type the ARN
+            // spells.
             return Err(crate::state::MissingResource::Gateway.refusal(
                 PutBandwidthRateLimitScheduleErrorModeled::ResourceNotFoundException,
             ));

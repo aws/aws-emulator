@@ -95,13 +95,15 @@
 //!   resolves them. An ARN of the right region and kind that names no record is the
 //!   missing resource below instead.
 //! * `ResourceNotFoundException` (HTTP 400, not the 404 the shape declares) — `extra_errors`
-//!   widens this operation with the shape the
-//!   rest of this service answers an ARN it holds no record under with, as the comment on
-//!   the error enum below sets out; the model's own `errors` list for this operation
-//!   declares none. Answered for either end the store resolves to no record, with `ErrorCode`
-//!   [`crate::state::GATEWAY_NOT_FOUND`] or [`crate::state::HYPERVISOR_NOT_FOUND`] — the
-//!   status and the sentence are the one answer [`crate::state::MissingResource`] states for
-//!   a resource this service holds no record of.
+//!   widens this operation with the shape this service answers an ARN it holds no record
+//!   under with on every operation the record that ARN names is the SUBJECT of, as the
+//!   comment on the error enum below sets out; the model's own `errors` list for this
+//!   operation declares none. Answered for either end the store resolves to no record, with
+//!   `ErrorCode` [`crate::state::GATEWAY_NOT_FOUND`] or
+//!   [`crate::state::HYPERVISOR_NOT_FOUND`] — the status and the sentence are the one answer
+//!   [`crate::state::MissingResource`] states for a resource this service holds no record
+//!   of, and not the answer of an operation whose recordings show the whole REQUEST refused
+//!   for such an ARN instead, the three of which [`crate::state::INVALID_PARAMETER`] names.
 //! * `InternalServerException` (HTTP 500) — the server failure this operation answers when
 //!   the engine it is mounted on holds no store for this service
 //!   ([`crate::state::service_state`] resolves none), so there is no state for the call to
@@ -131,11 +133,13 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-backupgateway-backuponp
 // operation (`smithy_query(query="service_info")` -> `common_errors`) but that
 // `AssociateGatewayToServer` does not repeat in its own `errors` list, plus the
 // `ResourceNotFoundException` it declares none of
-// (`smithy_query(query="operation",operation="AssociateGatewayToServer")`): an ARN that
-// resolves to no resource is a NOT-FOUND condition whichever operation resolved it, so it
-// is carried by that shape here as it is everywhere else in this service rather than
-// re-told as an input-validation failure. Every shape is declared in
-// `types::shared_types`.
+// (`smithy_query(query="operation",operation="AssociateGatewayToServer")`): both records
+// this request names are records this call ACTS ON, so an ARN that resolves to none of them
+// is a NOT-FOUND condition here and is carried by that shape, as it is on every operation of
+// this service the record is the SUBJECT of, rather than re-told as an input-validation
+// failure — which is the answer of the operations whose recordings refuse the whole REQUEST
+// for such an ARN instead, the three of which `crate::state::INVALID_PARAMETER` names. Every
+// shape is declared in `types::shared_types`.
 #[smithy_macros::operation_error(
     "com.amazonaws.backupgateway#AssociateGatewayToServer",
     extra_errors = ["ResourceNotFoundException", "ValidationException", "InternalServerException"]
@@ -169,8 +173,11 @@ impl From<AssociateGatewayToServerErrorModeled> for AssociateGatewayToServerErro
 /// All three parts — the status, the `ErrorCode` naming WHICH resource was not found, and
 /// the sentence — are read off [`crate::state::MissingResource`] and put together by
 /// [`crate::state::MissingResource::refusal`], the one place this service chooses that
-/// refusal, so this operation cannot word the condition differently from the ones that
-/// resolve the same ARNs on their own.
+/// refusal, so this operation cannot word the condition differently from the other
+/// operations the record an ARN names is the SUBJECT of. That is not every operation that
+/// resolves one of these ARNs: the three [`crate::state::INVALID_PARAMETER`] names refuse
+/// the whole REQUEST for a record-less gateway ARN, and the two
+/// [`crate::state::HYPERVISOR_NOT_FOUND`] carves out never reach the lookup at all.
 fn missing_resource(missing: crate::state::MissingResource) -> AssociateGatewayToServerError {
     missing.refusal(AssociateGatewayToServerErrorModeled::ResourceNotFoundException)
 }
@@ -255,12 +262,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let associated = store
             .associate_gateway_to_server(&input.gateway_arn, &input.server_arn)
             .map_err(|refusal| match refusal {
-                // Either end naming no record is the same condition every other operation
-                // of this service refuses for an ARN it holds nothing under: a missing
-                // resource, not a malformed request. So the refusal is read off
+                // This call ACTS ON both records it names, so either end naming no record is
+                // the condition every operation of this service the record is the SUBJECT of
+                // refuses as a missing resource rather than as a malformed request — the
+                // scope `crate::state::GATEWAY_NOT_FOUND` and
+                // `crate::state::HYPERVISOR_NOT_FOUND` state, and not a claim about every
+                // operation that merely resolves such an ARN: the three
+                // `crate::state::INVALID_PARAMETER` names refuse the whole REQUEST for a
+                // record-less gateway ARN. So the refusal is read off
                 // `crate::state::MissingResource` here too — the status, the `ErrorCode`
                 // naming WHICH end is missing, and the sentence — and this operation
-                // carries it in the same modelled shape the rest of the service does.
+                // carries it in the same modelled shape that class of operations does.
                 crate::state::AssociationRefusal::NoSuchGateway => {
                     missing_resource(crate::state::MissingResource::Gateway)
                 }
