@@ -125,19 +125,22 @@ pub(super) const ULTRAWARM_SINCE_ELASTICSEARCH: (u32, u32) = (6, 8);
 /// The Elasticsearch release the Graviton instance families are offered from.
 pub(super) const GRAVITON_SINCE_ELASTICSEARCH: (u32, u32) = (7, 9);
 
-/// The Elasticsearch release the GRAVITON halves of the FOURTH generation of the
-/// storage-optimized line are offered from — `im4gn`, the storage-dense one, and `i4g`,
-/// which the service offers alongside each other, so one gate states the two rather than
-/// one per family. The Intel half of the same generation (`i4i`) carries the x86 fleet's
-/// prerequisite instead ([`CURRENT_X86_FLEET_SINCE_ELASTICSEARCH`]), because what this gate
-/// holds is the PROCESSOR's prerequisite and not the generation's.
+/// The Elasticsearch release the FOURTH generation of the storage-optimized line is offered
+/// from — `im4gn`, the storage-dense one, `i4g` and `i4i`, which the service offers
+/// alongside each other, so one gate states the generation rather than one per family.
+///
+/// What gates a storage-optimized generation is the GENERATION and not the processor its
+/// halves run: a release that offers none of that generation offers neither its Graviton nor
+/// its Intel half, so `i4i` carries this prerequisite beside its siblings rather than the
+/// hot-tier x86 fleet's ([`CURRENT_X86_FLEET_SINCE_ELASTICSEARCH`], which the
+/// general-purpose, compute- and memory-optimized x86 families of the current fleet carry).
+/// Where the two differ is what a release's recorded listing carries: a release well before
+/// the Graviton line carries those hot-tier x86 families and no entry of this storage
+/// generation at all.
 ///
 /// Its value is the release the Graviton families are gated on
 /// ([`GRAVITON_SINCE_ELASTICSEARCH`]) and is stated apart from it because the
-/// storage-optimized generation, rather than the hot-tier line, is what it gates. Like
-/// every other generation gate here the release itself is the emulator's own statement of
-/// published content; what it fixes is that a release predating the Graviton line offers
-/// neither of those two families.
+/// storage-optimized generation, rather than the hot-tier line, is what it gates.
 pub(super) const NVME_STORAGE_GEN4_SINCE_ELASTICSEARCH: (u32, u32) = GRAVITON_SINCE_ELASTICSEARCH;
 
 /// The OpenSearch release the OpenSearch-optimized instance families are offered from:
@@ -162,22 +165,27 @@ pub(super) const OPENSEARCH_OPTIMIZED_SINCE: (u32, u32) = (1, 0);
 /// offered the hardware the service has added since it. The value is the release the
 /// Graviton line begins at ([`GRAVITON_SINCE_ELASTICSEARCH`]), because what a Graviton
 /// family needs is an engine build for that processor and the service publishes none
-/// before that release — the x86 half of the same fleet carries no such prerequisite
-/// ([`CURRENT_X86_FLEET_SINCE_ELASTICSEARCH`]).
+/// before that release — the x86 HOT-TIER half of the same fleet carries no such prerequisite
+/// ([`CURRENT_X86_FLEET_SINCE_ELASTICSEARCH`]), while the STORAGE-optimized generation of
+/// that fleet is gated here whichever processor its halves run (`i8g`, `i8ge`, `i7i`).
 pub(super) const CURRENT_FLEET_SINCE_ELASTICSEARCH: (u32, u32) = GRAVITON_SINCE_ELASTICSEARCH;
 
 /// The Elasticsearch release the X86 half of the service's current hardware fleet is
-/// offered from — the seventh-generation Intel families of the hot-tier line (`m7i`, `c7i`,
-/// `r7i`) and the Intel halves of the storage-optimized generations that arrived beside
-/// them (`i7i`, `i4i`).
+/// offered from — the seventh-generation Intel families of the HOT-TIER line (`m7i`, `c7i`,
+/// `r7i`).
 ///
-/// An x86 family needs no engine built for a second processor, so the only release
+/// An x86 hot-tier family needs no engine built for a second processor, so the only release
 /// prerequisite it carries is its own fleet's: the recorded listing of an Elasticsearch
 /// release well BEFORE the Graviton line publishes these families, while the same listing
 /// publishes no Graviton family at all. The value is therefore the release the x86 hot-tier
 /// fleet begins at ([`FIFTH_GENERATION_SINCE_ELASTICSEARCH`]) and not the Graviton line's:
 /// the releases older than that one — which predate the whole x86 fleet — publish the
 /// previous generations recorded for them and none of this one.
+///
+/// The STORAGE-optimized families carry their own generation's prerequisite instead, whatever
+/// processor each half runs ([`NVME_STORAGE_GEN4_SINCE_ELASTICSEARCH`],
+/// [`CURRENT_FLEET_SINCE_ELASTICSEARCH`]): that same early listing carries no entry of those
+/// generations.
 pub(super) const CURRENT_X86_FLEET_SINCE_ELASTICSEARCH: (u32, u32) =
     FIFTH_GENERATION_SINCE_ELASTICSEARCH;
 
@@ -551,13 +559,16 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
     },
     CatalogFamily {
         family: "m5",
+        // The published ladder of this generation's general-purpose family tops out at
+        // `12xlarge`, the largest size the recorded listings and the recorded accepted-value
+        // set carry for it; the modelled snapshot's `24xlarge` names no entry of it
+        // ([`WITHDRAWN_MODELLED_INSTANCE_TYPES`]).
         instance_types: &[
             "m5.large.search",
             "m5.xlarge.search",
             "m5.2xlarge.search",
             "m5.4xlarge.search",
             "m5.12xlarge.search",
-            "m5.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
         releases: OfferedReleases::SinceElasticsearch(FIFTH_GENERATION_SINCE_ELASTICSEARCH),
@@ -790,13 +801,14 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
     },
     CatalogFamily {
         family: "r5",
+        // The memory-optimized family of the same generation, with the same published
+        // ceiling, read the same way.
         instance_types: &[
             "r5.large.search",
             "r5.xlarge.search",
             "r5.2xlarge.search",
             "r5.4xlarge.search",
             "r5.12xlarge.search",
-            "r5.24xlarge.search",
         ],
         roles: ROLES_WITH_COORDINATOR,
         releases: OfferedReleases::SinceElasticsearch(FIFTH_GENERATION_SINCE_ELASTICSEARCH),
@@ -873,7 +885,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i7i.24xlarge.search",
         ],
         roles: ROLES_DATA_ONLY,
-        releases: OfferedReleases::SinceElasticsearch(CURRENT_X86_FLEET_SINCE_ELASTICSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(CURRENT_FLEET_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i4g",
@@ -904,7 +916,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i4i.32xlarge.search",
         ],
         roles: ROLES_DATA_AND_MASTER,
-        releases: OfferedReleases::SinceElasticsearch(CURRENT_X86_FLEET_SINCE_ELASTICSEARCH),
+        releases: OfferedReleases::SinceElasticsearch(NVME_STORAGE_GEN4_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "im4gn",
@@ -1122,17 +1134,21 @@ pub fn instance_hardware_name(instance_type: &str) -> String {
 /// `::service_common::submitted_collections`'s width and fold), CALLED rather than restated
 /// here so the width, the fold and the chain direction live in one place.
 ///
-/// What differs between two layers is only the KEY a type is held under, which each passes
-/// in: the catalog holds an ENTRY under the name the service's own earlier line spells that
-/// entry with ([`legacy_instance_type`], [`published_instance_types`]), while the front door
+/// What differs between two callers is the KEY a type is held under and the SET put into the
+/// table, which each passes in: the catalog holds an ENTRY under the name the service's own
+/// earlier line spells that entry with ([`legacy_instance_type`],
+/// [`published_instance_types`]), while the front door
 /// holds an ADMISSIBLE VALUE under the instance's own hardware name
-/// ([`instance_hardware_name`], [`stated_instance_types`]).
+/// ([`instance_hardware_name`], [`stated_instance_types`]); and a release's catalog read puts
+/// that release's entries in ([`offered_instance_types`]).
 ///
-/// The order is COMPUTED from the values, so it belongs to the CATALOG rather than to a
-/// release, a request or a run: a type takes the place its own name gives it rather than the
-/// place it was written in, a type the catalog gains takes its own place with no table
-/// naming it, and element N of a listing is the same instance type on every call and in
-/// every emulator. `entered` decides only the order of two types sharing a bucket.
+/// The order is COMPUTED from the entries PUT INTO THE TABLE, so it belongs to the set
+/// being held rather than to a request or a run: a type takes the place its own name gives
+/// it rather than the place it was written in, and element N of one walk is the same
+/// instance type on every call and in every emulator. What it does NOT belong to is some
+/// wider set the held one is a part of — the width follows `entered`'s own length, so the
+/// walk of a release's catalog is not the walk of the whole catalog narrowed to that
+/// release. `entered` decides only the order of two types sharing a bucket.
 fn in_held_order(entered: Vec<&'static str>, key: fn(&str) -> String) -> Vec<&'static str> {
     ::service_common::validation_message::tabled_order_by_key(&entered, key)
 }
@@ -1182,19 +1198,22 @@ pub fn offers_instance_type(version: EngineVersion, instance_type: &str) -> bool
     instance_type_releases(instance_type).is_some_and(|releases| releases.offer(version))
 }
 
-/// Every instance type `version` offers, in the order the catalog is published
-/// ([`published_instance_types`]), less the instance types this release does not offer.
+/// Every instance type `version` offers, in the order THAT RELEASE's catalog is published.
 ///
-/// One published order narrowed to a release, rather than an order of its own: a release
-/// that offers a type publishes it after the types it follows in the catalog, so a later
-/// release's listing carries an earlier release's as a subsequence. The order is the
-/// catalog's and is stable, so a paged read resumes where the previous page stopped and
-/// element N of the listing is the same instance type on every call.
+/// A release's catalog is held in a table of its OWN ([`in_held_order`]), filled with that
+/// release's entries and no others, so its width follows how many entries that release
+/// offers rather than how many the service publishes over every release together. That is
+/// what makes the order a release's: two releases offering different numbers of entries
+/// walk tables of different widths, so one release's listing is NOT the other's narrowed to
+/// it. Within one release the order is computed from the entry names alone, so it is stable
+/// — element N of the listing is the same instance type on every call, and a paged read
+/// resumes where the previous page stopped.
 pub fn offered_instance_types(version: EngineVersion) -> Vec<&'static str> {
-    published_instance_types()
+    let offered: Vec<&'static str> = entered_instance_types()
         .into_iter()
         .filter(|instance_type| offers_instance_type(version, instance_type))
-        .collect()
+        .collect();
+    in_held_order(offered, legacy_instance_type)
 }
 
 /// Every instance type the service PUBLISHES, whatever the release, in the order the
@@ -1271,13 +1290,22 @@ fn size_rank(instance_type: &str) -> usize {
 ///
 /// A modelled value set is a snapshot of the catalog and goes stale in BOTH directions — it
 /// declares neither the families the service has published since nor their sizes, and it
-/// keeps declaring a size the service has stopped offering. The recorded accepted-value set a
-/// refusal enumerates is the service's own catalog, and it carries no entry for the warm
-/// tier's largest modelled size, so the catalog carries none either
-/// ([`publishes_every_modelled_instance_type`] states the one direction that still holds).
+/// keeps declaring a size the service has stopped offering. What decides the entries is the
+/// size LADDER the service publishes each family in: a family is published in the sizes that
+/// ladder carries and in no other, so a modelled value naming a size above its family's
+/// ladder names no instance type at all. The recorded accepted-value set a refusal
+/// enumerates, and the recorded listings, are the service's own statement of those ladders:
+/// neither carries the warm tier's largest modelled size, nor the largest modelled size of
+/// the fifth-generation general-purpose and memory-optimized families, whose published
+/// ladders top out one size below it ([`publishes_every_modelled_instance_type`] states the
+/// one direction that still holds).
 /// A size withdrawn with its whole FAMILY is not one of these: the family is still published
 /// for the releases that offer it ([`WITHDRAWN_GENERATION_UNTIL_ELASTICSEARCH`]).
-pub const WITHDRAWN_MODELLED_INSTANCE_TYPES: &[&str] = &["ultrawarm1.xlarge.search"];
+pub const WITHDRAWN_MODELLED_INSTANCE_TYPES: &[&str] = &[
+    "ultrawarm1.xlarge.search",
+    "m5.24xlarge.search",
+    "r5.24xlarge.search",
+];
 
 /// Whether the catalog publishes every value of `OpenSearchPartitionInstanceType` the
 /// service still offers — every modelled value but the ones it has withdrawn

@@ -379,17 +379,21 @@ pub(crate) fn coordinator_size(instance_type: &str) -> bool {
     size_rank(instance_type) <= rank_of(COORDINATOR_CEILING_SIZE)
 }
 
-/// Which bucket of the table the CATALOG holds its entries in `instance_type` sits in: the
-/// table is as wide as the catalog it holds needs ([`map_entry_table_buckets`]) and an entry
-/// sits in the bucket its own key hashes to ([`map_entry_bucket`]) — the key being the name
-/// this service's own earlier line spells that entry with ([`legacy_instance_type`]).
+/// Which bucket of the table holding `entries` entries `instance_type` sits in: the table is
+/// as wide as the set it holds needs ([`map_entry_table_buckets`]) and an entry sits in the
+/// bucket its own key hashes to ([`map_entry_bucket`]) — the key being the name this
+/// service's own earlier line spells that entry with ([`legacy_instance_type`]).
 ///
-/// The fleet's own table, called rather than restated, so a suite cannot assert a width or a
-/// fold of its own. The FRONT DOOR holds the same types under another key, which
-/// [`super::exploratory_order::stated_bucket`] reads.
-pub(crate) fn catalog_bucket(instance_type: &str) -> usize {
-    let buckets = map_entry_table_buckets(published_instance_types().len());
-    map_entry_bucket(&legacy_instance_type(instance_type), buckets)
+/// A release's catalog is held in a table of its own, so the caller passes the size of the
+/// set it is reading: the same instance type takes a different place in a narrower table
+/// than in a wider one. The fleet's own table, called rather than restated, so a suite
+/// cannot assert a width or a fold of its own. The FRONT DOOR holds the same types under
+/// another key, which [`super::exploratory_order::stated_bucket`] reads.
+pub(crate) fn catalog_bucket(instance_type: &str, entries: usize) -> usize {
+    map_entry_bucket(
+        &legacy_instance_type(instance_type),
+        map_entry_table_buckets(entries),
+    )
 }
 
 /// An engine version read apart, as the test states the rules against it.
@@ -444,14 +448,15 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
             distinct.len()
         );
 
-        // The listing is WALKED out of the table the catalog is held in: an entry sits in
-        // the bucket its own key hashes to and the table is read bucket by bucket, so the
-        // buckets along a listing never decrease ([`catalog_bucket`]). Asserted as that
-        // property rather than against a rebuilt list, because types of a catalog this large
-        // share a bucket and the chain they are read off is the catalog's own.
+        // The listing is WALKED out of the table THAT RELEASE's catalog is held in: an entry
+        // sits in the bucket its own key hashes to and the table is read bucket by bucket, so
+        // the buckets along a listing never decrease ([`catalog_bucket`], over the number of
+        // entries this release offers). Asserted as that property rather than against a
+        // rebuilt list, because types of a catalog this large share a bucket and the chain
+        // they are read off is the catalog's own.
         let buckets: Vec<usize> = reported
             .iter()
-            .map(|instance_type| catalog_bucket(instance_type))
+            .map(|instance_type| catalog_bucket(instance_type, reported.len()))
             .collect();
         for (position, pair) in buckets.windows(2).enumerate() {
             assert!(

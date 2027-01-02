@@ -362,7 +362,7 @@ async fn one_buckets_entries_are_read_in_the_order_the_catalog_was_entered() {
         let mut by_bucket: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for instance_type in &reported {
             by_bucket
-                .entry(catalog_bucket(instance_type))
+                .entry(catalog_bucket(instance_type, reported.len()))
                 .or_default()
                 .push(instance_type.clone());
         }

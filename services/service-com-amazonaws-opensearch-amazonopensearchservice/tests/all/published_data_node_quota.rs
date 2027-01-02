@@ -76,7 +76,7 @@ const BURSTABLE_TYPES: [&str; 8] = [
 /// storage-optimized one and two previous generations. Same source as above.
 const STANDARD_TYPES: [&str; 8] = [
     "m5.large.search",
-    "m5.24xlarge.search",
+    "m5.12xlarge.search",
     "c5.large.search",
     "r6g.12xlarge.search",
     "r6gd.large.search",

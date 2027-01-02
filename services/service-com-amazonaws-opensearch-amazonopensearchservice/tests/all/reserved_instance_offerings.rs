@@ -323,7 +323,7 @@ async fn prices_are_ordered_by_term_payment_option_size_and_class() {
         "r6gd.4xlarge.search",
         "i3.16xlarge.search",
         "ultrawarm1.large.search",
-        "m5.24xlarge.search",
+        "m5.12xlarge.search",
     ];
 
     for instance_type in rows {

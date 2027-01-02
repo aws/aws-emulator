@@ -85,7 +85,7 @@ pub(crate) const ADVANCED_SECURITY_RELEASE: (u32, u32) = (6, 7);
 /// its own ([`super::burstable_size_release_scope`]), which is not what this suite reads.
 const CAPABILITIES: [(&str, bool, bool); 13] = [
     ("r5.large.search", true, true),
-    ("r5.24xlarge.search", true, true),
+    ("r5.12xlarge.search", true, true),
     ("m3.medium.search", false, true),
     ("m3.2xlarge.search", false, true),
     ("r3.8xlarge.search", false, true),

@@ -13,12 +13,14 @@
 //! [`super::instance_type_fleet_release_scope`]); this suite adds no second copy of them,
 //! and states the rules they do not:
 //!
-//! * what a hardware family's release scope follows is the ENGINE BUILD that family needs.
+//! * what a HOT-TIER family's release scope follows is the engine build that family needs.
 //!   A Graviton family needs an engine built for that processor, so the service publishes it
-//!   from the release it offers one on and from no earlier release; an x86 family needs no
-//!   engine of its own, so the only prerequisite it carries is the one its own fleet begins
-//!   at, and a release OLDER than the Graviton line is therefore offered the current x86
-//!   generations while being offered no Graviton family at all;
+//!   from the release it offers one on and from no earlier release; an x86 hot-tier family
+//!   needs no engine of its own, so the only prerequisite it carries is the one its own fleet
+//!   begins at, and a release OLDER than the Graviton line is therefore offered the current
+//!   x86 hot-tier generations while being offered no Graviton family at all. A
+//!   STORAGE-optimized family follows its GENERATION instead, whichever processor its half
+//!   runs, so that same release is offered no half of those generations either;
 //! * the dedicated-coordinator role is published per family, not per instance class: the
 //!   fifth generation of the compute-optimized line carries it as the current generations of
 //!   that line do, while the previous generation does not — so what an entry reports is read
@@ -39,12 +41,16 @@ use super::instance_type_catalog::{family, list_type, roles};
 use super::instance_type_fleet_release_scope::{published, sizes_of};
 use super::instance_type_limits::describe_limits;
 
-/// The x86 families of the fleet the service is still adding to: the seventh-generation
-/// Intel families of the hot-tier line and the Intel halves of the storage-optimized
-/// generations that arrived beside them. Source of the rows: the published catalog itself
-/// (`crate::state::INSTANCE_TYPE_CATALOG`, read here through the service's answers), one
-/// family per class of that half of the fleet.
-const X86_FLEET_FAMILIES: [&str; 5] = ["m7i", "c7i", "r7i", "i7i", "i4i"];
+/// The x86 HOT-TIER families of the fleet the service is still adding to: the
+/// seventh-generation Intel families of that line. Source of the rows: the published catalog
+/// itself (`crate::state::INSTANCE_TYPE_CATALOG`, read here through the service's answers),
+/// one family per class of that half of the fleet.
+const X86_FLEET_FAMILIES: [&str; 3] = ["m7i", "c7i", "r7i"];
+
+/// The Intel halves of the STORAGE-optimized generations of the same fleet: these follow
+/// their generation rather than their processor, so a release is offered them exactly when it
+/// is offered the Graviton families that arrived with those generations.
+const STORAGE_GENERATION_FAMILIES: [&str; 2] = ["i7i", "i4i"];
 
 /// The Graviton families of the same fleet and of the generations before it, one per class:
 /// general purpose, memory optimized and its NVMe-backed half, compute optimized, both
@@ -154,6 +160,7 @@ async fn a_family_is_offered_from_the_release_its_processor_needs() {
         for (families, offered) in [
             (X86_FLEET_FAMILIES.as_slice(), offers_x86_fleet),
             (GRAVITON_FAMILIES.as_slice(), offers_graviton),
+            (STORAGE_GENERATION_FAMILIES.as_slice(), offers_graviton),
         ] {
             for named in families {
                 let case = format!("{named} on {release}");
@@ -186,15 +193,23 @@ async fn a_family_is_offered_from_the_release_its_processor_needs() {
 async fn the_limits_read_answers_for_every_pairing_the_listing_publishes() {
     let emulator = Emulator::new();
 
-    for (release, offers_x86_fleet, _) in RELEASES {
+    for (release, offers_x86_fleet, offers_graviton) in RELEASES {
         let listing = published(&emulator, release).await;
-        for named in X86_FLEET_FAMILIES {
+        for (named, offered) in X86_FLEET_FAMILIES
+            .iter()
+            .map(|named| (*named, offers_x86_fleet))
+            .chain(
+                STORAGE_GENERATION_FAMILIES
+                    .iter()
+                    .map(|named| (*named, offers_graviton)),
+            )
+        {
             let publishes = sizes_of(&listing, named);
             assert_eq!(
                 publishes.is_empty(),
-                !offers_x86_fleet,
+                !offered,
                 "case {named} on {release}: expected the release to publish the family {}",
-                if offers_x86_fleet { "whole" } else { "not at all" }
+                if offered { "whole" } else { "not at all" }
             );
             let Some(instance_type) = publishes.iter().next() else {
                 continue;

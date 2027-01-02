@@ -17,9 +17,11 @@
 //!   gained a domain in between, and it names each instance type exactly once. A listing
 //!   drawn from a collection whose iteration order belongs to the run rather than to the
 //!   catalog fails this: two emulators hold two such collections, so their orders differ;
-//! * the catalog GROWS with the release and keeps its order: the listing of a release
-//!   that a later release succeeds appears inside the later listing as a SUBSEQUENCE, so
-//!   a release that adds instance families never moves a type ahead of one it followed.
+//! * the catalog GROWS with the release: every instance type a release publishes is
+//!   published by every release that succeeds it, bar a size the service WITHDREW. What the
+//!   later release does NOT keep is the earlier one's ORDER — each release's listing is held
+//!   in a table of its own, so a release that adds instance families reorders the entries it
+//!   already published ([`super::zz_dump_catalog`] holds that rule).
 //!
 //! Both rules are asserted over a TABLE of releases spanning both engine lines and each
 //! generation prerequisite the catalog gates a family on, so neither rests on one
@@ -144,7 +146,7 @@ async fn a_release_publishes_one_listing_whatever_the_account_holds() {
 }
 
 #[tokio::test]
-async fn a_later_release_publishes_the_earlier_listing_in_the_same_order() {
+async fn a_later_release_publishes_every_instance_type_the_earlier_one_does() {
     let emulator = Emulator::new();
 
     let mut listings: Vec<(&str, Vec<String>)> = Vec::new();
@@ -157,6 +159,7 @@ async fn a_later_release_publishes_the_earlier_listing_in_the_same_order() {
     // later releases of an engine line, and — since the OpenSearch line continues the
     // Elasticsearch one — every OpenSearch release after every Elasticsearch one.
     let mut growing_pairs = 0_usize;
+    let mut reordered_pairs = 0_usize;
     for (earlier, earlier_types) in &listings {
         for (later, later_types) in &listings {
             if rank(later) < rank(earlier) {
@@ -164,10 +167,6 @@ async fn a_later_release_publishes_the_earlier_listing_in_the_same_order() {
             }
             let case = format!("{earlier} -> {later}");
 
-            // Walk the later listing once: each type of the earlier listing appears in
-            // it after the types it followed there, so the earlier listing is the later
-            // one with the types the earlier release did not offer taken out.
-            let mut cursor = 0_usize;
             for instance_type in earlier_types {
                 // A release offers at least what an earlier release of the succession
                 // offers: every family the catalog gates is gated on a release it is
@@ -175,40 +174,42 @@ async fn a_later_release_publishes_the_earlier_listing_in_the_same_order() {
                 // later one — across the engine-line crossing as well. The one exception is
                 // a size the service WITHDREW ([`WITHDRAWN_SIZES`], whose scope
                 // [`super::burstable_size_release_scope`] holds): the later listing carries
-                // no entry for it, so it takes no place in that listing's order.
+                // no entry for it.
                 if !later_types.contains(instance_type) {
                     assert!(
                         WITHDRAWN_SIZES.contains(&instance_type.as_str()),
                         "case {case}: expected the later listing to publish {instance_type}, \
                          which the earlier release offers"
                     );
-                    continue;
-                }
-                match later_types[cursor..]
-                    .iter()
-                    .position(|candidate| candidate == instance_type)
-                {
-                    Some(offset) => cursor += offset + 1,
-                    None => panic!(
-                        "case {case}: expected the later listing to publish {instance_type} \
-                         after the types it follows, got {} of its {} entries before it",
-                        cursor,
-                        later_types.len()
-                    ),
                 }
             }
 
             if later_types.len() > earlier_types.len() {
                 growing_pairs += 1;
+                // The membership grows; the ORDER is the later release's own, so the types
+                // the earlier listing published do not keep their relative places.
+                let kept: Vec<&String> = later_types
+                    .iter()
+                    .filter(|instance_type| earlier_types.contains(instance_type))
+                    .collect();
+                let earlier_kept: Vec<&String> = earlier_types
+                    .iter()
+                    .filter(|instance_type| later_types.contains(instance_type))
+                    .collect();
+                if kept != earlier_kept {
+                    reordered_pairs += 1;
+                }
             }
         }
     }
 
     // The table really spans growth, so the rule above is not asserted over pairs of
-    // equal listings alone.
+    // equal listings alone — and the growth really does reorder, which is what says the
+    // order belongs to the release rather than to the catalog.
     assert!(
-        growing_pairs >= RELEASES.len(),
-        "case the release table: expected releases whose catalogs differ in size, got \
-         {growing_pairs} such pairs"
+        growing_pairs >= RELEASES.len() && reordered_pairs > 0,
+        "case the release table: expected releases whose catalogs differ in size and whose \
+         order differs with them, got {growing_pairs} growing pair(s) and {reordered_pairs} \
+         reordered"
     );
 }

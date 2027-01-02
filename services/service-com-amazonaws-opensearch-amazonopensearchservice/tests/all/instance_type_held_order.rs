@@ -19,9 +19,11 @@
 //!   front door's refusal of a value outside the catalog, which holds an ADMISSIBLE VALUE
 //!   under the name the instance itself carries. The MEMBERSHIP they state is one set, so
 //!   the two orders are two walks of one catalog;
-//! * a release's listing is that one published order NARROWED to the types the release
-//!   offers, so it never reorders them, and every entry carries the `AvailabilityZones`
-//!   member the catalog entry declares.
+//! * a release's listing is a walk of a table of ITS OWN — filled with the types that
+//!   release offers and no others — so the width the walk reduces a key's hash to follows how
+//!   many types the release offers, and the listing is not the whole catalog's walk narrowed
+//!   to the release; and every entry carries the `AvailabilityZones` member the catalog entry
+//!   declares.
 
 use std::collections::BTreeSet;
 
@@ -40,8 +42,9 @@ use super::instance_type_limits::describe_limits;
 /// crossing, and OpenSearch releases from the first to a current one — so the rules hold
 /// over listings of several lengths and over both engine lines. Source of the set: the
 /// engine versions `ListVersions` publishes, which [`super::version_catalog`] holds.
-const RELEASES: [&str; 6] = [
+const RELEASES: [&str; 7] = [
     "Elasticsearch_1.5",
+    "Elasticsearch_6.7",
     "Elasticsearch_7.10",
     "OpenSearch_1.0",
     "OpenSearch_2.11",
@@ -159,15 +162,16 @@ async fn each_walk_puts_the_published_entries_where_the_service_publishes_them()
     );
 }
 
-/// RULE: a release's listing is served in the order the table the catalog is held in is
-/// walked, narrowed to the types the release offers, with every entry's modelled members
-/// reported.
+/// RULE: a release's listing is served in the order the table THAT RELEASE's catalog is held
+/// in is walked — a table as wide as that release's catalog needs, so not the whole catalog's
+/// order narrowed to it — with every entry's modelled members reported.
 #[tokio::test]
-async fn the_listing_is_the_published_order_narrowed_to_the_release() {
+async fn the_listing_is_the_walk_of_the_releases_own_table() {
     let emulator = Emulator::new();
 
     let published = published_instance_types();
     let mut narrowed_releases = 0_usize;
+    let mut reordered_releases = 0_usize;
     for release in RELEASES {
         let listing = whole_listing(&emulator, release, "").await;
         let reported = instance_types(&listing);
@@ -178,10 +182,11 @@ async fn the_listing_is_the_published_order_narrowed_to_the_release() {
 
         // Walked bucket by bucket: the bucket of each served type never decreases along the
         // listing. Read off the ANSWER against the table's own rule
-        // ([`catalog_bucket`]) rather than against a list rebuilt here.
+        // ([`catalog_bucket`], over the entries THIS release offers) rather than against a
+        // list rebuilt here.
         let buckets: Vec<usize> = reported
             .iter()
-            .map(|instance_type| catalog_bucket(instance_type))
+            .map(|instance_type| catalog_bucket(instance_type, reported.len()))
             .collect();
         for (position, pair) in buckets.windows(2).enumerate() {
             assert!(
@@ -195,22 +200,26 @@ async fn the_listing_is_the_published_order_narrowed_to_the_release() {
             );
         }
 
-        // ONE published order, narrowed: the listing is the whole catalog's order with the
-        // types this release does not offer taken out, so a release never reorders them.
+        // The release's OWN table: a release that offers less than the whole catalog holds
+        // its entries in a table of its own width, so the whole catalog's order narrowed to
+        // the release is a DIFFERENT sequence of the same types.
         let offered: BTreeSet<&str> = reported.iter().map(String::as_str).collect();
-        let expected: Vec<String> = published
+        let narrowed: Vec<String> = published
             .iter()
             .filter(|instance_type| offered.contains(*instance_type))
             .map(|instance_type| (*instance_type).to_owned())
             .collect();
         assert_eq!(
-            reported, expected,
-            "case {release}: expected the published order narrowed to the release, got {} \
-             entries",
+            reported.iter().collect::<BTreeSet<&String>>(),
+            narrowed.iter().collect::<BTreeSet<&String>>(),
+            "case {release}: expected the same types in either order, got {} entries",
             reported.len()
         );
         if reported.len() < published.len() {
             narrowed_releases += 1;
+            if reported != narrowed {
+                reordered_releases += 1;
+            }
         }
 
         // Every entry carries the members a catalog entry declares, the Availability Zones
@@ -234,12 +243,13 @@ async fn the_listing_is_the_published_order_narrowed_to_the_release() {
         }
     }
 
-    // The table really spans releases that offer less than the whole catalog, so the
-    // narrowing above is asserted over listings that are actually narrowed.
+    // The table really spans releases that offer less than the whole catalog, and those
+    // listings really are ordered by their own table rather than by the catalog's.
     assert!(
-        narrowed_releases >= 2,
-        "case the release table: expected releases offering less than the whole catalog, got \
-         {narrowed_releases}"
+        narrowed_releases >= 2 && reordered_releases >= 2,
+        "case the release table: expected releases offering less than the whole catalog and \
+         ordering it their own way, got {narrowed_releases} narrowed and {reordered_releases} \
+         reordered"
     );
 }
 

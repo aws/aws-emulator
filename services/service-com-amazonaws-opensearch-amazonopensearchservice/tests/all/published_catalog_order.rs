@@ -341,7 +341,7 @@ async fn storage_limit_pairs_are_published_ceiling_before_floor() {
         ("t3.nano.search", 10),
         ("m5.large.search", 80),
         ("m5.2xlarge.search", 80),
-        ("m5.24xlarge.search", 80),
+        ("m5.12xlarge.search", 80),
         ("m4.2xlarge.search", 80),
     ] {
         let case = format!("{LIMITS_VERSION} {instance_type}");

@@ -175,7 +175,7 @@ pub(crate) const STORAGE_ROWS: [StorageRow; 11] = [
         maximum_throughput: 1_000,
     },
     StorageRow {
-        instance_type: "m5.24xlarge.search",
+        instance_type: "r8g.24xlarge.search",
         sub_types: WITH_PROVISIONED_IOPS,
         maximum_volume_size: 24_576,
         maximum_iops: 16_000,
@@ -327,7 +327,7 @@ async fn the_instance_count_range_is_the_roles_own() {
     // for the burstable class the burstable row belongs to.
     for (instance_type, data_range) in [
         ("m5.large.search", (1, 80)),
-        ("m5.24xlarge.search", (1, 80)),
+        ("m5.12xlarge.search", (1, 80)),
         ("t3.nano.search", (1, 10)),
         ("r6g.12xlarge.search", (1, 80)),
         ("or1.medium.search", (1, 80)),
@@ -629,7 +629,7 @@ async fn the_additional_limit_is_the_roles_own() {
         ("m5.xlarge.search", 30),
         ("m5.2xlarge.search", 75),
         ("m5.4xlarge.search", 125),
-        ("m5.24xlarge.search", 125),
+        ("m5.12xlarge.search", 125),
     ];
 
     let mut previous: Option<(&str, i64)> = None;

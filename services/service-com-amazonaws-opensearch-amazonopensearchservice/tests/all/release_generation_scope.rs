@@ -43,33 +43,34 @@ const WAVES: [(&str, &str, &[&str]); 4] = [
     // general-purpose, compute-optimized and memory-optimized families of that
     // generation, the burstable family that succeeded `t2`, and the two
     // instance-storage families of the same era — the NVMe-backed storage-optimized one
-    // and the dense-HDD one. The x86 half of the fleet the service is still adding
-    // families to is published from the same release: an x86 family needs no engine built
-    // for a second processor, so the only prerequisite it carries is its own fleet's, which
-    // is why a release of this era publishes the current Intel generations and no Graviton
-    // one ([`super::family_processor_and_role`] holds that rule).
+    // and the dense-HDD one. The x86 HOT-TIER half of the fleet the service is still adding
+    // families to is published from the same release: an x86 hot-tier family needs no engine
+    // built for a second processor, so the only prerequisite it carries is its own fleet's,
+    // which is why a release of this era publishes the current Intel hot-tier generations and
+    // no Graviton one ([`super::family_processor_and_role`] holds that rule). The Intel
+    // halves of the later STORAGE generations are not of this wave: those follow their
+    // generation and arrive with it.
     (
         "Elasticsearch_5.1",
         "Elasticsearch_2.3",
-        &[
-            "c5", "c7i", "d2", "i3", "i4i", "i7i", "m5", "m7i", "r5", "r7i", "t3",
-        ],
+        &["c5", "c7i", "d2", "i3", "m5", "m7i", "r5", "r7i", "t3"],
     ),
     // The warm tier's own hardware.
     ("Elasticsearch_6.8", "Elasticsearch_6.7", &["ultrawarm1"]),
     // The Graviton wave, every half of it: the EBS-backed and the NVMe-backed
     // memory-optimized families, the general-purpose and compute-optimized ones, the
-    // burstable one, and the Graviton halves of the fourth generation of the
-    // storage-optimized line — together with the Graviton generations the service is still
-    // adding families to, which this is the release they are published from: a release at
-    // or past it is offered the Graviton hardware the service has added since, whichever
-    // engine it runs.
+    // burstable one, and the fourth generation of the storage-optimized line — together
+    // with the generations the service is still adding families to, which this is the
+    // release they are published from: a release at or past it is offered the hardware the
+    // service has added since, whichever engine it runs. The STORAGE generations arrive
+    // WHOLE, both the Graviton halves and the Intel ones (`i4i`, `i7i`), because what gates
+    // a storage generation is the generation and not the processor.
     (
         "Elasticsearch_7.9",
         "Elasticsearch_7.8",
         &[
-            "c6g", "c7g", "c8g", "i4g", "im4gn", "m6g", "m7g", "r6g", "r6gd", "r7g", "r7gd",
-            "t4g", "i8g", "i8ge", "m8g", "r8g", "r8gd",
+            "c6g", "c7g", "c8g", "i4g", "i4i", "i7i", "im4gn", "m6g", "m7g", "r6g", "r6gd",
+            "r7g", "r7gd", "t4g", "i8g", "i8ge", "m8g", "r8g", "r8gd",
         ],
     ),
     // The OpenSearch-optimized line, which no Elasticsearch release offers at all: every

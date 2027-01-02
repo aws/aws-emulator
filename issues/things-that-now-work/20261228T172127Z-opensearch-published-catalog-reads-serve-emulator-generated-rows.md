@@ -88,3 +88,35 @@ All five clusters reported verdict=mismatch with stub_path empty and owned_by em
 1. Boot the emulator from this checkout and replay the wire corpus (trace set simparity-wire-aws-v1).
 2. Causes 1-4: replay fixture opensearch-catalog-list-instance-type-details steps task#1, task#6, task#7 and task#13 - GET /2021-01-01/opensearch/instanceTypeDetails/{EngineVersion} with the fixture's filters - and compare InstanceTypeDetails position by position with the recorded response. On every one of the four steps the 'i2.2xlarge.search' and 'i2.xlarge.search' rows are absent and an 'r5.24xlarge.search' row (and, on task#1, an 'ultrawarm1.xlarge.search' row) is present that the recording does not have.
 3. Cause 5: replay fixture opensearch-catalog-describe-reserved-instance-offerings step task#1 - GET /2021-01-01/opensearch/reservedInstanceOfferings - and compare ReservedInstanceOfferings position by position; every row's ReservedInstanceOfferingId, InstanceType, Duration, PaymentOption and price fields differ from the recording's, confirming the rows are generated rather than read from AWS's published offering catalog.
+
+## Resolution (causes 1-4 fixed as far as the rules go; their residual membership and cause 5 declined)
+
+Three defects of the instance-type catalog were derivable and are fixed:
+
+* a release's published catalog is held in a table of ITS OWN, filled with that release's
+  entries and no others, so the width the walk reduces a key's hash to follows that
+  release's entry count. The listing was the walk of a table sized for the WHOLE catalog,
+  narrowed to the release, which put the entries of every release in the wrong order;
+* a storage-optimized instance generation is offered from the release that GENERATION
+  arrived on, whichever processor a half of it runs; only a hot-tier family's scope follows
+  the engine build its processor needs. The Intel halves of the fourth NVMe generation and
+  of the current fleet's own storage generation carried the hot-tier x86 fleet's
+  prerequisite, so releases that predate those generations published them;
+* a family is published in the sizes its own published ladder carries and in no other, so a
+  value of the stale modelled snapshot naming a size above that ladder names no instance
+  type; the fifth generation's general-purpose and memory-optimized families published a
+  size above theirs.
+
+The recorded page now matches entry for entry where it did not before. What remains open is
+WHICH instance types each release offers, row for row: the model does not enumerate the
+catalog, no published source states the per-release set, and the recording is its only
+statement of it.
+
+Cause 5 (DescribeReservedInstanceOfferings) - DECLINED, for the reason the earlier report of
+the same cluster records: each row is identified by `ReservedInstanceOfferingId`, a GUID the
+service mints per published offering, and priced with published figures; no rule produces
+either, so matching the recorded page would mean transcribing it. Everything the model and
+the documented pricing semantics fix is served - one offering per published instance type for
+each term and payment option, ids of the modelled GUID shape that are stable across calls and
+accepted by `PurchaseReservedInstanceOffering`, the catalog in ascending id order, and the
+price members each payment option implies.
