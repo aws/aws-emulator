@@ -327,12 +327,13 @@ const RESOLUTIONS: [Resolution; 5] = [
     },
     Resolution {
         // The crossings the catalog holds on this avenue stand further from the
-        // point than any place's extent reaches, so they are not AT it: a radiusless
-        // reverse geocode answers out of the places that cover the position.
+        // point than any place's extent reaches, so they are not AT it — but they
+        // are ON the street the address is numbered along, so they answer beside
+        // it, each at the metres between it and the queried position.
         case: "at-a-washington-address",
         at: [-77.036_56, 38.897_957],
         address: Some("1600 Pennsylvania Ave NW, Washington, DC 20500, United States"),
-        crossings: false,
+        crossings: true,
     },
     Resolution {
         // A city centre the catalog holds no numbered address at: the answer is
@@ -398,22 +399,29 @@ async fn a_position_resolves_to_one_street_address_and_the_places_around_it() {
             row.case,
             row.crossings
         );
-        for item in items(&body) {
-            assert_eq!(
-                distance(&item),
-                0,
-                "case {}: a place covering the queried position is zero metres from it, got {} \
-                 for {:?}",
-                row.case,
-                distance(&item),
-                text(&item, "Title")
-            );
-        }
+        // A result is nought metres away when the position is inside the extent it
+        // covers, and carries the metres between them when it stands beside the
+        // position; the answer is ranked nearest first.
+        let distances: Vec<i64> = items(&body).iter().map(distance).collect();
+        assert_eq!(
+            distances.first(),
+            Some(&0),
+            "case {}: the place at the queried position is nought metres from it, got \
+             {distances:?}",
+            row.case
+        );
+        assert!(
+            distances.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {}: expected the results nearest first, got {distances:?}",
+            row.case
+        );
     }
 }
 
-/// A position on a block, asked for the three finest places at it: the address at
-/// the point leads, and the crossings that bound its block follow it.
+/// A position on a block, asked to resolve ONE place: the address at the point
+/// leads, and the crossings that bound its block follow it — the crossings near a
+/// resolved place are results of their own, beside the place they are near, and
+/// the limit on the places the position is resolved to does not drop them.
 #[tokio::test]
 async fn a_block_position_answers_with_its_address_then_its_crossings() {
     let emulator = Emulator::new();
@@ -426,7 +434,7 @@ async fn a_block_position_answers_with_its_address_then_its_crossings() {
             REVERSE_GEOCODE,
             &json!({
                 "QueryPosition": [-104.990_07, 39.739_24],
-                "MaxResults": 3,
+                "MaxResults": 1,
                 "Filter": {"IncludePlaceTypes": [
                     "Locality", "Intersection", "Street", "PointAddress",
                     "InterpolatedAddress", "SecondaryAddress", "PointOfInterest",

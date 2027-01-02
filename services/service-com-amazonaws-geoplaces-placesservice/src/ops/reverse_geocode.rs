@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ReverseGeocode
-//! Resolves a position to the places that COVER it, out of the seeded catalog in
-//! [`crate::state`] — so feeding back a `Position` any other operation returned
-//! yields that place, at a `Distance` of zero, and a position no place covers
+//! Resolves a position to the places that stand AT it, out of the seeded catalog
+//! in [`crate::state`] — so feeding back a `Position` any other operation returned
+//! yields that place, at a `Distance` of zero, and a position no place stands at
 //! yields no result at all.
+//!
+//! Beside each place the position resolves to, the response carries the street
+//! crossings that stand near it as results of their own
+//! ([`crate::state::ComAmazonawsGeoplacesPlacesserviceState::crossings_near`]) —
+//! the crossings bounding the block a resolved address sits on, each at its own
+//! `Distance` from the queried position. `MaxResults` is the limit on the places
+//! the position is RESOLVED to, and `Filter.IncludePlaceTypes` decides which types
+//! any reported place may carry.
 //!
 //! `AddressNamesMode` picks which of the names the catalog holds for an address
 //! component a result's `Address` carries ([`crate::state::AddressNaming`]): the
@@ -268,12 +276,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-        // With a radius, every place whose REPORTED distance is inside it — which
-        // includes every place that COVERS the queried position, zero metres
-        // away; without one, the places that cover the queried position —
-        // resolving a position answers out of the places at that point, and out
-        // of nothing else.
-        let mut candidates = state.at_position(query_position, input.query_radius);
+        // With a radius, every place whose REPORTED distance is inside it;
+        // without one, the places the queried position stands at — what a reverse
+        // geocode RESOLVES a coordinate to, out of the places at that point and
+        // out of nothing else.
+        let at_the_position = state.at_position(query_position, input.query_radius);
+        let mut resolved = at_the_position.clone();
 
         let political_view = match crate::state::resolve_political_view(
             input.political_view.as_deref(),
@@ -285,17 +293,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let view = political_view.as_deref();
 
-        if let Some(filter) = input.filter.as_ref() {
-            if let Some(place_types) =
-                crate::state::non_empty(filter.include_place_types.as_deref())
-            {
-                candidates
-                    .retain(|candidate| state.places[candidate.index].has_place_type(place_types));
-            }
+        // "A structure which contains a set of inclusion/exclusion properties
+        // that results must possess in order to be returned as a result": the
+        // types any reported place may carry, whichever way it was selected.
+        let requested_place_types: Option<Vec<String>> = input
+            .filter
+            .as_ref()
+            .and_then(|filter| crate::state::non_empty(filter.include_place_types.as_deref()))
+            .map(<[String]>::to_vec);
+        if let Some(place_types) = requested_place_types.as_deref() {
+            resolved
+                .retain(|candidate| state.places[candidate.index].has_place_type(place_types));
         }
 
+        // "An optional limit for the number of results returned in a single
+        // call. Default value: 1" — the limit on the places the position is
+        // RESOLVED to, which is what a reverse geocode converts a coordinate into;
+        // the crossings standing near them answer beside them.
         let limit = crate::state::REVERSE_GEOCODE_MAX_RESULTS.page_size(input.max_results);
-        candidates.truncate(limit);
+        resolved.truncate(limit);
+
+        // The places that stand NEAR the ones the position resolved to are
+        // results in their own right: the street crossings on a resolved place's
+        // own street — the crossings that bound the block it sits on — each
+        // reported at its own distance from the queried position. They are read
+        // off every place the position RESOLVED to, before any filter or limit
+        // decided which of those places the answer carries, because those decide
+        // what is REPORTED and not where the position stands; they are then held
+        // to the same place-type filter as every other reported place.
+        let mut crossings = state.crossings_near(
+            &at_the_position,
+            &resolved,
+            query_position,
+            input.query_radius,
+            view,
+        );
+        if let Some(place_types) = requested_place_types.as_deref() {
+            crossings.retain(|crossing| state.places[crossing.index].has_place_type(place_types));
+        }
+
+        let mut candidates = resolved;
+        candidates.extend(crossings);
+        // "Results closer to the position will be ranked higher then results
+        // further away from the position" (`ReverseGeocodeRequest$QueryPosition`),
+        // by the distance each result REPORTS; the order among results equally
+        // near is the one they were selected in — finest first.
+        candidates.sort_by_key(|candidate| candidate.distance);
+        // `ReverseGeocodeResultItemList` is modeled `len 0..100`, so the list a
+        // response carries never runs past that ceiling however many places stand
+        // around the ones the position resolved to.
+        candidates.truncate(crate::state::MAX_RESULTS_CEILING as usize);
 
         let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());
         // "A list of BCP 47 compliant language codes for the results to be rendered

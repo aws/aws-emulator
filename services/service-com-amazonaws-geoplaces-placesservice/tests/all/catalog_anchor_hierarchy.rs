@@ -419,16 +419,20 @@ async fn a_position_on_a_block_resolves_to_the_address_then_the_crossings() {
         "case block: expected the crossings around the address in the answer, got {:?}",
         titles(&body)
     );
-    // Every result covering the queried position reports zero metres, and the
-    // address at it resolves back through a search for its own label.
-    for (item, kind) in items(&body).iter().zip(&kinds) {
-        assert_eq!(
-            distance(item),
-            0,
-            "case block: a {kind} covering the position is zero metres from it, got {}",
-            distance(item)
-        );
-    }
+    // The address at the position is nought metres from it — the point is inside
+    // the extent it covers — and the crossings standing a street away report the
+    // metres between them, nearest first.
+    let distances: Vec<i64> = items(&body).iter().map(distance).collect();
+    assert_eq!(
+        distances.first(),
+        Some(&0),
+        "case block: the address at the position is nought metres from it, got \
+         {distances:?}"
+    );
+    assert!(
+        distances.windows(2).all(|pair| pair[0] <= pair[1]),
+        "case block: expected the results nearest first, got {distances:?}"
+    );
 }
 
 /// One row of the chain table: a chain the catalog holds branches of, the identifier

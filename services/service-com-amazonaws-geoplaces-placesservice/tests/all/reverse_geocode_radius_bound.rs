@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A `QueryRadius` bounds the distance a ReverseGeocode result REPORTS, so it can
-//! only ever ADD results to the ones a reverse geocode of the same position
-//! answers with when no radius is asked for.
+//! A `QueryRadius` bounds the distance a ReverseGeocode result REPORTS, so it
+//! never removes a result the same position answers with AT NOUGHT METRES.
 //!
 //! "The maximum distance in meters from the QueryPosition from which a result will
 //! be returned" (`ReverseGeocodeRequest$QueryRadius`) is a bound on the one
 //! distance the caller can see: the `Distance` the result carries, which is zero
 //! for a result whose own `MapView` encloses the queried position. A place that is
 //! zero metres from the position is therefore inside every radius in the modeled
-//! range, so no radius may drop it.
+//! range, so no radius may drop it; a place standing beside the position is
+//! reported at the metres between them, so a radius narrower than those metres
+//! does drop it, which is what the member is for.
 //!
 //! Each test is a TABLE whose rows differ along what the rule generalises over:
 //! the queried position (four continents, both hemispheres, inside and outside
@@ -72,36 +73,30 @@ fn reported(returned: &[Value], place_id: &str) -> Option<i64> {
         .map(distance)
 }
 
-/// A `QueryRadius` never removes a result the same query answers with when no
-/// radius is asked for: those results are zero metres away by the metric the
-/// response reports, so they are inside every radius — and they come back at the
-/// same `Distance` of zero.
+/// A `QueryRadius` never removes a result the same query answers with AT NOUGHT
+/// METRES when no radius is asked for: those results are zero metres away by the
+/// metric the response reports, so they are inside every radius — and they come
+/// back at the same `Distance` of zero.
 #[tokio::test]
 async fn a_radius_keeps_every_result_a_radiusless_query_returns() {
     let emulator = Emulator::new();
-    // Positions whose unbounded answer is non-empty, so the table cannot pass by
-    // never reaching the rule.
+    // Positions whose unbounded answer holds a place AT the position, so the table
+    // cannot pass by never reaching the rule.
     let mut covered = 0_usize;
     for (case, query) in POSITIONS {
         let unbounded = reverse_geocode(&emulator, case, query, None).await;
-        if !unbounded.is_empty() {
+        let at_the_position: Vec<&Value> = unbounded
+            .iter()
+            .filter(|item| distance(item) == 0)
+            .collect();
+        if !at_the_position.is_empty() {
             covered += 1;
-        }
-        for item in &unbounded {
-            assert_eq!(
-                distance(item),
-                0,
-                "case {case}: a result of a query with no radius covers the position, \
-                 so it is zero metres away; got {} for {:?}",
-                distance(item),
-                text(item, "Title")
-            );
         }
         for radius in RADII {
             let case = format!("{case}-radius-{radius}");
             let bounded = reverse_geocode(&emulator, &case, query, Some(radius)).await;
             let bounded_ids = ids(&bounded);
-            for item in &unbounded {
+            for item in &at_the_position {
                 let place_id = text(item, "PlaceId");
                 assert!(
                     bounded_ids.contains(&place_id),

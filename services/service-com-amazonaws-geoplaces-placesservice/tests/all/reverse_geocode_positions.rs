@@ -103,7 +103,9 @@ fn position_rows() -> Vec<PositionRow> {
 
 /// A reverse geocode reports the place at the QUERIED POSITION: a result whose own
 /// coverage contains the point, the country of that point, and `Distance` zero
-/// because the point is inside the area the result covers.
+/// because the point is inside the area the result covers — beside which the
+/// places standing NEAR it (the street crossings on a resolved result's own
+/// street) are reported at the metres between them.
 #[tokio::test]
 async fn reverse_geocode_resolves_the_queried_position() {
     let emulator = Emulator::new();
@@ -146,26 +148,43 @@ async fn reverse_geocode_resolves_the_queried_position() {
             );
 
             // `MapView` is modeled as the box enclosing the area a result covers,
-            // and a reverse geocode answers with what covers the queried point.
+            // and `Distance` as "the distance in meters from the QueryPosition":
+            // a result whose box encloses the queried point is nought metres from
+            // it, and one standing beside the point reports the metres between
+            // them.
             let map_view = bounding_box(item);
-            assert!(
+            assert_eq!(
+                distance(item) == 0,
                 box_contains(map_view, row.query),
-                "case {}: the result's MapView must enclose the queried position; \
-                 {map_view:?} does not contain {:?} for {:?}",
+                "case {}: Distance {} and a MapView {map_view:?} that {} the queried \
+                 position {:?} disagree for {:?}",
                 row.case,
+                distance(item),
+                if box_contains(map_view, row.query) {
+                    "encloses"
+                } else {
+                    "does not enclose"
+                },
                 row.query,
                 text(item, "Title")
             );
-            assert_eq!(
-                distance(item),
-                0,
-                "case {}: a result whose own area contains the queried position is \
-                 zero metres from it, got {} at {:?}",
-                row.case,
-                distance(item),
-                text(item, "Title")
-            );
         }
+
+        // The answer is ranked nearest first: "results closer to the position will
+        // be ranked higher then results further away from the position".
+        let distances: Vec<i64> = returned.iter().map(distance).collect();
+        assert!(
+            distances.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {}: expected the results nearest first, got {distances:?}",
+            row.case
+        );
+        assert_eq!(
+            distances.first(),
+            Some(&0),
+            "case {}: the catalog covers this position, so the leading result is the \
+             place at it, nought metres away; got {distances:?}",
+            row.case
+        );
     }
 }
 
@@ -205,8 +224,8 @@ async fn a_position_with_no_place_data_returns_no_items() {
 
 /// `Distance` zero and a result covering the queried position mean each other: a
 /// result is zero metres away exactly when its own `MapView` encloses the point,
-/// and a result that does not cover the point is reported only inside the
-/// `QueryRadius` the caller allowed, at its real distance.
+/// and a result that does not cover the point — one standing beside it, or one a
+/// `QueryRadius` let in — is reported at its real distance.
 ///
 /// The rows are positions at every remove from a seeded place — a city centre, a
 /// rural position tens of kilometres away, remote desert, taiga and ice — each
@@ -258,13 +277,6 @@ async fn a_zero_distance_means_the_result_covers_the_queried_position() {
                         "case {case}: a result outside the radius must not be reported; \
                          got {} m for {:?}",
                         distance(&item),
-                        text(&item, "Title")
-                    );
-                } else {
-                    assert!(
-                        covers,
-                        "case {case}: with no radius only a result covering the queried \
-                         position may be reported; got {:?}",
                         text(&item, "Title")
                     );
                 }

@@ -42,7 +42,8 @@ use super::*;
 /// * Places at VARIED distances around each anchor position, so a `QueryRadius`
 ///   selects between them rather than returning the same handful at every radius.
 /// * The positions the operations are expected to resolve, because ReverseGeocode
-///   answers out of the places that COVER the queried point and nothing else.
+///   answers out of the places that stand AT the queried point and the crossings
+///   standing near them, and out of nothing else.
 /// * A disputed territory, whose attribution a `PoliticalView` changes.
 ///
 /// The catalog holds no place at postal-code granularity, so a structured

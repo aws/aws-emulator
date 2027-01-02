@@ -127,26 +127,10 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         place: &PlaceRecord,
         political_view: Option<&str>,
     ) -> Vec<&PlaceRecord> {
-        let address = place.address_in(political_view);
-        let streets = address.streets();
-        if streets.is_empty() {
-            return Vec::new();
-        }
-        let mut crossings: Vec<&PlaceRecord> = self
-            .places
-            .iter()
-            .filter(|candidate| {
-                if !candidate.is_intersection() || candidate.place_id == place.place_id {
-                    return false;
-                }
-                let crossing = candidate.address_in(political_view);
-                crossing.in_same_settlement(address)
-                    && streets.iter().any(|street| crossing.crosses(street))
-            })
-            .collect();
-        let routed_from = place.routing_position();
-        crossings.sort_by_key(|crossing| distance_metres(routed_from, crossing.position));
-        crossings
+        self.crossing_indices_of(place, political_view)
+            .into_iter()
+            .map(|index| &self.places[index])
+            .collect()
     }
 
     /// The crossings near a result, read out of the catalog for a request that

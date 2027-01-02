@@ -47,6 +47,8 @@ mod page;
 pub use page::*;
 mod postal;
 pub use postal::*;
+/// Inherent methods only — what a position resolves to and what stands near it.
+mod proximity;
 /// How a name is PRONOUNCED: the module is public because it carries no name of
 /// its own, only the projection it adds to [`PlaceRecord`].
 pub mod pronunciation;
@@ -4419,16 +4421,19 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         candidates
     }
 
-    /// The records AT `position`: the places that cover it, nearest first and, among
-    /// those equally near, FINEST FIRST.
+    /// The records a `position` RESOLVES to: the places that stand at it or beside
+    /// it, nearest first and, among those equally near, FINEST FIRST.
     ///
-    /// Resolving a position is positional by definition, so a candidate has to
-    /// contain the position rather than merely be the closest record the catalog
-    /// happens to hold: a place covers `position` when the point falls inside the
+    /// Resolving a position is positional by definition, so a candidate has to be
+    /// AT the position rather than merely be the closest record the catalog
+    /// happens to hold: a place is at `position` when the point falls inside the
     /// place's own extent (its `MapView`, which scales with the place's
     /// granularity — a country covers a region of the world, a point of interest
-    /// covers its own block). A position no place covers resolves to NO records,
-    /// which is an empty `ResultItems` list rather than an address somewhere else.
+    /// covers its own block) or inside the neighbourhood the service frames the
+    /// place's point with ([`PlaceRecord::covers`]), which is what puts a position
+    /// BESIDE a crossing or an address standing a street away. A position no place
+    /// stands at resolves to NO records, which is an empty `ResultItems` list
+    /// rather than an address somewhere else.
     ///
     /// A point inside a country is also inside the region, sub-region and locality
     /// of that country that contain it, so the candidates are ranked by
@@ -4452,34 +4457,32 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
     /// position is zero metres away and so inside any radius, and a place that
     /// does not cover it joins them when its own distance is within the bound.
     ///
-    /// Either way the `Distance` a candidate carries is its distance from the
-    /// queried position to the AREA the result covers, not to the record's own
-    /// centre: a place whose `MapView` — "the bounding box enclosing the geometric
-    /// shape (area or line) that an individual result covers" — contains the point
-    /// is AT the point, zero metres away, because the point is inside it. A record
-    /// that does not cover the position keeps its great-circle distance, so a
-    /// `Distance` of zero and a result covering the queried position mean each
-    /// other.
+    /// Either way the `Distance` a candidate carries is the one every result of
+    /// this service reports ([`PlaceRecord::reported_distance_from`]): zero where
+    /// the position is inside the record's own extent, and the metres between them
+    /// where it is not — so a `Distance` of zero and a result whose extent encloses
+    /// the queried position mean each other, and a place reported from beside the
+    /// position carries the distance a caller measures to it.
     pub fn at_position(&self, position: [f64; 2], radius: Option<i64>) -> Vec<Scored> {
         // What each record would REPORT, computed BEFORE any bound is applied:
-        // zero where the record covers the position, its great-circle distance
-        // otherwise. The caller's radius then bounds that reported distance — the
-        // same number the response carries — so a record is kept exactly when the
-        // `Distance` it would come back with is within the radius; with no radius
-        // the extent test selects. Beside it travel how FINE the record is and the
-        // distance to its own position, which order the records that all contain
-        // the point and so all report zero.
+        // zero where the position is inside the record's own extent, the metres
+        // between them otherwise. The caller's radius then bounds that reported
+        // distance — the same number the response carries — so a record is kept
+        // exactly when the `Distance` it would come back with is within the
+        // radius; with no radius a record is kept when the position stands at it.
+        // Beside it travel how FINE the record is and the distance to its own
+        // position, which order the records that all contain the point and so all
+        // report zero.
         let mut reported: Vec<(Scored, usize, i64)> = self
             .places
             .iter()
             .enumerate()
             .filter_map(|(index, place)| {
-                let covers = place.covers(position);
                 let own = distance_metres(position, place.position);
-                let reported = if covers { 0 } else { own };
+                let reported = place.reported_distance_from(position);
                 let selected = match radius {
                     Some(radius) => reported <= radius,
-                    None => covers,
+                    None => place.covers(position),
                 };
                 selected.then(|| {
                     (

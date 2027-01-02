@@ -72,10 +72,13 @@ fn paged_operations() -> Vec<PagedOperation> {
         PagedOperation {
             // `ReverseGeocodeRequest$MaxResults`: "Default value: 1",
             // `range 1..100` — the one operation of the group whose default is not
-            // its siblings'.
+            // its siblings'. The anchor is a city the catalog holds no street
+            // crossings in, because a reverse geocode reports the crossings near
+            // each place it RESOLVES beside them: `MaxResults` sizes the places a
+            // position is resolved to, which is what this rule reads.
             case: "reverse-geocode",
             path: "/v2/reverse-geocode",
-            request: json!({"QueryPosition": [-122.3493, 47.6205], "QueryRadius": 50_000}),
+            request: json!({"QueryPosition": [-118.243_7, 34.052_2], "QueryRadius": 50_000}),
             default: 1,
             ceiling: 100,
             default_binds: true,

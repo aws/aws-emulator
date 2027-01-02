@@ -389,20 +389,24 @@ async fn a_position_resolves_to_the_finest_place_that_covers_it() {
             "case {}: the places covering a position come back finest first, got {ranks:?}",
             row.case
         );
-        for item in &returned {
-            assert_eq!(
-                distance(item),
-                0,
-                "case {}: every place covering the position is zero metres from it, got \
-                 {} for {:?}",
-                row.case,
-                distance(item),
-                text(item, "Title")
-            );
-        }
+        let distances: Vec<i64> = returned.iter().map(distance).collect();
+        assert_eq!(
+            distances.first(),
+            Some(&0),
+            "case {}: the place the position resolves to is nought metres from it, \
+             got {distances:?}",
+            row.case
+        );
+        assert!(
+            distances.windows(2).all(|pair| pair[0] <= pair[1]),
+            "case {}: expected the results nearest first, got {distances:?}",
+            row.case
+        );
 
-        // The default page is ONE item ("Default value: 1"), and it is that finest
-        // place — the whole point of the ranking.
+        // The default resolves ONE place ("Default value: 1"), and it is that
+        // finest place — the whole point of the ranking. The crossings standing
+        // near it answer beside it, so the list leads with that place rather than
+        // holding it alone.
         let defaulted = emulator
             .post_ok(
                 row.case,
@@ -412,11 +416,17 @@ async fn a_position_resolves_to_the_finest_place_that_covers_it() {
             .await;
         let single = items(&defaulted);
         assert_eq!(
-            single.len(),
+            single
+                .iter()
+                .filter(|item| text(item, "PlaceType") != "Intersection")
+                .count(),
             1,
-            "case {}: ReverseGeocode defaults to one result, got {}",
+            "case {}: ReverseGeocode defaults to resolving one place, got {:?}",
             row.case,
-            single.len()
+            single
+                .iter()
+                .map(|item| text(item, "PlaceType"))
+                .collect::<Vec<_>>()
         );
         assert_eq!(
             text(&single[0], "PlaceType"),
