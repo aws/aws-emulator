@@ -192,10 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let topics = crate::state::SnsTopics::read(&*self.engine);
 
         // "If this member is null, associations for all Directory IDs are returned" —
-        // and a value this account was NEVER issued is reported rather than answered
-        // with an empty list. An id whose directory this account HELD and has since deleted is
-        // not such a value: the listing is served and reports that directory's associations,
-        // which is none, because they went with its record
+        // and a value the account holds no directory under is reported rather than answered
+        // with an empty list, whether that id was never issued or its directory has since been
+        // deleted: this service keeps no memory of an id it once issued
         // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         let event_topics = match input.directory_id.as_ref() {
             Some(directory_id) => {

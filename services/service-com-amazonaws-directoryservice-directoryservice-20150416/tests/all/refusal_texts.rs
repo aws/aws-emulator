@@ -746,21 +746,20 @@ async fn an_unresolvable_snapshot_filter_is_an_invalid_parameter() {
         "case \"a directory filter naming no directory\": unexpected diagnostic"
     );
 
-    // ...while an id whose directory this account HELD and has since deleted is one it was
-    // issued: the listing is served and reports the snapshots that are there, which is none —
-    // they went with the directory.
-    let gone = ok(
+    // ...and an id whose directory this account HELD and has since deleted is reported in
+    // exactly the same words: the account holds no directory under it either.
+    let gone = refusal(
         &router,
         "DescribeSnapshots",
         json!({ "DirectoryId": &doomed_directory }),
+        "EntityDoesNotExistException",
         "a directory filter naming a deleted directory",
     )
     .await;
     assert_eq!(
-        gone["Snapshots"],
-        json!([]),
-        "case \"a directory filter naming a deleted directory\": expected the snapshots of the \
-         deleted {doomed_directory} to be reported as none, got {gone}"
+        stated(&gone),
+        format!("Invalid directory ID: {doomed_directory}."),
+        "case \"a directory filter naming a deleted directory\": unexpected diagnostic"
     );
 
     // The snapshot that IS stored still lists, so the refusals above are about the absent

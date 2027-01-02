@@ -3,9 +3,9 @@
 //! @op ListSchemaExtensions
 //!
 //! Reports the schema extensions `StartSchemaExtension` persisted for one directory in
-//! [`crate::state`], a page at a time, in the order they were started. A directory id this
-//! account HAD and has since deleted answers an empty page — its extension records went
-//! away with the directory — and only an id this account never held is refused. A reporting
+//! [`crate::state`], a page at a time, in the order they were started. An id the account holds
+//! no directory under is refused — whether it was never held or its directory has since been
+//! deleted. A reporting
 //! operation: the only write is
 //! [`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::advance_clock`],
 //! which materialises the status transitions the clock has already made due.
@@ -177,13 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // The listing is of ONE directory's extensions, so it is refused for an id this
-        // account was NEVER issued a directory under: there is no directory whose extensions
-        // could be listed, and the value is one the caller has to fix — the modelled
-        // "specified entity could not be found". An id whose directory this account HELD and
-        // has since deleted is not such a value: the listing is served and reports the
-        // extension records that are there, which is none, because the teardown took the
-        // directory's records away with it
+        // The listing is of ONE directory's extensions, so it is refused for an id the account
+        // holds no directory under: there is no directory whose extensions could be listed, and
+        // the value is one the caller has to fix — the modelled "specified entity could not be
+        // found". An id whose directory has since been deleted is such a value too: this
+        // service keeps no memory of an id it once issued
         // (`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`).
         if !store.resolves_directory_id(&input.directory_id) {
             return Err(

@@ -1152,9 +1152,8 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
 
     // Every reader whose SUBJECT is the deleted id now reports it does not exist, and a second
     // delete does too: once the teardown has run out the account holds no directory under the
-    // id, so every call that ACTS on it refuses. The reporting call whose `DirectoryIds` is a
-    // FILTER is served and reports nothing under the id instead, because the id is one this
-    // account WAS issued (`crate::refusal_classification_rules` is that rule's own suite).
+    // id, so every call naming it refuses — the reporting call whose `DirectoryIds` is a FILTER
+    // included (`crate::refusal_classification_rules` is that rule's own suite).
     for (operation, body) in [
         ("ListTagsForResource", json!({ "ResourceId": &doomed })),
         ("DeleteDirectory", json!({ "DirectoryId": &doomed })),
@@ -1166,6 +1165,10 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
             "CreateAlias",
             json!({ "DirectoryId": &doomed, "Alias": "revived" }),
         ),
+        (
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [&doomed] }),
+        ),
     ] {
         refused(
             &router,
@@ -1176,19 +1179,6 @@ async fn a_deleted_directory_is_gone_and_its_alias_stays_reserved() {
         )
         .await;
     }
-    let filtered = ok(
-        &router,
-        "DescribeDirectories",
-        json!({ "DirectoryIds": [&doomed] }),
-        "DescribeDirectories after delete",
-    )
-    .await;
-    assert_eq!(
-        descriptions(&filtered, "DescribeDirectories after delete"),
-        Vec::<Value>::new(),
-        "case {case:?}: expected the read filtered by the deleted id to report nothing, got \
-         {filtered}"
-    );
 
     // The surviving directory is untouched, and the alias the deleted directory held
     // stays reserved: "After an alias has been created, it cannot be deleted or

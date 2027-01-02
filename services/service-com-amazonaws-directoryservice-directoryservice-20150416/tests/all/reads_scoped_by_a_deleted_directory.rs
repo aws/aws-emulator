@@ -9,14 +9,13 @@
 //! pass.
 //!
 //! RULE: a reporting call that merely RESOLVES a directory id — the `DirectoryIds` filter over
-//! the account's inventory, and every listing of the records held under one directory — reports
-//! the records that are there under that id, so an id whose directory this account HELD and has
-//! since deleted is served HTTP 200 with an EMPTY list and no page token: the teardown took the
-//! directory's records away with it, and the caller is being told the delete it ordered has
-//! finished rather than told to fix the value it sent. Only an id this account was NEVER issued
-//! is such a value, and that one is refused with the modelled not-found error. A call that ACTS
-//! on the directory, or whose subject the directory itself is, stays refused from the instant
-//! the account stops holding it.
+//! the account's inventory, and every listing of the records held under one directory — resolves
+//! that id against the directories the account HOLDS, so once the teardown a delete started has
+//! run out the id names no entity at all and the call is refused with the modelled not-found
+//! error, in the same words and with the same status as an id this account was NEVER issued:
+//! this service keeps no memory of an id it once issued. That refusal is what a delete-and-wait
+//! client's poll settles on. A call that ACTS on the directory, or whose subject the directory
+//! itself is, is refused from the instant the account stops holding it.
 //!
 //! The rows differ along what the rule generalises over: the operation, the member the id
 //! arrives on (a FILTER list against a single scope member), the kind of record the listing
@@ -202,11 +201,11 @@ async fn give_it_records(router: &MultiServiceRouter, directory_id: &str, case: 
     .await;
 }
 
-/// RULE (above): a read scoped by the id of a directory this account held and has since
-/// deleted is SERVED and reports nothing, while the same read scoped by an id this account was
-/// never issued is refused.
+/// RULE (above): a read scoped by the id of a directory this account held and has since deleted
+/// is refused with the modelled not-found error, exactly as the same read scoped by an id this
+/// account was never issued is.
 #[tokio::test]
-async fn a_read_scoped_by_a_deleted_directory_is_served_and_reports_nothing() {
+async fn a_read_scoped_by_a_deleted_directory_is_refused_as_an_id_that_names_nothing() {
     let router = service();
     let case = "a deleted directory";
     let reads = reads();
@@ -249,24 +248,14 @@ async fn a_read_scoped_by_a_deleted_directory_is_served_and_reports_nothing() {
     delete_directory_and_wait(&router, &doomed, case).await;
 
     for read in &reads {
-        let listed = reported(&router, read, &doomed).await;
-        assert_eq!(
-            listed,
-            Vec::<Value>::new(),
-            "case {case:?}/{subject:?}: expected {operation} to report nothing under the deleted \
-             id, got {listed:?}",
-            subject = read.case,
-            operation = read.operation
-        );
-
-        // ...while the same read scoped by an id this account was never issued is refused: a
-        // client can still tell an id it made up from one whose directory it deleted.
-        for never in NEVER_ISSUED {
-            let (status, parsed) = call(&router, read.operation, request(read, never)).await;
+        // The deleted id and the ids this account was never issued are answered the SAME way:
+        // the modelled not-found refusal, naming the value the request sent.
+        for id in std::iter::once(doomed.as_str()).chain(NEVER_ISSUED) {
+            let (status, parsed) = call(&router, read.operation, request(read, id)).await;
             assert_eq!(
                 status,
                 400,
-                "case {case:?}/{subject:?}: expected {operation} to refuse {never}, got {status} \
+                "case {case:?}/{subject:?}: expected {operation} to refuse {id}, got {status} \
                  with {parsed}",
                 subject = read.case,
                 operation = read.operation
@@ -274,13 +263,13 @@ async fn a_read_scoped_by_a_deleted_directory_is_served_and_reports_nothing() {
             let reported_type = parsed["__type"].as_str().unwrap_or_default().to_string();
             assert!(
                 reported_type.contains("DoesNotExist"),
-                "case {case:?}/{subject:?}: expected the modelled not-found refusal for {never} \
+                "case {case:?}/{subject:?}: expected the modelled not-found refusal for {id} \
                  from {operation}, got {parsed}",
                 subject = read.case,
                 operation = read.operation
             );
             assert!(
-                string(&parsed, "Message", read.case).contains(never),
+                string(&parsed, "Message", read.case).contains(id),
                 "case {case:?}/{subject:?}: expected the refusal to name the id the request sent, \
                  got {parsed}",
                 subject = read.case

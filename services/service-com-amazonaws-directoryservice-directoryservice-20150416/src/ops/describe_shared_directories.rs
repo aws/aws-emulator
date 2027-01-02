@@ -200,10 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.advance_clock(::std::time::SystemTime::now());
 
         // `OwnerDirectoryId` is required, so this listing is always one owner directory's
-        // shares: a value this account was NEVER issued is reported rather than served as an
-        // empty page. An id whose directory this account HELD and has since deleted is not
-        // such a value: the listing is served and reports that directory's shares, which is
-        // none, because a share does not outlive the directory it is held on
+        // shares: a value the account holds no directory under is reported rather than served
+        // as an empty page — whether that id was never issued or its directory has since been
+        // deleted, since this service keeps no memory of an id it once issued
         // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         if !store.resolves_directory_id(&input.owner_directory_id) {
             return Err(entity_does_not_exist(crate::state::no_such_directory(

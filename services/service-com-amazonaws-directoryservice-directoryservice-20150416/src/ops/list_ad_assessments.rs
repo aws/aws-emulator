@@ -193,11 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `DirectoryId`'s own documentation: "The identifier of the directory for which
         // to list assessments. If not specified, all assessments in your account are
-        // returned." A filter naming a value this account was NEVER issued is reported rather
-        // than served as an empty page. An id whose directory this account HELD and has since
-        // deleted is not such a value: the listing is served and reports the assessments still
-        // stored under it — the customer's own, which outlive the directory, and none of the
-        // service's own, which do not
+        // returned." A filter naming a value the account holds no directory under is reported
+        // rather than served as an empty page — whether that id was never issued or its
+        // directory has since been deleted, since this service keeps no memory of an id it
+        // once issued
         // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         if let Some(directory_id) = input.directory_id.as_deref() {
             if !store.resolves_directory_id(directory_id) {

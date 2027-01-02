@@ -213,13 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.advance_clock(::std::time::SystemTime::now());
 
-        // A `DirectoryId` narrows the listing to one directory's snapshots, and a value this
-        // account was NEVER issued is reported rather than served as an empty page. The id
-        // arrived as a FILTER over the snapshots, so the refusal reports the VALUE as an
+        // A `DirectoryId` narrows the listing to one directory's snapshots, and a value the
+        // account holds no directory under is reported rather than served as an empty page. The
+        // id arrived as a FILTER over the snapshots, so the refusal reports the VALUE as an
         // invalid directory id rather than stating that the directory does not exist — the two
-        // ds not-found families are worded differently. An id whose directory this account
-        // HELD and has since deleted is not such a value: the listing is served and reports
-        // that directory's snapshots, which is none, because they went away with the directory
+        // ds not-found families are worded differently. An id whose directory has since been
+        // deleted is such a value too: this service keeps no memory of an id it once issued
         // ([`crate::state::ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]).
         if let Some(directory_id) = input.directory_id.as_deref() {
             if !store.resolves_directory_id(directory_id) {

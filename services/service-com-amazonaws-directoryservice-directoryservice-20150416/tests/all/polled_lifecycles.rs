@@ -863,10 +863,10 @@ fn assert_settled_description(described: &Value, row: &ChainRow, directory_id: &
 /// request and from what the services that OWN its network hold for it — one interface per
 /// chosen subnet, behind the one group provisioned for its controllers; and the teardown a
 /// delete starts is reported through the modelled teardown chain and ends with the account
-/// holding NOTHING for the id — the reporting call filtered by it is an empty page, the
-/// unfiltered inventory does not name it, a call whose subject has to be a live directory is
-/// refused for an id that resolves to none while an id the account was never issued is refused
-/// as an invalid one, and the owner of network interfaces holds none of its interfaces.
+/// holding NOTHING for the id — the reporting call filtered by it is refused as an unresolved
+/// filter value exactly as one naming an id the account was never issued is, the unfiltered
+/// inventory does not name it, a call whose subject has to be a live directory is refused for an
+/// id that resolves to none, and the owner of network interfaces holds none of its interfaces.
 ///
 /// The rows differ along what the create fixes and what the service derives from it: the
 /// edition (and so the size), whether the short name, the description and the network type
@@ -1074,29 +1074,19 @@ async fn the_managed_microsoft_ad_chain_from_create_to_absence_is_one_walk() {
         await_teardown(router, directory_id, case).await;
 
         // Once that chain has run out the account holds no directory under the id, so the
-        // reporting call filtered by it is SERVED and reports nothing under it — while the same
-        // call filtered by an id no directory was ever minted under is refused as the
-        // unresolved filter value it is.
-        let served = ok(
-            router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [directory_id] }),
-            &format!("{case}, the id whose directory is gone"),
-        )
-        .await;
-        assert!(
-            descriptions(&served, case).is_empty(),
-            "case {case:?}: expected the read filtered by the deleted {directory_id} to report \
-             nothing, got {served}"
-        );
-        refused_with(
-            router,
-            "DescribeDirectories",
-            json!({ "DirectoryIds": [row.never_issued] }),
-            &invalid_directory_ids(&[row.never_issued]),
-            &format!("{case}, an id no directory was ever minted under"),
-        )
-        .await;
+        // reporting call filtered by it is refused as the unresolved filter value it has
+        // become — in the same words as the same call filtered by an id no directory was ever
+        // minted under.
+        for unresolved in [directory_id, row.never_issued] {
+            refused_with(
+                router,
+                "DescribeDirectories",
+                json!({ "DirectoryIds": [unresolved] }),
+                &invalid_directory_ids(&[unresolved]),
+                &format!("{case}, the unresolved filter value {unresolved}"),
+            )
+            .await;
+        }
 
         // And every call whose subject has to be a directory the account HOLDS is refused for
         // the gone id with the other sentence.
@@ -1563,21 +1553,17 @@ async fn a_directory_teardown_falls_due_from_the_call_that_ordered_it() {
     );
 
     // And once each chain has run out the account holds no directory under the id at all: a
-    // reporting call filtered by it is served and reports nothing under it.
+    // reporting call filtered by it is refused as an unresolved filter value.
     await_teardown(&router, &later, case).await;
     for (which, directory_id) in [("the later", &later), ("the earlier", &earlier)] {
-        let served = ok(
+        refused_with(
             &router,
             "DescribeDirectories",
             json!({ "DirectoryIds": [directory_id] }),
+            &invalid_directory_ids(&[directory_id]),
             &format!("{case}, {which} directory"),
         )
         .await;
-        assert!(
-            descriptions(&served, case).is_empty(),
-            "case {case:?}: expected the read filtered by {which} deleted directory to report \
-             nothing, got {served}"
-        );
     }
 }
 

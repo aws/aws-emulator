@@ -5,16 +5,16 @@
 //!
 //! `DeleteDirectory` answers a `DirectoryId` and no status, so the only signal a
 //! delete-and-wait client has is what the reporting read SCOPED by that id answers: the stage
-//! the teardown has reached while its chain runs, and a served page reporting NOTHING under the
-//! id once that chain has run out. The stages after the call are owed to the CLOCK, and this
-//! suite grades what the clock owes as a reader is TOLD it:
+//! the teardown has reached while its chain runs, and the modelled not-found refusal once that
+//! chain has run out and the account holds no directory under the id. The stages after the call
+//! are owed to the CLOCK, and this suite grades what the clock owes as a reader is TOLD it:
 //!
 //! RULE: the chain a delete owes runs out the spans this service publishes after the CALL that
 //! ordered it, and each stage of it is reported as reached at the instant its leg fell DUE —
 //! never at the instant of the look. So a client whose probes are seconds or minutes apart (the
 //! cadence a waiter polls a delete at, not the milliseconds a test can poll at) reads the END of
-//! the teardown on its first probe after those spans, however late that probe lands — a served
-//! page with nothing under the id — while a probe taken inside the chain reads the stage the
+//! the teardown on its first probe after those spans, however late that probe lands — the
+//! modelled not-found refusal — while a probe taken inside the chain reads the stage the
 //! clock had already made due then, and reading again moves neither the answer nor the instant.
 //!
 //! Why the clock is SUPPLIED here rather than waited for: the materialisation seam every
@@ -191,15 +191,29 @@ fn clock_reaches(engine: &engine::InMemoryEngine, at: SystemTime) {
 }
 
 /// One look at `DescribeDirectories` filtered by the one id: the description the page reports
-/// under it, or `None` for a SERVED page that reports nothing under it.
+/// under it, or `None` once the account holds no directory under it, which that read states with
+/// the modelled not-found refusal.
 async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Option<Value> {
-    let answered = ok(
+    let (status, answered) = call(
         router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [directory_id] }),
-        case,
     )
     .await;
+    if status == 400 {
+        assert_eq!(
+            answered["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for an id the account holds \
+             no directory under, got {answered}"
+        );
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the read of {directory_id} to be served or refused as absent, \
+         got {status} with {answered}"
+    );
     let page: Vec<Value> = answered["DirectoryDescriptions"]
         .as_array()
         .cloned()
@@ -343,10 +357,11 @@ async fn a_poll_after_a_delete_is_told_the_end_of_the_teardown_however_late_it_l
                          the account holds no directory under the id, got {observed:?}",
                         probe.at
                     );
-                    // That served, empty page is what ENDS a delete-and-wait client's poll, and
-                    // it is told apart from both other absences: a call whose SUBJECT the
-                    // directory is refuses the id as a directory the account does not have, while
-                    // an id this account was NEVER issued is a value the caller has to fix.
+                    // That refusal is what ENDS a delete-and-wait client's poll, and it is the
+                    // same answer every other call naming the dead id draws: a call whose SUBJECT
+                    // the directory is refuses it as a directory the account does not have, and
+                    // an id this account was NEVER issued is refused as the same unresolved
+                    // filter value.
                     for operation in ["DeleteDirectory", "GetSnapshotLimits"] {
                         refused_with(
                             &router,
@@ -358,28 +373,16 @@ async fn a_poll_after_a_delete_is_told_the_end_of_the_teardown_however_late_it_l
                         .await;
                     }
                     let never = NEVER_ISSUED[index % NEVER_ISSUED.len()];
-                    refused_with(
-                        &router,
-                        "DescribeDirectories",
-                        json!({ "DirectoryIds": [never] }),
-                        &invalid_directory_ids(&[never]),
-                        case,
-                    )
-                    .await;
-                    // And a later look is told the same thing: the end of a teardown is not an
-                    // answer the first read of it invented.
-                    let (status, parsed) = call(
-                        &router,
-                        "DescribeDirectories",
-                        json!({ "DirectoryIds": [&directory_id] }),
-                    )
-                    .await;
-                    assert_eq!(
-                        (status, parsed["DirectoryDescriptions"].clone()),
-                        (200, json!([])),
-                        "case {case:?}: expected a later look to be told the same served, empty \
-                         page, got {status} with {parsed}"
-                    );
+                    for unresolved in [directory_id.as_str(), never] {
+                        refused_with(
+                            &router,
+                            "DescribeDirectories",
+                            json!({ "DirectoryIds": [unresolved] }),
+                            &invalid_directory_ids(&[unresolved]),
+                            case,
+                        )
+                        .await;
+                    }
                 }
             }
 

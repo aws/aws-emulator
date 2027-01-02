@@ -653,11 +653,11 @@ async fn a_snapshot_first_extension_is_bound_by_the_manual_snapshot_quota() {
 }
 
 /// RULE: the schema-extension inventory is read for ONE directory, and the `DirectoryId` is
-/// resolved against the ids this account WAS ISSUED — an id whose directory it held and has
-/// since deleted is served an EMPTY list (its teardown took the directory and the extension
-/// records with it), an id it was never issued is refused with the not-found error the model
-/// declares, and a directory the account holds that has been through no extension is served an
-/// empty list too.
+/// resolved against the directories this account HOLDS — an id it holds none under is refused
+/// with the not-found error the model declares, whether it was never issued or its directory has
+/// since been deleted (that teardown took the directory and the extension records with it),
+/// while a directory the account holds that has been through no extension is served an empty
+/// list.
 ///
 /// The rows differ along what the rule generalises over: how many extensions the deleted
 /// directory had been through (none, one, several), how the page is asked for, and the forms a
@@ -685,13 +685,16 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
     crate::harness::delete_directory_and_wait(&router, &first, "delete").await;
 
     // An extension is an extension OF a directory, so it does not outlive it: the listing for
-    // the id whose directory is gone is served and reports nothing. The other directory's
-    // extension is untouched.
-    let gone = list(&router, &first, "the deleted directory").await;
-    assert!(
-        gone.is_empty(),
-        "expected the deleted directory's extensions to be reported as none, got {gone:?}"
-    );
+    // the id whose directory is gone is refused, because the account holds no directory under
+    // it. The other directory's extension is untouched.
+    refused(
+        &router,
+        "ListSchemaExtensions",
+        json!({ "DirectoryId": &first }),
+        "EntityDoesNotExistException",
+        "the deleted directory",
+    )
+    .await;
     let found = list(&router, &second, "the surviving directory").await;
     assert_eq!(
         reported_ids(&found, "the surviving directory"),
@@ -738,25 +741,20 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
             ),
         ] {
             let case = format!("{case}, {asked}");
-            let answer = ok(&router, "ListSchemaExtensions", body, &case).await;
-            assert_eq!(
-                answer["SchemaExtensionsInfo"],
-                json!([]),
-                "case {case:?}: expected the extensions of the deleted {doomed} to be reported as \
-                 none, got {answer}"
-            );
-            assert_eq!(
-                answer["NextToken"],
-                Value::Null,
-                "case {case:?}: expected a page that reports nothing to carry no next token, got \
-                 {answer}"
-            );
+            refused(
+                &router,
+                "ListSchemaExtensions",
+                body,
+                "EntityDoesNotExistException",
+                &case,
+            )
+            .await;
         }
     }
 
-    // An id this account NEVER held is REFUSED: there is no directory to list for it, and the
-    // value is one the caller has to fix. The rows span the forms the modelled `DirectoryId`
-    // pattern `^d-[0-9a-f]{10}$` admits.
+    // An id this account holds no directory under for the OTHER reason — one it never held — is
+    // refused in the same words. The rows span the forms the modelled `DirectoryId` pattern
+    // `^d-[0-9a-f]{10}$` admits.
     for absent in [
         ABSENT_DIRECTORY_ID,
         "d-0000000000",
@@ -775,7 +773,7 @@ async fn a_schema_extension_does_not_outlive_its_directory() {
     }
 
     // A directory the account HOLDS that has been through none reports an empty list: the
-    // refusals above are about the id being one this account was never issued, not about there
+    // refusals above are about the account holding no directory under the id, not about there
     // being no extension.
     let fresh = directory_in_service(&router, "fresh.example.net", "fresh").await;
     let found = list(&router, &fresh, "fresh").await;

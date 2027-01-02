@@ -428,9 +428,9 @@ async fn a_directory_this_account_does_not_hold_is_refused_by_every_operation() 
         "d-abcdef0123".to_string(),
         "d-ffffffffff".to_string(),
     ];
-    // ...and one that existed, with a subscription, until it was deleted: the two MUTATIONS are
-    // refused the same way, because the account holds no directory under the id, while the
-    // LISTING is served and reports nothing, because the id is one this account WAS issued.
+    // ...and one that existed, with a subscription, until it was deleted: all three calls are
+    // refused the same way, because the account holds no directory under the id and this
+    // service keeps no memory of an id it once issued.
     let doomed = create_directory(&router, minimal_create("doomed.example.com"), "absent").await;
     subscribe(&router, &doomed, "doomed-group", "absent").await;
     crate::harness::delete_directory_and_wait(&router, &doomed, "absent: delete").await;
@@ -473,14 +473,15 @@ async fn a_directory_this_account_does_not_hold_is_refused_by_every_operation() 
         }
     }
 
-    // The same two mutations are refused for the id whose directory was deleted, while the
-    // listing scoped by it is served and reports nothing.
+    // The same three calls are refused for the id whose directory was deleted, the listing
+    // scoped by it among them.
     for (operation, body) in [
         (
             "CreateLogSubscription",
             json!({ "DirectoryId": &doomed, "LogGroupName": "nowhere" }),
         ),
         ("DeleteLogSubscription", json!({ "DirectoryId": &doomed })),
+        ("ListLogSubscriptions", json!({ "DirectoryId": &doomed })),
     ] {
         let case = format!("{operation} against the deleted {doomed}");
         refused(
@@ -492,13 +493,6 @@ async fn a_directory_this_account_does_not_hold_is_refused_by_every_operation() 
         )
         .await;
     }
-    let case = format!("ListLogSubscriptions against the deleted {doomed}");
-    let gone = list(&router, json!({ "DirectoryId": &doomed }), &case).await;
-    assert!(
-        gone.is_empty(),
-        "case {case:?}: expected the subscriptions of the deleted directory to be reported as \
-         none, got {gone:?}"
-    );
 
     // A directory that exists but forwards no logs is a different failure: the delete is
     // refused for the missing SUBSCRIPTION, naming that directory.

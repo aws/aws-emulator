@@ -489,9 +489,9 @@ async fn an_absent_directory_is_refused_by_both_operations() {
         "d-abcdef0123".to_string(),
         "d-ffffffffff".to_string(),
     ];
-    // ...and one that existed until it was deleted: a MUTATION of it is refused the same way,
-    // because the account holds no directory under the id, while the READ of its associations
-    // is served and reports nothing, because the id is one this account WAS issued.
+    // ...and one that existed until it was deleted: every call naming it is refused the same
+    // way, because the account holds no directory under the id and this service keeps no memory
+    // of an id it once issued.
     let doomed = create_directory(&router, minimal_create("doomed.example.com"), "absent").await;
     register(&router, &doomed, "doomed-topic", "absent").await;
     crate::harness::delete_directory_and_wait(&router, &doomed, "absent: delete").await;
@@ -540,19 +540,14 @@ async fn an_absent_directory_is_refused_by_both_operations() {
     )
     .await;
     let case = format!("DescribeEventTopics against the deleted {doomed}");
-    let gone = ok(
+    refused(
         &router,
         "DescribeEventTopics",
         json!({ "DirectoryId": &doomed }),
+        "EntityDoesNotExistException",
         &case,
     )
     .await;
-    assert_eq!(
-        gone["EventTopics"],
-        json!([]),
-        "case {case:?}: expected the associations of the deleted directory to be reported as \
-         none, got {gone}"
-    );
 
     // A refused register stored nothing, and a deleted directory took its own
     // associations with it: the account's associations are the surviving directory's.

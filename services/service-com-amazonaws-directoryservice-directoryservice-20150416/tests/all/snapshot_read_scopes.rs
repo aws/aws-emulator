@@ -275,31 +275,20 @@ async fn an_id_that_selects_nothing_is_a_page_when_scoped_and_a_parameter_when_n
         }
     }
 
-    // The directory scope is still resolved: an id this account was NEVER issued is reported
-    // rather than served as an empty page, so the page above is served because the DIRECTORY is
-    // there. An id whose directory this account held and has since deleted is one it WAS
-    // issued, so that scope is served and reports the snapshots that are there — none, because
-    // they went with the directory.
-    refused(
-        &router,
-        "DescribeSnapshots",
-        json!({ "DirectoryId": "d-00000000ff", "SnapshotIds": [&with_its_directory] }),
-        "EntityDoesNotExistException",
-        "a directory that was never minted",
-    )
-    .await;
-    let gone = reported_ids(
-        &router,
-        json!({ "DirectoryId": &doomed, "SnapshotIds": [&with_its_directory] }),
-        "a directory that is gone",
-    )
-    .await;
-    assert_eq!(
-        gone,
-        Vec::<String>::new(),
-        "case \"a directory that is gone\": expected the scoped read of the deleted {doomed} to \
-         report nothing, got {gone:?}"
-    );
+    // The directory scope is still resolved: an id the account holds no directory under is
+    // reported rather than served as an empty page, so the page above is served because the
+    // DIRECTORY is there. An id whose directory this account held and has since deleted is such
+    // a value too, and is refused in the same words.
+    for absent in ["d-00000000ff", doomed.as_str()] {
+        refused(
+            &router,
+            "DescribeSnapshots",
+            json!({ "DirectoryId": absent, "SnapshotIds": [&with_its_directory] }),
+            "EntityDoesNotExistException",
+            &format!("a directory scope naming {absent}"),
+        )
+        .await;
+    }
 }
 
 /// One row of the lifecycle table: how the snapshot under test was taken.

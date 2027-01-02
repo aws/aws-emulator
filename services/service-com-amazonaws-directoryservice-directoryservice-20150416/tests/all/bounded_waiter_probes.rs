@@ -17,10 +17,10 @@
 //! cadence reaches a verdict in TWO probes per call: the probe it takes straight after the call
 //! reads a TRANSIENT value of the modelled walk — the walk is not collapsed to zero length, so
 //! the stage-gated refusals stay reachable — and its very next probe reads the settled answer,
-//! `Active` for the create and a SERVED page with nothing under the id for the delete. Between
-//! them every `Active`-gated call it makes is served off the directory's own state, and the dead
-//! id still refuses a MUTATION while an id the account was never issued still refuses the
-//! filtered read, so the client can tell the two apart.
+//! `Active` for the create and the modelled not-found refusal for the delete. Between
+//! them every `Active`-gated call it makes is served off the directory's own state, and once the
+//! teardown has run out every call naming the dead id — a MUTATION and the filtered read alike —
+//! is refused exactly as one naming an id the account was never issued is.
 //!
 //! Why the clock is SUPPLIED rather than waited for: the materialisation seam every reporting
 //! operation of this service calls takes the instant it materialises FOR
@@ -34,7 +34,7 @@
 //! `teardown_settles_at_a_clients_poll_cadence` own WHAT one late probe is told for each chain
 //! (the stage, and the instant it was reached at), `directory_build_stages` owns the spans of the
 //! create chain and the refusals its transient stages gate, and `reads_scoped_by_a_deleted_\
-//! directory` owns which reads a retired id is served for. What is this suite's own is the
+//! directory` owns which reads a deleted id is refused for. What is this suite's own is the
 //! BOUND: that the whole walk — create, settle, configure, delete, confirm — costs a bounded
 //! poll two probes per call at any cadence from the chain's own length upwards.
 
@@ -128,14 +128,30 @@ fn longest_chain() -> Duration {
 
 /// One look at `DescribeDirectories` filtered by the one id: the description the page reports
 /// under it, or `None` for a SERVED page that reports nothing under it.
+/// The description a look at the account's inventory, filtered by the one id, is told — or
+/// `None` once the account holds no directory under it at all, which the read states with the
+/// modelled not-found refusal.
 async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Option<Value> {
-    let answered = ok(
+    let (status, answered) = call(
         router,
         "DescribeDirectories",
         json!({ "DirectoryIds": [directory_id] }),
-        case,
     )
     .await;
+    if status == 400 {
+        assert_eq!(
+            answered["__type"],
+            json!("EntityDoesNotExistException"),
+            "case {case:?}: expected the modelled not-found refusal for an id the account holds \
+             no directory under, got {answered}"
+        );
+        return None;
+    }
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the read of {directory_id} to be served or refused as absent, \
+         got {status} with {answered}"
+    );
     let page: Vec<Value> = answered["DirectoryDescriptions"]
         .as_array()
         .cloned()
@@ -150,11 +166,11 @@ async fn look(router: &MultiServiceRouter, directory_id: &str, case: &str) -> Op
     page.into_iter().next()
 }
 
-/// The stage a look is told, or `"<nothing under the id>"` for the served, empty page.
+/// The stage a look is told, or `"<no directory under the id>"` for the not-found refusal.
 fn told(observed: &Option<Value>) -> String {
     match observed {
         Some(described) => described["Stage"].as_str().unwrap_or_default().to_string(),
-        None => "<nothing under the id>".to_string(),
+        None => "<no directory under the id>".to_string(),
     }
 }
 
@@ -344,34 +360,24 @@ async fn a_bounded_poll_reaches_a_verdict_on_every_call_of_the_walk() {
                  transient stage of the teardown, it was told {observed:?}"
             );
 
-            // The verdict the client settles on is a SERVED page, told apart from both other
-            // absences: a MUTATION of the dead id is refused as a directory the account does not
-            // have, and an id the account was never issued is refused as a value to fix.
-            let (status, parsed) = call(
-                &router,
-                "DescribeDirectories",
-                json!({ "DirectoryIds": [&directory_id] }),
-            )
-            .await;
-            assert_eq!(
-                (status, parsed["DirectoryDescriptions"].clone()),
-                (200, json!([])),
-                "case {case:?}: expected the end of the teardown to be a served, empty page, got \
-                 {status} with {parsed}"
-            );
+            // The verdict the client settles on is the modelled not-found refusal, the same one
+            // a MUTATION of the dead id and a read of an id the account was never issued draw:
+            // the account holds no directory under any of them.
+            for unresolved in [directory_id.as_str(), NEVER_ISSUED] {
+                refused_with(
+                    &router,
+                    "DescribeDirectories",
+                    json!({ "DirectoryIds": [unresolved] }),
+                    &invalid_directory_ids(&[unresolved]),
+                    case,
+                )
+                .await;
+            }
             refused_with(
                 &router,
                 "DeleteDirectory",
                 json!({ "DirectoryId": &directory_id }),
                 &does_not_exist(&directory_id),
-                case,
-            )
-            .await;
-            refused_with(
-                &router,
-                "DescribeDirectories",
-                json!({ "DirectoryIds": [NEVER_ISSUED] }),
-                &invalid_directory_ids(&[NEVER_ISSUED]),
                 case,
             )
             .await;

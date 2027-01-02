@@ -15,9 +15,9 @@
 //! client that polls `DescribeDirectories` to confirm its own delete reads the PROGRESS of
 //! that delete off — 'still tearing down' rather than an id that was never its own.
 //!
-//! Once the chain has run out the record is gone, and what the account keeps is the FACT that
-//! it HELD the id: a reporting call FILTERED by that id is then an empty page, while an id
-//! this account never held is refused.
+//! Once the chain has run out the record is gone and the account holds nothing under the id:
+//! every call naming it — a reporting call FILTERED by it included — is then refused with the
+//! modelled not-found error, exactly as an id this account never held is.
 //!
 //! A delete of a directory whose teardown is already running finds nothing left to take away,
 //! and is refused the way a delete of an id that was never there is.

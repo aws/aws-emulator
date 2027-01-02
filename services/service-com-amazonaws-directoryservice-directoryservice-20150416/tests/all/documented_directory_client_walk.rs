@@ -14,12 +14,11 @@
 //! settled.
 //!
 //! RULE: `DescribeDirectories` resolves every id its `DirectoryIds` filter carries against the
-//! ids the account WAS ISSUED. So the poll a create starts ends on the settled stage of the
-//! record, and the poll a delete starts ends on a SERVED page that reports nothing under the
-//! id — the account holds no directory under it once the teardown chain has run out, and every
-//! listing scoped by the id reports nothing from then on, while every call that ACTS on the
-//! directory is refused with the modelled `EntityDoesNotExistException`. An id no directory was
-//! ever minted under is refused by the read itself, which is what tells the two apart.
+//! directories the account HOLDS. So the poll a create starts ends on the settled stage of the
+//! record, and the poll a delete starts ends on the modelled `EntityDoesNotExistException` —
+//! the account holds no directory under the id once the teardown chain has run out, so every
+//! call naming it from then on, the reads scoped by it included, is refused in exactly the words
+//! an id no directory was ever minted under draws.
 //!
 //! The rows differ along what the rule generalises over: the create that persisted the
 //! directory (and so its type, size, edition and placement), the kind of absence the id
@@ -90,10 +89,10 @@ fn rows() -> Vec<Row> {
 #[derive(Debug, PartialEq, Eq)]
 enum Look {
     Stage(String),
-    /// The page was SERVED and reports nothing under the id: the answer for an id this account
-    /// was issued and whose directory it no longer holds.
+    /// The page was SERVED and reports nothing under the id: an answer no id settles on, kept
+    /// so a served empty page cannot pass for the refusal.
     Nothing,
-    /// The id is not one this account was ever issued: the modelled not-found refusal.
+    /// The account holds no directory under the id: the modelled not-found refusal.
     Absent,
 }
 
@@ -245,7 +244,7 @@ async fn both_polls_of_a_documented_directory_client_terminate() {
     }
 
     // END OF THE TEARDOWN CHAIN: each delete is ordered first, so the chains run side by side,
-    // and the poll after it settles on a served page that reports nothing.
+    // and the poll after it settles on the modelled not-found refusal.
     for (row, id) in &ids {
         let case = row.case;
         let deleted = ok(
@@ -273,19 +272,21 @@ async fn both_polls_of_a_documented_directory_client_terminate() {
         .await;
         assert_eq!(
             settled,
-            Look::Nothing,
-            "case {case:?}: expected the poll after the delete to settle on a served page that \
-             reports nothing under {id}"
+            Look::Absent,
+            "case {case:?}: expected the poll after the delete to settle on the modelled \
+             not-found refusal for {id}"
         );
 
-        // ...and every later call that ACTS on the id is refused, the second delete a client
-        // that retries makes among them, while every listing scoped by it reports nothing.
+        // ...and every later call naming the id is refused, the second delete a client that
+        // retries makes among them, and every listing scoped by it with them.
         for (operation, body) in [
             ("DeleteDirectory", json!({ "DirectoryId": id })),
             (
                 "DescribeConditionalForwarders",
                 json!({ "DirectoryId": id }),
             ),
+            ("DescribeDirectories", json!({ "DirectoryIds": [id] })),
+            ("ListSchemaExtensions", json!({ "DirectoryId": id })),
         ] {
             refused(
                 &router,
@@ -296,30 +297,10 @@ async fn both_polls_of_a_documented_directory_client_terminate() {
             )
             .await;
         }
-        for (operation, member, reported) in [
-            (
-                "DescribeDirectories",
-                json!({ "DirectoryIds": [id] }),
-                "DirectoryDescriptions",
-            ),
-            (
-                "ListSchemaExtensions",
-                json!({ "DirectoryId": id }),
-                "SchemaExtensionsInfo",
-            ),
-        ] {
-            let case = format!("{case}, {operation} after the teardown ran out");
-            let answer = ok(&router, operation, member, &case).await;
-            assert_eq!(
-                answer[reported],
-                json!([]),
-                "case {case:?}: expected {operation} to report nothing under {id}, got {answer}"
-            );
-        }
     }
 
-    // THE TWO ABSENCES ARE TOLD APART: an id no directory was ever minted under is a value the
-    // caller has to fix, so the same read REFUSES it where it served nothing above.
+    // AN ID NO DIRECTORY WAS EVER MINTED UNDER IS ANSWERED THE SAME WAY: neither id names an
+    // entity of this account, so the same read refuses both.
     for never in NEVER_MINTED {
         let case = format!("an id no directory was ever minted under, {never}");
         let observed = look(&router, never, &case).await;

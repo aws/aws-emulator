@@ -167,7 +167,7 @@ pub use client_authentication::{
 pub use diagnostics::*;
 pub use directory_deletion::{
     DirectoryTeardown, DIRECTORY_DELETED_SPAN, DIRECTORY_DELETING_SPAN, DIRECTORY_TEARDOWN_STAGES,
-    MAX_RETIRED_DIRECTORY_IDS, STAGE_DELETED, STAGE_DELETING,
+    STAGE_DELETED, STAGE_DELETING,
 };
 pub use directory_updates::{
     SetupChange, UpdateActivityRecord, MAX_SETUP_UPDATES_PER_DIRECTORY,
@@ -2931,22 +2931,6 @@ pub struct ComAmazonawsDirectoryserviceDirectoryservice20150416State {
     /// Every directory this account HOLDS, keyed by its `DirectoryId` — the directories a
     /// call of this service acts on.
     pub directories: BTreeMap<String, Directory>,
-    /// The directories this account HELD and has since deleted: each id this service minted a
-    /// directory under and whose teardown has run out, in the order those teardowns finished.
-    ///
-    /// Written by the END of a teardown
-    /// ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::retire_directory`]) and
-    /// read by every call that RESOLVES a directory id
-    /// ([`ComAmazonawsDirectoryserviceDirectoryservice20150416State::resolves_directory_id`]),
-    /// so a read scoped by such an id answers the records it holds — none — rather than
-    /// refusing a value this account WAS issued.
-    ///
-    /// A list rather than a keyed map: it is bounded by [`MAX_RETIRED_DIRECTORY_IDS`], so a
-    /// membership test scans at most that many entries, and holding the ids in the order they
-    /// were retired is what lets the oldest leave first — while a container this crate already
-    /// stores elsewhere compiles no further copy of a map's code into every binary this
-    /// service is linked into.
-    retired_directory_ids: Vec<String>,
     /// Every stored directory assessment, keyed by its `AssessmentId`.
     pub assessments: BTreeMap<String, AssessmentRecord>,
     /// Every stored snapshot, keyed by its `SnapshotId`. A snapshot names the directory
