@@ -201,14 +201,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ownership_settings: space.ownership_settings.clone(),
             space_sharing_settings: space.space_sharing_settings.clone(),
             // The Studio landing this space publishes: a space is reached THROUGH its domain,
-            // so the address is its domain's own landing address for THIS request
-            // (`crate::state::studio_domain_url`) with the space named in its query
+            // so the address is its domain's own Studio address
+            // (`crate::state::studio_domain_url`, published on that domain's host in the Studio
+            // zone of this emulator) with the space named in its query
             // (`crate::state::studio_space_url`), which is the form the member's doc has the
             // caller append a redirect parameter to. Composed on every read rather than
-            // replayed off the record, so the `Url` names the address the caller being
-            // answered reaches this emulator on.
+            // replayed off the record, so the `Url` names the zone the caller being
+            // answered reaches this emulator in.
             url: Some(crate::state::studio_space_url(
-                &crate::state::studio_domain_url(ctx, &space.domain_id),
+                &crate::state::studio_domain_url(
+                    ctx,
+                    &crate::state::studio_resource_region(&arn),
+                    &space.domain_id,
+                ),
                 &space.name,
             )),
             // SageMaker allocates a POSIX identity per USER PROFILE in the domain's home EFS

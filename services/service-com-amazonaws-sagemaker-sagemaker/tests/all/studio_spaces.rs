@@ -36,16 +36,12 @@ fn space_arn(region: &str, domain_id: &str, space_name: &str) -> String {
     format!("arn:aws:sagemaker:{region}:{ACCOUNT}:space/{domain_id}/{space_name}")
 }
 
-/// The Studio address a domain of this harness publishes: the base this emulator publishes
-/// plus that domain's own landing path, which is where a caller following the address
-/// reaches this emulator (`state::studio_domain_path`). Spelled out from the base rather
-/// than taken from the record, so the suite pins the address instead of echoing it.
-fn domain_url(domain_id: &str) -> String {
-    format!(
-        "{}{}",
-        smithy_server_runtime::UNSERVED_URL_BASE,
-        state::studio_domain_path(domain_id)
-    )
+/// The Studio address a domain of this harness publishes: the domain's own host in the Studio
+/// zone of this emulator (`crate::studio_published_address`, which owns that rule). Spelled out
+/// from the zone rather than taken from the record, so the suite pins the address instead of
+/// echoing it.
+fn domain_url(domain_id: &str, region: &str) -> String {
+    crate::studio_published_address::studio_url(domain_id, region)
 }
 
 /// `base` with every member of `extra` added.
@@ -254,10 +250,14 @@ async fn create_space_round_trips_through_describe_space() {
             );
         }
         // The space is reached through its domain, so its address is the domain's Studio
-        // landing address with the space named in its query.
+        // address with the space named in its query.
         assert_eq!(
             str_field(&described, "Url"),
-            format!("{}?spaceName={}", domain_url(&domain_id), row.name),
+            format!(
+                "{}?spaceName={}",
+                domain_url(&domain_id, row.region),
+                row.name
+            ),
             "case {case}: the reader reports the space's address under its domain, got \
              {described}"
         );

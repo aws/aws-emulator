@@ -240,12 +240,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             app_network_access_type: Some(domain.app_network_access_type.clone()),
             home_efs_file_system_kms_key_id: domain.home_efs_file_system_kms_key_id.clone(),
             subnet_ids: domain.subnet_ids.clone(),
-            // The Studio landing this domain publishes, composed from the address THIS
-            // request reaches this emulator on plus the domain's own landing path
-            // (`crate::state::studio_domain_url`): the caller being answered is the one that
-            // follows the `Url`, so the authority is the answering request's rather than one
-            // frozen on the record by whichever request created the domain.
-            url: Some(crate::state::studio_domain_url(ctx, &domain.id)),
+            // The Studio landing this domain publishes: the domain's own host in the Studio
+            // zone of this emulator (`crate::state::studio_domain_url`) — the domain's id and
+            // its own Region as labels, over the zone THIS request reaches this emulator in,
+            // since the caller being answered is the one that follows the `Url`.
+            url: Some(crate::state::studio_domain_url(
+                ctx,
+                &domain.region(),
+                &domain.id,
+            )),
             vpc_id: domain.vpc_id.clone(),
             kms_key_id: domain.kms_key_id.clone(),
             app_security_group_management: domain.app_security_group_management.clone(),

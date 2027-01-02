@@ -505,12 +505,9 @@ async fn a_domains_url_addresses_a_landing_this_emulator_serves() {
         let domain_id = str_field(&answered, "DomainId");
         let url = str_field(&answered, "Url");
 
-        // The address: this emulator's own published base and the domain's landing path,
-        // with nothing of AWS's own naming in it.
-        let expected = format!(
-            "{}/_aws/sagemaker/domain/{domain_id}/studio",
-            smithy_server_runtime::UNSERVED_URL_BASE
-        );
+        // The address: the domain's own host in the Studio zone of this emulator, with nothing
+        // of AWS's own naming in it (`crate::studio_published_address`, which owns that rule).
+        let expected = crate::studio_published_address::studio_url(&domain_id, region);
         assert_eq!(
             url, expected,
             "case {case:?}: expected the Url {expected:?}, got {url:?}"

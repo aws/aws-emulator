@@ -5,15 +5,18 @@
 //! them.
 //!
 //! A domain's `Url` is "the URL to the created domain" — an address whose whole point is
-//! that the caller FOLLOWS it — so it has to lead back to THIS emulator: a Studio DNS name
-//! of AWS's own (`studio-d-<id>.studio.<region>.sagemaker.aws`) resolves to nothing a client
-//! of the emulator can reach, so the Studio flow would fail with a name or network error
-//! instead of landing anywhere. `CreateDomain` therefore addresses it on the endpoint the
-//! request arrived on, with the DOMAIN's own half of the address in its PATH
-//! ([`crate::state::studio_domain_url`]), and this module serves it, and a
-//! space's own address — that same address with the space named in its query
-//! ([`crate::state::studio_space_url`]) — is
-//! served the same way.
+//! that the caller FOLLOWS it — so it has to lead to a name this emulator answers for: Studio
+//! publishes one host per domain, in a zone of its own, and this service publishes that same
+//! shape in the zone it may announce a name of its own in
+//! ([`crate::state::studio_domain_host`]) rather than in the zone AWS serves Studio in, which
+//! resolves at genuine Studio or at nothing at all for a client of this emulator. This module
+//! serves the landing at that host, and a space's own address — that same address with the
+//! space named in its query ([`crate::state::studio_space_url`]) — the same way.
+//!
+//! It also serves the landing at the PATH form of the same address
+//! ([`crate::state::studio_domain_path`]), for a client that resolves no name and reaches this
+//! emulator's front door instead — what a plane published under a host of its own carries in
+//! its path when the host cannot be resolved. Both lead to one landing, read off one store.
 //!
 //! Studio is reached by SIGNING IN, so this plane serves nothing to a fetch that carries no
 //! live presigned-URL grant of the domain it addresses — the grant
@@ -101,14 +104,16 @@ impl<Eng: Send + Sync + 'static> StudioLandingRoute<Eng> {
     }
 
     /// Whether this route serves `req`, which is what the service's `can_handle` and
-    /// `override_operation` seams both ask.
-    pub fn claims(&self, method: &str, uri: &str) -> bool {
-        addressed(method, uri).is_some()
+    /// `override_operation` seams both ask. `host` is what the request STATED about the
+    /// address it reached, because a landing published under a host of its own is addressed by
+    /// that host.
+    pub fn claims(&self, method: &str, uri: &str, host: Option<&str>) -> bool {
+        addressed(method, uri, host).is_some()
     }
 
     /// Serve one fetch of a landing address.
     fn serve(&self, req: &RtRequest) -> RtResponse {
-        let Some(addressed) = addressed(req.method(), req.uri()) else {
+        let Some(addressed) = addressed(req.method(), req.uri(), stated_host(req)) else {
             return answer(404, PLAIN_MEDIA_TYPE, NO_DOMAIN);
         };
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -291,10 +296,11 @@ impl Landing {
 /// it.
 #[derive(Debug, PartialEq, Eq)]
 enum Addressed {
-    /// The domain's own landing address, `/_aws/sagemaker/domain/<DomainId>/studio`.
+    /// The domain's own landing address: the root of the host that domain's Studio is
+    /// published on, and the path form of the same address.
     Domain(String),
     /// A space's address under it: that same address with the space's name in its query
-    /// (`…/studio?spaceName=<SpaceName>`), as [`crate::state::studio_space_url`] publishes it
+    /// (`…?spaceName=<SpaceName>`), as [`crate::state::studio_space_url`] publishes it
     /// and as the hand-off of a presigned domain URL naming a space carries it.
     Space {
         domain_id: String,
@@ -313,18 +319,57 @@ impl Addressed {
     }
 }
 
+/// The host one fetch of a published address STATED it reached, as the client wrote it.
+///
+/// A landing is published under a host of the domain's own, so the host is half of the address
+/// a fetch names; it is read off the request the way every other reader of a stated host reads
+/// it (`service_common::data_plane_addressing::addressed_authority`).
+fn stated_host(req: &RtRequest) -> Option<&str> {
+    req.headers().get(::http::header::HOST.as_str())
+}
+
 /// The landing address `uri` names on a `GET`, or `None` when the request is not one this
 /// route serves.
 ///
-/// The path is read the way the mint wrote it — its segments percent-decoded — so the
-/// identifiers resolved here are the ones the records are held under, and the SPACE is read
-/// out of the query field its address names it in
-/// ([`crate::state::PRESIGNED_SESSION_SPACE_FIELD`]), which is where the mint put it
+/// TWO addresses lead to one landing, for the reason the module docs give:
+///
+/// * the HOST form this service publishes — a host of the domain's own Studio zone
+///   ([`crate::state::studio_host_domain`], the reading that takes the domain's id back out of
+///   it) over the root path, which is where a browser that resolved the published name arrives;
+/// * the PATH form the same landing is served at for a client that resolves no name
+///   ([`crate::state::studio_domain_path`]), whose segments are read the way the mint wrote
+///   them — percent-decoded — so the identifiers resolved here are the ones the records are
+///   held under.
+///
+/// The SPACE is read out of the query field its address names it in
+/// ([`crate::state::PRESIGNED_SESSION_SPACE_FIELD`]) either way, which is where the mint put it
 /// ([`crate::state::studio_space_url`]) and where the hand-off of a presigned domain URL
 /// naming a space carries it.
-fn addressed(method: &str, uri: &str) -> Option<Addressed> {
+fn addressed(method: &str, uri: &str, host: Option<&str>) -> Option<Addressed> {
     if method != LANDING_METHOD {
         return None;
+    }
+    let domain_id = addressed_domain(uri, host)?;
+    match query_field(uri, crate::state::PRESIGNED_SESSION_SPACE_FIELD)
+        .filter(|space_name| !space_name.is_empty())
+    {
+        Some(space_name) => Some(Addressed::Space {
+            domain_id,
+            space_name,
+        }),
+        None => Some(Addressed::Domain(domain_id)),
+    }
+}
+
+/// The `DomainId` a fetch of `uri` stating the host `host` addresses, by either of the two
+/// forms [`addressed`] describes.
+fn addressed_domain(uri: &str, host: Option<&str>) -> Option<String> {
+    // The host form: the published name, over the root path this service publishes it with —
+    // a path of this emulator's own under such a host is not a landing address.
+    if let Some(domain_id) = host.and_then(crate::state::studio_host_domain) {
+        if ::service_common::request_path(uri) == "/" {
+            return Some(domain_id);
+        }
     }
     let segments = decoded_segments(uri);
     let [namespace, plane, kind, domain_id, landing] = segments.as_slice() else {
@@ -337,13 +382,5 @@ fn addressed(method: &str, uri: &str) -> Option<Addressed> {
     {
         return None;
     }
-    match query_field(uri, crate::state::PRESIGNED_SESSION_SPACE_FIELD)
-        .filter(|space_name| !space_name.is_empty())
-    {
-        Some(space_name) => Some(Addressed::Space {
-            domain_id: domain_id.clone(),
-            space_name,
-        }),
-        None => Some(Addressed::Domain(domain_id.clone())),
-    }
+    Some(domain_id.clone())
 }

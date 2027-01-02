@@ -135,6 +135,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// a test drives the path a handler takes when [`crate::state::service_state`] reaches no
     /// store.
     pub fn with_engine(engine: Arc<Eng>) -> Self {
+        // The Studio hosts this service publishes for a domain's `Url` are names a client
+        // RESOLVES and then opens, so they are recorded as names this emulator answers for:
+        // a resolver inside this emulator points one at the interface the core binds its
+        // listeners on, which is where the landing is served
+        // (`crate::state::register_published_studio_names`, `studio_landing`). Recorded at the
+        // mount, off this service's own live store, and mounting it again records the same
+        // reading.
+        crate::state::register_published_studio_names(&engine);
         Self {
             presigned_session: presigned_session::PresignedSessionRoute::new(Arc::clone(&engine)),
             studio_landing: studio_landing::StudioLandingRoute::new(Arc::clone(&engine)),
@@ -157,10 +165,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     }
 
     /// The Studio landing route, when it is what serves this request — the same one-place
-    /// decision the presigned-session route above is resolved through.
-    fn studio_landing_route(&self, method: &str, uri: &str) -> Option<&dyn ErasedOperation> {
+    /// decision the presigned-session route above is resolved through. It is handed the host the
+    /// request STATED as well, because a Studio landing is published under a host of the
+    /// domain's own ([`crate::state::studio_domain_host`]) and is addressed by it.
+    fn studio_landing_route(
+        &self,
+        method: &str,
+        uri: &str,
+        host: Option<&str>,
+    ) -> Option<&dyn ErasedOperation> {
         self.studio_landing
-            .claims(method, uri)
+            .claims(method, uri, host)
             .then_some(&self.studio_landing as &dyn ErasedOperation)
     }
 
@@ -191,9 +206,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// them: these addresses are fetched by a browser, which presents no SigV4 credential, so
     /// the token in the URL is the only credential there is to check and the route that
     /// published it is the only layer that holds what to check it against.
-    fn published_address_route(&self, method: &str, uri: &str) -> Option<&dyn ErasedOperation> {
+    fn published_address_route(
+        &self,
+        method: &str,
+        uri: &str,
+        host: Option<&str>,
+    ) -> Option<&dyn ErasedOperation> {
         self.presigned_session_route(method, uri)
-            .or_else(|| self.studio_landing_route(method, uri))
+            .or_else(|| self.studio_landing_route(method, uri, host))
             .or_else(|| self.task_object_route(method, uri))
     }
 }
@@ -235,7 +255,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // and the route that published it verifies that token itself before answering
         // anything (see [`Self::published_address_route`]).
         if self
-            .published_address_route(parts.method.as_str(), &parts.uri.to_string())
+            .published_address_route(
+                parts.method.as_str(),
+                &parts.uri.to_string(),
+                parts
+                    .headers
+                    .get(::smithy_server_runtime::http::header::HOST)
+                    .and_then(|host| host.to_str().ok()),
+            )
             .is_some()
         {
             return true;
@@ -271,7 +298,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // for everything else. The routing stays the model's: a request whose target
         // names no modelled operation is declined here, so the framework answers it as the
         // unroutable request it is.
-        if let Some(route) = self.published_address_route(req.method(), req.uri()) {
+        if let Some(route) = self.published_address_route(
+            req.method(),
+            req.uri(),
+            req.headers()
+                .get(::smithy_server_runtime::http::header::HOST.as_str()),
+        ) {
             return Some(route);
         }
         let routes = self

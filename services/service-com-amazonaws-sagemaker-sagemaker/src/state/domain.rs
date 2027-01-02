@@ -146,11 +146,17 @@ pub const STUDIO_LANDING_SEGMENT: &str = "studio";
 /// The path a Studio domain's landing address is served at:
 /// `/_aws/sagemaker/domain/<DomainId>/studio`, with the id percent-encoded.
 ///
+/// The address the landing is served at for a client that resolves NO name and reaches this
+/// emulator's front door instead — what a plane published under a host of its own carries in
+/// its PATH when the host cannot be resolved
+/// (`service_common::data_plane_addressing`, whose module docs state that reading). The address
+/// this service PUBLISHES is the host form ([`studio_domain_url`]); this path is served beside
+/// it by the same route, so both lead to one landing. The namespace segment begins with `_`,
+/// which no modelled path segment carries, so it collides with no control-plane route.
+///
 /// One function for the mint and for the route — the same arrangement the presigned
-/// sessions use ([`presigned_session_path`]) — so the address a `Url` names and the
-/// address this emulator serves cannot drift apart. The namespace segment begins with
-/// `_`, which no modelled path segment carries, so it collides with no control-plane
-/// route.
+/// sessions use ([`presigned_session_path`]) — so the address a caller is handed and the
+/// address this emulator serves cannot drift apart.
 pub fn studio_domain_path(domain_id: &str) -> String {
     format!(
         "/{namespace}/{PRESIGNED_SESSION_PLANE}/{DOMAIN_ARN_KIND}/{domain}/\
@@ -160,56 +166,43 @@ pub fn studio_domain_path(domain_id: &str) -> String {
     )
 }
 
-/// Where the Studio domain `domain_id` is served: the endpoint THIS request arrived on
-/// (`::service_common::data_plane_addressing`'s one reading of the address this emulator
-/// announces for a plane served at its front door) plus that domain's landing path, which
-/// `CreateDomain`, `DescribeDomain` and `ListDomains` all report as the domain's `Url`.
+/// Where the Studio domain `domain_id` is served: the host that domain's Studio addresses are
+/// published on ([`super::studio_domain_host`]), which is a name in the Studio zone of this
+/// emulator — the domain's own id as the leading label, the label naming the Studio experience,
+/// the Region, and the zone this emulator may announce a name of its own in. `CreateDomain`,
+/// `DescribeDomain` and `ListDomains` all report it as the domain's `Url`, and
+/// [`studio_space_url`] publishes a space's own address under it.
 ///
-/// The host is NEVER one of AWS's own names: a caller handed this address FOLLOWS it, and
-/// a Studio DNS name of AWS's (`studio-d-<id>.studio.<region>.sagemaker.aws`) resolves to
-/// nothing a client of the emulator can reach, so the Studio flow the member exists for could
-/// never be driven here. The DOMAIN's own half of the address is therefore its PATH, which is
-/// what the one endpoint this emulator serves can carry — derived from the domain's own id, so
-/// it is stable across reads and distinct per domain.
+/// The domain's half of the address is its HOST, the way Studio publishes one host per domain:
+/// everything a client keys on the host of such a URL — a per-domain allow-list, the origin or
+/// content-security scope a page is served under, the cookie a session is held in, the reading
+/// that takes the domain off the hostname — is keyed on the domain, and a
+/// `&redirect=<app>` appended to the value federates inside that same zone
+/// ([`super::studio_zone`], which states the whole reading). It is NEVER a name in the zone AWS
+/// publishes Studio in: such a name resolves at genuine Studio, or at nothing at all, for a
+/// client of this emulator.
 ///
-/// The AUTHORITY half is resolved on EVERY call that publishes the address, never stored: the
-/// address a caller is handed has to name where THAT caller reaches this emulator, and the
-/// request that minted the resource is not the request being answered — a later reader can
-/// arrive on another of this process's front doors (another port, a forwarding front end, a
-/// restarted listener), and an authority frozen at create time would send it to an address
-/// nothing answers on. The path is the resource's and is replayed; the authority is the
-/// request's and is re-read.
+/// The port is the scheme's own, as it is in the zone AWS publishes: a published Studio host is
+/// a NAME, and this emulator records it as one of its own, so a resolver inside this emulator
+/// answers it with the interface the core binds its listeners on
+/// ([`super::register_published_studio_names`]) and the landing is served there
+/// (`crate::service::studio_landing`, which also serves the path form below for a client that
+/// resolves no name and reaches this emulator's front door instead).
 ///
-/// Which address of this emulator's the URL names is the shared reading's to answer, not this
-/// service's: the endpoint the request REACHED this process at leads
-/// (`announced_bound_emulator_authority`, the reading for an address that is handed to a
-/// caller to follow later, which takes a stated host only where this process answers on it),
-/// and the base this process reports for itself stands behind it. An address published on the
-/// bind address while the caller dialled another name this process answers on is one that
-/// caller cannot follow back, which is the whole point of publishing it.
-///
-/// That authority is then spelled the way the client that FOLLOWS it can use it
-/// (`announced_dialable_authority`): what opens a Studio address is a browser, which resolves
-/// the host and presents it in the TLS `server_name` extension, so an address literal of the
-/// loopback interface is published under the name RFC 6761 reserves for that interface —
-/// the same socket, by the spelling every resolver answers and this process's certificate
-/// names — and the port it was reached at travels with it. Every other authority is published
-/// as reached.
+/// The HOST is resolved on EVERY call that publishes the address, never stored: the zone a
+/// caller is handed has to be the one THAT caller reaches this emulator in, and the request that
+/// minted the resource is not the request being answered — a later reader can arrive through
+/// another of this process's front doors or through a forwarding front end. The labels are the
+/// resource's and are replayed; the zone is the request's and is re-read.
 pub fn studio_domain_url(
     ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
     domain_id: &str,
 ) -> String {
-    let reached = ::service_common::data_plane_addressing::announced_bound_emulator_authority(
-        ctx.parts(),
-        ctx.endpoint().as_str(),
-    );
     format!(
-        "{scheme}://{authority}{path}",
+        "{scheme}://{host}/",
         scheme = ::service_common::data_plane_addressing::ANNOUNCED_SCHEME,
-        authority = ::service_common::data_plane_addressing::announced_dialable_authority(
-            &reached
-        ),
-        path = studio_domain_path(domain_id),
+        host = super::studio_domain_host(ctx, region, domain_id),
     )
 }
 
@@ -614,6 +607,14 @@ pub struct Domain {
 }
 
 impl Domain {
+    /// The Region this domain lives in, read off its own ARN
+    /// ([`super::studio_resource_region`]): what the Studio host this domain's addresses are
+    /// published on carries, so every reader of one domain publishes one host for it.
+    #[must_use]
+    pub fn region(&self) -> String {
+        super::studio_resource_region(&self.arn)
+    }
+
     /// Materialise the transition out of a non-terminal status the clock already owes, the
     /// way [`Endpoint::settle_status`] does for an endpoint: it was due at
     /// `in_service_due_at` whether or not anybody read the domain, so the observer makes no

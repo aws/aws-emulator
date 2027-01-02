@@ -430,26 +430,29 @@ impl ComAmazonawsSagemakerSagemakerState {
 
     /// The Studio DOMAIN whose own web address the resource a session address names is signed
     /// in at, when that resource is signed in at a second address of this emulator's; `None`
-    /// otherwise.
+    /// otherwise. Answered as the pair the published address is composed from: the domain's id
+    /// and the Region it lives in.
     ///
     /// A Studio user profile is the one subject that is: a presigned domain URL signs its
     /// holder in to the DOMAIN's own Studio experience, which this service publishes as that
-    /// domain's `Url` ([`crate::state::studio_domain_url`]) and serves at the landing path
-    /// under it. The domain is answered rather than a whole URL because the AUTHORITY of that
+    /// domain's `Url` ([`crate::state::studio_domain_url`]) and serves at the host under it. The
+    /// domain is answered rather than a whole URL because the ZONE of that
     /// address belongs to the request being served, not to the record: the caller handed the
     /// hand-off is the one that follows it, so the route composes the address for its own
-    /// request (see [`crate::state::studio_domain_url`]). The other subjects (a notebook
+    /// request (see [`crate::state::studio_domain_url`]). The REGION comes from the record,
+    /// because it is the domain's own and the fetch that follows the hand-off signs nothing.
+    /// The other subjects (a notebook
     /// instance, a partner AI app, an MLflow App, an MLflow tracking server) publish no second
     /// address, so their session is served where their URL was published.
     ///
     /// A pure READ, like [`Self::presigned_session`] beside it.
-    pub fn published_session_domain(&self, kind: &str, resource: &str) -> Option<String> {
+    pub fn published_session_domain(&self, kind: &str, resource: &str) -> Option<(String, String)> {
         if kind != USER_PROFILE_ARN_KIND {
             return None;
         }
         let (domain_id, _user_profile_name) = resource.split_once('/')?;
         let domain = self.domains.get(domain_id)?;
-        Some(domain.id.clone())
+        Some((domain.id.clone(), domain.region()))
     }
 
     /// What the session address of `kind`/`resource` presented with `token` resolves to at

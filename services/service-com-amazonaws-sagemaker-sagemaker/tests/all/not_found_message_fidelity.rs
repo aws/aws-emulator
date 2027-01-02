@@ -478,7 +478,10 @@ async fn a_missing_ai_resource_is_reported_as_not_found() {
 }
 
 /// Whether `id` has the 8-4-4-4-12 lowercase-hex shape every AWS request id carries.
-fn is_request_id(id: &str) -> bool {
+///
+/// `pub(crate)` because the suites that read a relayed SDK envelope all hold the id to this one
+/// shape (`crate::job_key_not_found_wording`, which asserts the job store's relayed refusal).
+pub(crate) fn is_request_id(id: &str) -> bool {
     let mut groups = id.split('-');
     let shaped = [8usize, 4, 4, 4, 12].iter().all(|width| {
         groups.next().is_some_and(|group| {

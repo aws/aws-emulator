@@ -556,13 +556,13 @@ async fn a_pair_that_names_no_job_cannot_be_deleted() {
             (400, "ResourceNotFound"),
             "case {case:?}: expected the modelled ResourceNotFound, got {status} with {refused}"
         );
-        assert_eq!(
-            message(&refused),
-            format!(
-                "RFT job not found for key: arn:aws:sagemaker:{region}:{ACCOUNT}:job/\
-                 {category}/{name}"
-            ),
-            "case {case:?}: the not-found sentence, got {refused}"
+        // The message the job store's refusal is relayed in, asserted whole by the suite that
+        // owns that rule (`crate::job_key_not_found_wording`).
+        crate::job_key_not_found_wording::relayed_key_refusal_request_id(
+            case,
+            &refused,
+            region,
+            &format!("{category}/{name}"),
         );
     }
 

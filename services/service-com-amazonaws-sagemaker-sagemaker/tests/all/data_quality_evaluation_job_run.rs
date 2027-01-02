@@ -533,10 +533,11 @@ async fn a_deleted_job_is_gone_from_the_reader_and_the_listing() {
         )
         .await;
 
-    // Rows differ along WHICH operation is asked about the released job, and with it the
-    // sentence that operation states the one fact with: the READER names the job and the
-    // job type, while the calls that stop or delete a job name the composite job KEY they
-    // probed, as the ARN that key is written as.
+    // Rows differ along WHICH operation is asked about the released job, and with it what that
+    // operation states the one fact with: the READER names the job and the job type, the STOP
+    // names the composite job KEY it probed as the ARN that key is written as, and the DELETE
+    // reports the job store's own refusal of that key inside the envelope of the relayed call
+    // (`crate::job_key_not_found_wording`, which owns that rule).
     let job_key = format!(
         "arn:aws:sagemaker:{REGION}:{ACCOUNT}:job/{CATEGORY}/{}",
         row.job
@@ -544,13 +545,10 @@ async fn a_deleted_job_is_gone_from_the_reader_and_the_listing() {
     for (target, expected) in [
         (
             "DescribeJob",
-            format!("Job '{}' not found for jobType {JOB_TYPE}", row.job),
+            Some(format!("Job '{}' not found for jobType {JOB_TYPE}", row.job)),
         ),
-        (
-            "DeleteJob",
-            format!("RFT job not found for key: {job_key}"),
-        ),
-        ("StopJob", format!("RFT job not found for key: {job_key}")),
+        ("DeleteJob", None),
+        ("StopJob", Some(format!("RFT job not found for key: {job_key}"))),
     ] {
         let (status, refused) = emulator
             .sagemaker(target, &json!({ "JobName": row.job, "JobCategory": CATEGORY }))
@@ -561,11 +559,21 @@ async fn a_deleted_job_is_gone_from_the_reader_and_the_listing() {
             "case {target}: expected 400 ResourceNotFound for a released job, got {status} \
              with {refused}"
         );
-        assert_eq!(
-            message(&refused),
-            expected,
-            "case {target}: the not-found sentence, got {refused}"
-        );
+        match expected {
+            Some(expected) => assert_eq!(
+                message(&refused),
+                expected,
+                "case {target}: the not-found sentence, got {refused}"
+            ),
+            None => {
+                crate::job_key_not_found_wording::relayed_key_refusal_request_id(
+                    target,
+                    &refused,
+                    REGION,
+                    &format!("{CATEGORY}/{}", row.job),
+                );
+            }
+        }
     }
     let listed = emulator
         .sagemaker_ok("ListJobs", &json!({ "JobCategory": CATEGORY }))

@@ -153,7 +153,9 @@ impl<Eng: Send + Sync + 'static> PresignedSessionRoute<Eng> {
                     .map(|(field, value)| (*field, value.as_str()))
                     .collect();
                 let handed_off = published
-                    .map(|domain_id| crate::state::studio_domain_url(ctx, &domain_id))
+                    .map(|(domain_id, region)| {
+                        crate::state::studio_domain_url(ctx, &region, &domain_id)
+                    })
                     .filter(|address| {
                         !crate::state::addresses_published_path(address, req.uri())
                     })

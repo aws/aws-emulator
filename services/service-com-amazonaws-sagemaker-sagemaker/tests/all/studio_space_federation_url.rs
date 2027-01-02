@@ -26,7 +26,6 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_sagemaker_sagemaker::state;
 
 use crate::inference_deployment_lifecycle::{str_field, Emulator};
 use crate::studio_domain_resolved_settings::{sign_in, signed_in_fetch};
@@ -78,6 +77,11 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// The path every Studio address of a domain carries: the ROOT of the host that domain's
+/// Studio is published on, since the domain is named by the HOST and not by a path
+/// (`crate::studio_published_address`, which owns that rule).
+const STUDIO_PATH: &str = "/";
+
 /// The path of the published address `url`, i.e. what stands between its authority and its
 /// query.
 fn path_of(url: &str) -> String {
@@ -124,8 +128,8 @@ async fn wait_for_space_in_service(emulator: &Emulator, case: &str, request: &Va
     }
 }
 
-/// RULE: `DescribeSpace` publishes the space's `Url` as its domain's own Studio landing
-/// address with the space named in the QUERY, so appending the documented redirect parameter
+/// RULE: `DescribeSpace` publishes the space's `Url` as its domain's own Studio address with
+/// the space named in the QUERY, so appending the documented redirect parameter
 /// to that value leaves the address's path untouched and adds a parameter a reader of the
 /// address sees — and this emulator serves the address with that parameter appended, as the
 /// space's landing.
@@ -176,14 +180,14 @@ async fn a_spaces_url_carries_a_query_the_documented_redirect_parameter_appends_
             url, expected,
             "case {case:?}: expected the Url {expected:?}, got {url:?}"
         );
-        // The space's half of the address is its NAME in the query, not a further path
-        // segment: the path stays the domain's own landing path.
-        let expected_path = state::studio_domain_path(&domain_id);
+        // The space's half of the address is its NAME in the query, not a path segment: the
+        // path stays the root of the domain's own Studio host.
+        let expected_path = STUDIO_PATH.to_string();
         assert_eq!(
             path_of(&url),
             expected_path,
-            "case {case:?}: expected the domain's landing path {expected_path:?} in {url:?}, \
-             got {:?}",
+            "case {case:?}: expected the root of the domain's Studio host {expected_path:?} in \
+             {url:?}, got {:?}",
             path_of(&url)
         );
         assert_eq!(

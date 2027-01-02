@@ -274,13 +274,11 @@ fn expected_prefix(domain_id: &str, profile: &str) -> String {
 }
 
 /// The address the domain `domain_id` serves its own Studio at, which is where following the
-/// sign-in URL must land: the domain's own landing address, which `DescribeDomain` reports as
-/// its `Url`.
-fn expected_studio_address(domain_id: &str) -> String {
-    format!(
-        "{}/_aws/sagemaker/domain/{domain_id}/studio",
-        smithy_server_runtime::UNSERVED_URL_BASE
-    )
+/// sign-in URL must land: the domain's own host in the Studio zone of this emulator, which
+/// `DescribeDomain` reports as its `Url` (`crate::studio_published_address`, which owns that
+/// rule).
+fn expected_studio_address(domain_id: &str, region: &str) -> String {
+    crate::studio_published_address::studio_url(domain_id, region)
 }
 
 /// The address of `url` without its query, which is what a landing is compared by.
@@ -415,7 +413,7 @@ async fn a_presigned_domain_url_publishes_the_session_the_request_asked_for() {
         );
         assert_eq!(
             address_of(&landed),
-            expected_studio_address(&domain_id),
+            expected_studio_address(&domain_id, row.region),
             "case {}: following {url:?} must land at the domain's own Studio address, got \
              {landed:?}",
             row.case
@@ -476,7 +474,7 @@ async fn a_presigned_domain_url_stops_authenticating_once_its_window_elapses() {
         let (status, landed, body) = emulator.follow(row.case, &url).await;
         assert_eq!(
             (status, address_of(&landed)),
-            (200, expected_studio_address(&domain_id)),
+            (200, expected_studio_address(&domain_id, row.region)),
             "case {}: a fresh URL must sign its holder in, got {status} {landed:?} {body:?}",
             row.case
         );
@@ -537,7 +535,7 @@ async fn every_minted_url_authenticates_and_opening_one_changes_no_later_read() 
             let (status, landed, body) = emulator.follow(row.case, url).await;
             assert_eq!(
                 (status, address_of(&landed)),
-                (200, expected_studio_address(&domain_id)),
+                (200, expected_studio_address(&domain_id, row.region)),
                 "case {}/{attempt}/{fetch}: the session must open at the domain's own Studio \
                  address, got {status} {landed:?} {body:?}",
                 row.case

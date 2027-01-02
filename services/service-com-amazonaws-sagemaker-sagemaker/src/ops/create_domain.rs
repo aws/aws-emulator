@@ -255,12 +255,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let domain_id = crate::state::mint_domain_id();
         let arn = crate::state::resource_arn(&region, crate::state::DOMAIN_ARN_KIND, &domain_id);
-        // Addressed on the endpoint THIS request arrived on, which is where the caller that
-        // follows the domain's `Url` reaches this emulator (see
+        // Published on the domain's own host in the Studio zone of this emulator, which is the
+        // name the caller that follows the domain's `Url` resolves (see
         // `crate::state::studio_domain_url`, served by `crate::service::studio_landing`).
-        // Composed per call and never stored, so every later reader publishes the address ITS
-        // own caller reaches rather than the one this request happened to arrive on.
-        let url = crate::state::studio_domain_url(ctx, &domain_id);
+        // Composed per call and never stored, so every later reader publishes the address in
+        // the zone ITS own caller reaches this emulator in.
+        let url = crate::state::studio_domain_url(ctx, &region, &domain_id);
 
         // A domain's traffic goes through the VPC, the subnets and the security groups the
         // request names, which are Amazon EC2's resources: the placement is resolved against

@@ -108,8 +108,9 @@ pub fn space_key(domain_id: &str, space_name: &str) -> (String, String) {
 /// QUERY, under the field this service already names a space with in a Studio address
 /// ([`PRESIGNED_SESSION_SPACE_FIELD`], the field a presigned domain URL carries a `SpaceName`
 /// in) — a space is reached THROUGH its domain, so the domain's half of the address is the
-/// address itself and the space's half is its name. Derived from both, so the value is stable
-/// across reads and distinct per space.
+/// address itself, published on that domain's own host in the Studio zone
+/// ([`crate::state::studio_zone`]), and the space's half is its name. Derived from both, so the
+/// value is stable across reads and distinct per space.
 ///
 /// The name travels in the QUERY rather than in a further path segment because of what the
 /// member's doc has the caller DO with this value: federate into the space by APPENDING a

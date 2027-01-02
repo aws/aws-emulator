@@ -178,11 +178,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         last_modified_time: Some(crate::state::timestamp(
                             domain.last_modified_time,
                         )),
-                        // The Studio landing each domain publishes, composed from the address
-                        // THIS request reaches this emulator on plus that domain's own landing
-                        // path (`crate::state::studio_domain_url`), so every element of the
-                        // page names where the caller being answered reaches Studio.
-                        url: Some(crate::state::studio_domain_url(ctx, &domain.id)),
+                        // The Studio landing each domain publishes: that domain's own host in
+                        // the Studio zone of this emulator
+                        // (`crate::state::studio_domain_url`), so every element of the page
+                        // names the host the caller being answered resolves Studio at.
+                        url: Some(crate::state::studio_domain_url(
+                            ctx,
+                            &domain.region(),
+                            &domain.id,
+                        )),
                     },
                 )
             })

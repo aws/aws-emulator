@@ -191,14 +191,53 @@ pub fn job_not_found(name: &str, category: &str) -> String {
 /// variable part — the Region, the account, the category and the name — comes from the
 /// request and this emulator's identity.
 ///
-/// Stated once here so the stop and the delete of a job cannot word the one fact
-/// differently. The READER of a job words it by the name and the job type instead
-/// ([`job_not_found`]), which is the sentence recorded behaviour evidences for it.
+/// Stated once here so the stop and the delete of a job cannot word the KEY they probed
+/// differently; the delete goes on to report the relayed call that answered it
+/// ([`job_key_not_found_relayed`]). The READER of a job words the fact by the name and the job
+/// type instead ([`job_not_found`]), which is the sentence recorded behaviour evidences for it.
 #[must_use]
 pub fn job_key_not_found(region: &str, category: &str, name: &str) -> String {
     format!(
         "RFT job not found for key: {}",
         super::resource_arn(region, JOB_ARN_KIND, &format!("{category}/{name}"))
+    )
+}
+
+/// The internal job store the DELETE of a job fronts, as the rendering it relays names it.
+///
+/// A job's record lives in a store of its own behind this endpoint, and deleting a key that
+/// store holds nothing under is ITS refusal rather than this endpoint's: recorded behaviour
+/// for this operation is the store's own sentence ([`job_key_not_found`]) inside the envelope
+/// the SDK layer that relayed the call states around it, which names the service that answered.
+pub const JOB_STORE_SERVICE: &str = "SageMakerDuplo";
+
+/// The status that store answered the relayed delete with: a key it holds nothing under is its
+/// own `404`, which the endpoint in front of it answers as the modelled `ResourceNotFound`
+/// (HTTP 400) — so the inner status is reported in the message, the one place it surfaces.
+pub const JOB_STORE_NOT_FOUND_STATUS: u16 = 404;
+
+/// How `DeleteJob` states that the job store holds nothing under the KEY the request named:
+/// that store's own sentence ([`job_key_not_found`]) followed by the envelope the relayed call
+/// is reported inside — the service that answered, the status it answered with, that call's own
+/// request id and the one attempt it took
+/// (`service_common::relayed_refusal::relay_envelope`, the workspace's ONE rendering of that
+/// envelope).
+///
+/// The request id is the only per-run field: it belongs to the relayed CALL, so it is minted
+/// per call by that shared rendering rather than derived from anything in the request — no
+/// value of one recorded run is baked in. Everything else comes from the request and from this
+/// emulator's identity, through the sentence above.
+#[must_use]
+pub fn job_key_not_found_relayed(region: &str, category: &str, name: &str) -> String {
+    format!(
+        "{}{}",
+        job_key_not_found(region, category, name),
+        ::service_common::relayed_refusal::relay_envelope(
+            ::service_common::relayed_refusal::RelayedCall::once(
+                JOB_STORE_SERVICE,
+                JOB_STORE_NOT_FOUND_STATUS,
+            )
+        )
     )
 }
 
@@ -711,6 +750,61 @@ mod tests {
                         !sentence.contains(job_type) || category == job_type,
                         "case {category:?}: the key must not carry the {job_type} spelling, \
                          got {sentence}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// RULE: the message the DELETE of a job reports for a key the job store holds nothing
+    /// under is that store's own sentence followed by the envelope naming the relayed call —
+    /// the service that answered, the `404` it answered with, that call's own request id and
+    /// the one attempt it took — so the inner status surfaces in the one place it can.
+    ///
+    /// The rows differ along the Region signed for, the category and the shape of the name,
+    /// all of which the key carries verbatim; the request id is asserted to be a fresh
+    /// identifier per call rather than any value the request carried.
+    #[test]
+    fn the_delete_key_refusal_reports_the_relayed_call_that_answered_it() {
+        for (category, _job_type) in CATEGORY_TYPES {
+            for region in ["us-west-2", "eu-central-1"] {
+                for name in ["j", "quality-1", "QUALITY1"] {
+                    let case = format!("{category}/{region}/{name}");
+                    let relayed = job_key_not_found_relayed(region, category, name);
+                    let sentence = job_key_not_found(region, category, name);
+                    let envelope = relayed.strip_prefix(&sentence).unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: expected the store's own sentence {sentence:?} \
+                             first, got {relayed}"
+                        )
+                    });
+                    let opens = format!(
+                        " (Service: {JOB_STORE_SERVICE}, Status Code: \
+                         {JOB_STORE_NOT_FOUND_STATUS}, Request ID: "
+                    );
+                    let request_id = envelope
+                        .strip_prefix(&opens)
+                        .and_then(|rest| rest.strip_suffix(") (SDK Attempt Count: 1)"))
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case:?}: expected the relayed envelope {opens:?}…, got \
+                                 {relayed}"
+                            )
+                        });
+                    assert!(
+                        !request_id.is_empty()
+                            && request_id
+                                .chars()
+                                .all(|c| c.is_ascii_hexdigit() || c == '-'),
+                        "case {case:?}: expected the relayed call's own request id, got \
+                         {request_id:?}"
+                    );
+                    // The id belongs to the CALL, so a second refusal of the same key carries
+                    // another one and nothing of the request decides it.
+                    assert_ne!(
+                        job_key_not_found_relayed(region, category, name),
+                        relayed,
+                        "case {case:?}: expected one request id per relayed call"
                     );
                 }
             }

@@ -208,13 +208,14 @@ pub use ai_recommendation_job::{
 /// so a handler names them as `crate::state::…` like every other slice.
 pub mod job;
 pub use job::{
-    job_already_exists, job_key_not_found, job_not_deletable, job_not_found, job_not_running,
-    job_type_of_category, Job, JobRun, JobSecondaryStatusPeriod, JobStage, JOB_ARN_KIND,
-    JOB_KIND_LABEL, JOB_QUOTA, JOB_RUN_ENDS_AFTER, JOB_RUN_STAGE_SPAN, JOB_RUN_WORK_STAGES,
-    JOB_SECONDARY_STATUS_COMPLETED, JOB_SECONDARY_STATUS_EVALUATING, JOB_SECONDARY_STATUS_FAILED,
-    JOB_SECONDARY_STATUS_PUBLISHING, JOB_SECONDARY_STATUS_STARTING, JOB_SECONDARY_STATUS_STOPPED,
-    JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_COMPLETED, JOB_STATUS_FAILED, JOB_STATUS_IN_PROGRESS,
-    JOB_STATUS_STOPPED, JOB_STATUS_STOPPING, JOB_STOPS_AFTER,
+    job_already_exists, job_key_not_found, job_key_not_found_relayed, job_not_deletable,
+    job_not_found, job_not_running, job_type_of_category, Job, JobRun, JobSecondaryStatusPeriod,
+    JobStage, JOB_ARN_KIND, JOB_KIND_LABEL, JOB_QUOTA, JOB_RUN_ENDS_AFTER, JOB_RUN_STAGE_SPAN,
+    JOB_RUN_WORK_STAGES, JOB_SECONDARY_STATUS_COMPLETED, JOB_SECONDARY_STATUS_EVALUATING,
+    JOB_SECONDARY_STATUS_FAILED, JOB_SECONDARY_STATUS_PUBLISHING, JOB_SECONDARY_STATUS_STARTING,
+    JOB_SECONDARY_STATUS_STOPPED, JOB_SECONDARY_STATUS_STOPPING, JOB_STATUS_COMPLETED,
+    JOB_STATUS_FAILED, JOB_STATUS_IN_PROGRESS, JOB_STATUS_STOPPED, JOB_STATUS_STOPPING,
+    JOB_STOPS_AFTER, JOB_STORE_NOT_FOUND_STATUS, JOB_STORE_SERVICE,
 };
 
 /// The RUN of a job whose workload this service performs: the evaluation its configuration
@@ -1450,6 +1451,12 @@ pub mod custom_image;
 /// clock span, store bound and not-found sentence: see `state/domain.rs`.
 pub mod domain;
 pub use domain::*;
+
+/// The STUDIO ZONE a domain's web addresses are published in — the host every Studio address
+/// of a domain carries, the reading that takes the domain back out of one, and the record that
+/// makes such a host resolve inside this emulator: see `state/studio_zone.rs`.
+pub mod studio_zone;
+pub use studio_zone::*;
 
 /// The NETWORK a Studio domain is placed in — the VPC, subnets and security groups a
 /// create names, resolved against the service that owns them: see `state/domain_network.rs`.

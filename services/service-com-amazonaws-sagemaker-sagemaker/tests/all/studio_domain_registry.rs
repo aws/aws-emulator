@@ -251,12 +251,10 @@ async fn create_domain_round_trips_through_describe_domain() {
             expected_arn,
             "case {case}: DomainArn, got {created}"
         );
-        // The domain's landing address: this emulator's own published base and the domain's
-        // own landing path.
-        let expected_url = format!(
-            "{}/_aws/sagemaker/domain/{domain_id}/studio",
-            smithy_server_runtime::UNSERVED_URL_BASE
-        );
+        // The domain's landing address: its own host in the Studio zone of this emulator
+        // (`crate::studio_published_address`, which owns that rule).
+        let expected_url =
+            crate::studio_published_address::studio_url(&domain_id, row.region);
         assert_eq!(
             str_field(&created, "Url"),
             expected_url,

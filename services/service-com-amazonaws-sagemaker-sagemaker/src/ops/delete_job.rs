@@ -146,10 +146,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would be told a job it never created had just been released.
         let Some(job) = store.job_mut(&input.job_category, &input.job_name) else {
             return Err(DeleteJobErrorModeled::ResourceNotFound(ResourceNotFound {
-                // Worded by the job slice's one helper for a stop and a delete, so neither
-                // states the probed key differently: the fixed sentence over the composite
-                // job key the request named, as the ARN that key is written as.
-                message: Some(crate::state::job_key_not_found(
+                // Worded by the job slice's one helper for this refusal: the job store's own
+                // sentence over the composite job key the request named, as the ARN that key is
+                // written as, inside the envelope the relayed call to that store is reported
+                // in — the service that answered, the `404` it answered with and that call's
+                // own request id (`crate::state::job_key_not_found_relayed`).
+                message: Some(crate::state::job_key_not_found_relayed(
                     &crate::state::request_region(ctx),
                     &input.job_category,
                     &input.job_name,
