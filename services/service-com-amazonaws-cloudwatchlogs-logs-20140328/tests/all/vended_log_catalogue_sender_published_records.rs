@@ -602,14 +602,14 @@ async fn the_suffix_path_variables_a_sender_publishes_travel_with_its_object_tem
                 "HH",
             ],
         ),
-        // A capability's records are the records of a capability OF A CLUSTER, so they publish the
-        // cluster's own list.
+        // A capability's records name the sending resource by the generic variable, the one list
+        // this sender publishes for every kind of resource it vends logs from.
         (
             "Amazon EKS",
             "eks",
             "EKS_CAPABILITY_ARGOCD_COMMITSERVER_LOGS",
             "argocd",
-            &["accountid", "cluster_id", "region", "yyyy", "MM", "dd", "HH"],
+            &["accountid", "region", "resource_id", "yyyy", "MM", "dd", "HH"],
         ),
         // A sender that publishes no variable naming the sending resource at all.
         (

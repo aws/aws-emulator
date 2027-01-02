@@ -749,7 +749,10 @@ async fn the_catalogue_holds_one_row_per_kind_of_resource_a_service_sends_logs_f
                 ),
                 (
                     "agentic-retrieve-stream",
-                    &[("RUNTIME_LOGS", &RECORD_DESTINATION_TYPES)],
+                    &[
+                        (TRACE_LOG_TYPE, &TRACE_DELIVERY_ONLY),
+                        ("RUNTIME_LOGS", &RECORD_DESTINATION_TYPES),
+                    ],
                 ),
                 (
                     "knowledge-base",

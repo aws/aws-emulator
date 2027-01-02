@@ -92,9 +92,10 @@ const SUFFIX_PATH_TIME_FIELDS: [&str; 4] = ["yyyy", "MM", "dd", "HH"];
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
 
 /// The same statement for a delivery to the TRACE destination, which carries the trace rather
-/// than the sender's record: the one field the trace is attributed by is allowed without being
-/// delivered when the delivery names none, so such a delivery carries the trace alone.
-const TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 1] = ["resource_arn"];
+/// than a record of the sender's fields: every field a sender allows AROUND the trace is allowed
+/// without being delivered, so such a delivery carries the trace alone — which is why the
+/// expectation for a trace template is derived from its mandatory fields rather than from a list
+/// stated here.
 const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 5] = [
     (
         "codewhisperer",
@@ -127,6 +128,22 @@ const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 5] = [
     ),
 ];
 
+/// The kinds of resource whose sender names the SENDING RESOURCE by an identifier of that kind
+/// rather than by the generic bare id — the same variable the row publishes for an S3 suffix path
+/// — keyed `(service, resourceType, identifier)`. Such a sender leaves that identifier out of its
+/// default record field list for the reason every sender leaves out the generic bare id: the
+/// resource ARN beside it already names the resource.
+const RESOURCE_KINDS_WITH_THEIR_OWN_IDENTIFIER: [(&str, &str, &str); 4] = [
+    (
+        "bedrock-agentcore",
+        "workload-identity",
+        "workload_identity_id",
+    ),
+    ("bedrock-agentcore", "gateway", "gateway_id"),
+    ("bedrock-agentcore", "memory", "memory_id"),
+    ("bedrock-agentcore", "runtime", "runtime_id"),
+];
+
 /// The log sources whose sender publishes NO COLUMNAR file layout for its delivered objects —
 /// (service, log type) — so an S3 template of theirs publishes every other rendering an object
 /// destination can store and not that one.
@@ -149,7 +166,7 @@ const VENDED_LOGS_DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 /// to a LOG GROUP from each of the two hub resources that send one, the only kind of destination
 /// that sender delivers to, an Amazon Q Business event log delivered to a log group, and the
 /// TRACES of a resource whose sender delivers them to the X-Ray trace destination alone.
-const CATALOGUE_TEMPLATES: usize = 211;
+const CATALOGUE_TEMPLATES: usize = 216;
 const PINNED_TEMPLATES: [&str; 13] = [
     "cloudfront|ACCESS_LOGS|distribution|S3",
     "workmail|ACCESS_CONTROL_LOGS|organization|CWL",
@@ -696,28 +713,44 @@ async fn every_template_derives_its_allowed_values_from_its_destination_type() {
             );
         }
         let default_fields = strings(defaults, "recordFields", &case);
-        // The fields this sender leaves out of its default list: the ones every sender does,
-        // unless it publishes a list of its own. A delivery to the trace destination carries the
-        // trace rather than the sender's record, so it leaves out the two the trace is
-        // attributed by.
-        let undelivered: &[&str] = if receives_records {
-            SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS
+        let expected_defaults: Vec<String> = if receives_records {
+            // The fields this sender leaves out of its default list: the ones every sender does,
+            // unless it publishes a list of its own — and for a kind of resource its sender names
+            // by an identifier of that kind, that identifier in place of the generic bare id.
+            let own_identifier = RESOURCE_KINDS_WITH_THEIR_OWN_IDENTIFIER
+                .iter()
+                .find(|(sender, resource_type, _identifier)| {
+                    *sender == service.as_str() && *resource_type == field(&case, 2)
+                })
+                .map(|(_sender, _resource_type, identifier)| *identifier);
+            let published: &[&str] = SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS
                 .iter()
                 .find(|(sender, log_type, _fields)| {
                     *sender == service.as_str() && *log_type == field(&case, 1)
                 })
-                .map_or(&FIELDS_NOT_DELIVERED_BY_DEFAULT, |(_, _, fields)| *fields)
+                .map_or(&FIELDS_NOT_DELIVERED_BY_DEFAULT, |(_, _, fields)| *fields);
+            let undelivered: Vec<&str> = match own_identifier {
+                Some(identifier) => vec!["timestamp", identifier],
+                None => published.to_vec(),
+            };
+            allowed_fields
+                .iter()
+                .filter(|field| {
+                    field.get("mandatory").and_then(Value::as_bool) == Some(true)
+                        || !undelivered.contains(&named(field).as_str())
+                })
+                .map(named)
+                .collect()
         } else {
-            &TRACE_RECORD_FIELDS_NOT_DELIVERED_BY_DEFAULT
+            // A delivery to the trace destination carries the TRACE, so every field its sender
+            // allows AROUND the trace is allowed without being delivered: the default list is the
+            // fields such a delivery may not drop.
+            allowed_fields
+                .iter()
+                .filter(|field| field.get("mandatory").and_then(Value::as_bool) == Some(true))
+                .map(named)
+                .collect()
         };
-        let expected_defaults: Vec<String> = allowed_fields
-            .iter()
-            .filter(|field| {
-                field.get("mandatory").and_then(Value::as_bool) == Some(true)
-                    || !undelivered.contains(&named(field).as_str())
-            })
-            .map(named)
-            .collect();
         assert_eq!(
             default_fields, expected_defaults,
             "case {case}: the default record fields are the allowed fields a delivery carries when it names none, got {default_fields:?}"

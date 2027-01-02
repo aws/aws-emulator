@@ -128,19 +128,12 @@ const ACCOUNT_SUFFIX_PATH_FIELDS: &[&str] = &["accountid", "region", "yyyy", "MM
 const RESOURCE_ID_SUFFIX_PATH_FIELDS: &[&str] =
     &["accountid", "region", "resource_id", "yyyy", "MM", "dd", "HH"];
 
-/// The published list of the EKS sender: the account, then the CLUSTER the records came from,
-/// then the Region and the time partition — the one list every kind of resource this sender
-/// vends logs from publishes, because the records of a capability are the records of a
-/// capability OF A CLUSTER.
-const EKS_SUFFIX_PATH_FIELDS: &[&str] = &[
-    "accountid",
-    "cluster_id",
-    "region",
-    "yyyy",
-    "MM",
-    "dd",
-    "HH",
-];
+/// The published list of the EKS sender: the GENERIC resource variable
+/// ([`RESOURCE_ID_SUFFIX_PATH_FIELDS`]) — the one list every kind of resource this sender vends
+/// logs from publishes, capability and cluster alike, because this sender publishes no identifier
+/// of its own kinds of resource and its records name the sending resource by the same generic
+/// bare id ([`EKS_CAPABILITY_FIELDS`]).
+const EKS_SUFFIX_PATH_FIELDS: &[&str] = RESOURCE_ID_SUFFIX_PATH_FIELDS;
 
 /// The published lists of the EventBridge sender, one per KIND OF RESOURCE it vends logs from:
 /// the account, then the subscriber or the event bus the records came from — the sender's own
@@ -227,18 +220,19 @@ const OBJECT_OUTPUT_FORMATS: [&str; 4] = [
 const TRACE_OUTPUT_FORMATS: [&str; 0] = [];
 
 /// The record schema of a delivery to the X-Ray trace destination: the TRACE itself, which such
-/// a delivery may not drop, beside the ONE field the trace is attributed by — the ARN of the
+/// a delivery may not drop, beside the field the trace is attributed by — the ARN of the
 /// resource it came from, named as every sender's envelope names it
 /// ([`VENDED_LOG_ENVELOPE_FIELDS`]).
 ///
-/// A template states "the valid and default values that are used when creating [...] deliveries"
-/// of one log type to one kind of destination, and what a delivery to the trace destination
-/// carries is decided by THAT destination rather than by the sender's own record: whichever
-/// service sends them, the traces are what is delivered. So this one schema is published for
-/// every sender's trace templates, instead of the row of named fields the same sender's records
-/// are delivered as to a destination that receives records — and it carries no record-ingestion
-/// timestamp, because what that destination receives is a trace rather than a record this
-/// service stamps.
+/// What a delivery to that destination carries is the trace, so the one field a trace template
+/// publishes as mandatory is the trace itself and the only field it delivers by default is that
+/// same one ([`TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT`]). WHICH fields a sender allows AROUND it
+/// is published per row like every other schema in this catalogue, because it is the SENDER that
+/// states what a caller may name in `recordFields`: one publishes the resource ARN beside the
+/// trace (this list), another adds the record's own ingestion timestamp and names the resource by
+/// its own spelling ([`BEDROCK_STREAM_TRACE_FIELDS`]), and another publishes the trace alone
+/// ([`TRACE_ONLY_RECORD_FIELDS`]). So a trace template's allowed fields are catalogue data on the
+/// row that publishes it, never one list derived for every sender.
 const TRACE_RECORD_FIELDS: &[TemplateField] = &[("resource_arn", false), ("trace", true)];
 
 /// The allowed fields of a trace delivery that one created WITHOUT a record field list does not
@@ -246,6 +240,26 @@ const TRACE_RECORD_FIELDS: &[TemplateField] = &[("resource_arn", false), ("trace
 /// alone ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`] is the same statement for a record of named
 /// fields).
 const TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["resource_arn"];
+
+/// The trace record schema of a sender that publishes the trace ALONE: a delivery of its traces
+/// carries the trace and a caller may name nothing else in `recordFields`, so the published list
+/// holds that one mandatory field and nothing is held back from the default.
+const TRACE_ONLY_RECORD_FIELDS: &[TemplateField] = &[("trace", true)];
+
+/// The fields a sender that publishes the trace alone holds back from a default record field
+/// list: NONE — the trace is mandatory, so a delivery that names no fields carries it.
+const NO_FIELDS_KEPT_BACK: &[&str] = &[];
+
+/// The trace record schema of the Amazon Bedrock agentic streaming resource: the record's own
+/// ingestion timestamp and the ARN of the resource the trace came from — which this row spells
+/// the way the sender publishes it, rather than as the snake-cased envelope name the senders
+/// around it publish ([`VENDED_LOG_ENVELOPE_FIELDS`]) — beside the trace a delivery may not drop.
+const BEDROCK_STREAM_TRACE_FIELDS: &[TemplateField] =
+    &[("timestamp", false), ("resourceArn", false), ("trace", true)];
+
+/// The fields the Bedrock agentic streaming resource holds back from a default trace record field
+/// list: everything its trace template allows around the trace itself.
+const BEDROCK_STREAM_TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT: &[&str] = &["timestamp", "resourceArn"];
 
 /// One record field of a log type's schema: the name a caller names it by in `recordFields`,
 /// and whether a delivery MUST carry it (`RecordField$mandatory` — "the record field must be
@@ -552,7 +566,12 @@ const BEDROCK_EVENT_FIELDS: &[TemplateField] = &[
 /// Only the ARN of the sending resource and the instant of the event are mandatory: every other
 /// field is one a particular call has to report, so a delivery that names a subset of them is
 /// still delivering these logs.
-const AGENTCORE_FIELDS: &[TemplateField] = &[
+///
+/// This is the schema of a kind of resource this sender publishes NO identifier of its own kind
+/// for: it names the sending resource by the generic bare id beside the ARN. A kind of resource
+/// whose own identifier the sender publishes names it by THAT identifier instead
+/// ([`agentcore_fields_named_by`]).
+const AGENTCORE_FIELDS: [TemplateField; 23] = [
     ("timestamp", false),
     ("resource_arn", true),
     ("resource_id", false),
@@ -578,6 +597,81 @@ const AGENTCORE_FIELDS: &[TemplateField] = &[
     ("spanId", false),
 ];
 
+/// The position the envelope names the SENDING RESOURCE's bare identifier at: after the ARN that
+/// names the same resource and before the instant of the event
+/// ([`VENDED_LOG_ENVELOPE_FIELDS`]).
+const RESOURCE_IDENTIFIER_FIELD: usize = 2;
+
+/// [`AGENTCORE_FIELDS`] with the identifier of the sending resource's OWN KIND in place of the
+/// generic bare id.
+///
+/// An AgentCore record names the resource it came from by the identifier of that kind of resource
+/// — the same variable the row publishes for an S3 suffix path, because a sender that can
+/// partition its delivered objects by that identifier is a sender whose records carry it — so the
+/// kinds of resource this sender publishes an identifier of their own for name it there, and the
+/// rest name it by the generic bare id.
+const fn agentcore_fields_named_by(resource_identifier: &'static str) -> [TemplateField; 23] {
+    let mut fields = AGENTCORE_FIELDS;
+    fields[RESOURCE_IDENTIFIER_FIELD] = (resource_identifier, false);
+    fields
+}
+
+/// The published S3 suffix-path variable of each AgentCore resource kind whose own identifier
+/// this sender publishes, and the record schema that names the resource by it.
+const AGENTCORE_WORKLOAD_IDENTITY_VARIABLE: &str = "workload_identity_id";
+const AGENTCORE_GATEWAY_VARIABLE: &str = "gateway_id";
+const AGENTCORE_MEMORY_VARIABLE: &str = "memory_id";
+const AGENTCORE_RUNTIME_VARIABLE: &str = "runtime_id";
+const AGENTCORE_WORKLOAD_IDENTITY_FIELDS: [TemplateField; 23] =
+    agentcore_fields_named_by(AGENTCORE_WORKLOAD_IDENTITY_VARIABLE);
+const AGENTCORE_GATEWAY_FIELDS: [TemplateField; 23] =
+    agentcore_fields_named_by(AGENTCORE_GATEWAY_VARIABLE);
+const AGENTCORE_MEMORY_FIELDS: [TemplateField; 23] =
+    agentcore_fields_named_by(AGENTCORE_MEMORY_VARIABLE);
+const AGENTCORE_RUNTIME_FIELDS: [TemplateField; 23] =
+    agentcore_fields_named_by(AGENTCORE_RUNTIME_VARIABLE);
+
+/// The suffix-path variables of an AgentCore resource kind that publishes an identifier of its
+/// own: the account and the Region the delivery is made in, that identifier, and the time
+/// partition of the object written ([`ACCOUNT_SUFFIX_PATH_FIELDS`] is the same list for a sender
+/// that publishes none).
+const fn agentcore_suffix_path_fields(resource_identifier: &'static str) -> [&'static str; 7] {
+    [
+        "accountid",
+        "region",
+        resource_identifier,
+        "yyyy",
+        "MM",
+        "dd",
+        "HH",
+    ]
+}
+const AGENTCORE_WORKLOAD_IDENTITY_SUFFIX_PATH_FIELDS: [&str; 7] =
+    agentcore_suffix_path_fields(AGENTCORE_WORKLOAD_IDENTITY_VARIABLE);
+const AGENTCORE_GATEWAY_SUFFIX_PATH_FIELDS: [&str; 7] =
+    agentcore_suffix_path_fields(AGENTCORE_GATEWAY_VARIABLE);
+const AGENTCORE_MEMORY_SUFFIX_PATH_FIELDS: [&str; 7] =
+    agentcore_suffix_path_fields(AGENTCORE_MEMORY_VARIABLE);
+const AGENTCORE_RUNTIME_SUFFIX_PATH_FIELDS: [&str; 7] =
+    agentcore_suffix_path_fields(AGENTCORE_RUNTIME_VARIABLE);
+
+/// The fields an AgentCore kind of resource holds back from a default record field list: the
+/// record's own ingestion timestamp and the identifier of the sending resource, which is the same
+/// statement [`FIELDS_NOT_DELIVERED_BY_DEFAULT`] makes for a sender that names that resource by
+/// the generic bare id — a delivery that names no record fields carries neither, whatever the
+/// sender spells the identifier as.
+const fn agentcore_fields_kept_back(resource_identifier: &'static str) -> [&'static str; 2] {
+    ["timestamp", resource_identifier]
+}
+const AGENTCORE_WORKLOAD_IDENTITY_FIELDS_KEPT_BACK: [&str; 2] =
+    agentcore_fields_kept_back(AGENTCORE_WORKLOAD_IDENTITY_VARIABLE);
+const AGENTCORE_GATEWAY_FIELDS_KEPT_BACK: [&str; 2] =
+    agentcore_fields_kept_back(AGENTCORE_GATEWAY_VARIABLE);
+const AGENTCORE_MEMORY_FIELDS_KEPT_BACK: [&str; 2] =
+    agentcore_fields_kept_back(AGENTCORE_MEMORY_VARIABLE);
+const AGENTCORE_RUNTIME_FIELDS_KEPT_BACK: [&str; 2] =
+    agentcore_fields_kept_back(AGENTCORE_RUNTIME_VARIABLE);
+
 /// The record schema of an EKS cluster's logs: the resource the record came from and the
 /// instant of the event, both MANDATORY because this sender attributes every record it sends
 /// with them ([`VENDED_LOG_ENVELOPE_FIELDS`]), then the controller and
@@ -585,8 +679,9 @@ const AGENTCORE_FIELDS: &[TemplateField] = &[
 /// reports, the controller that reconciled and the work queue it drained.
 ///
 /// This sender carries no record-ingestion timestamp and no bare resource id of its own: a
-/// cluster's records are attributed by the cluster ARN and the event instant alone, and the
-/// cluster is named in an S3 suffix path by its own variable rather than by the generic one.
+/// cluster's records are attributed by the cluster ARN and the event instant alone, while the
+/// capability records of the same sender carry the bare id the suffix path variables name
+/// ([`EKS_CAPABILITY_FIELDS`]).
 const EKS_FIELDS: &[TemplateField] = &[
     ("resource_arn", true),
     ("event_timestamp", true),
@@ -1415,9 +1510,9 @@ impl ConfigurationTemplateSource {
     ///
     /// The record — `allowedFields`, and the `recordFields` default naming those of them a
     /// delivery carries when it names none — comes from the LOG TYPE, whose sending service
-    /// decides what a record carries, except where the destination decides it instead: a
-    /// delivery to the X-Ray trace destination carries the trace
-    /// ([`TRACE_RECORD_FIELDS`]). The packaging is DERIVED from the two together: what
+    /// decides what a record carries; a log type delivered to the X-Ray trace destination
+    /// publishes the trace as that record ([`TRACE_RECORD_FIELDS`]). The packaging is DERIVED
+    /// from the two together: what
     /// receives the delivery decides which renderings it can store and whether an S3 object
     /// layout applies, and the log type decides which of those renderings say anything about
     /// its record ([`ConfigurationTemplateLogType::document_record`]).
@@ -1443,13 +1538,12 @@ impl ConfigurationTemplateSource {
             });
         let field_delimiter =
             receives_records.then(|| CONFIGURATION_TEMPLATE_DEFAULT_FIELD_DELIMITER.to_string());
-        // What the delivery carries: the SENDER's record where the destination receives one,
-        // and the trace itself where it receives traces.
-        let (fields, fields_not_delivered_by_default) = if receives_records {
-            (log_type.fields, log_type.fields_not_delivered_by_default)
-        } else {
-            (TRACE_RECORD_FIELDS, TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT)
-        };
+        // What the delivery carries: the record the ROW publishes for this log type, whichever
+        // kind of destination receives it. A log type delivered to the trace destination
+        // publishes the trace as its record ([`TRACE_RECORD_FIELDS`] and the per-sender lists
+        // beside it), so the schema is read off the row rather than substituted here.
+        let (fields, fields_not_delivered_by_default) =
+            (log_type.fields, log_type.fields_not_delivered_by_default);
         crate::ops::types::ConfigurationTemplate {
             service: Some(self.service.to_string()),
             log_type: Some(log_type.log_type.to_string()),
@@ -1722,11 +1816,28 @@ const LOG_GROUP_DELIVERY_ONLY: [&str; 1] = [CWL_DELIVERY_DESTINATION_TYPE];
 /// template published for it is that destination's ([`TRACE_DELIVERY_ONLY`]): a sender that
 /// writes no record of these logs to a bucket, a log group or a stream is offered no destination
 /// that receives records for them.
-const fn trace_only_log_type() -> ConfigurationTemplateLogType {
+///
+/// What the one template carries is the trace, and `fields` is the schema the ROW publishes for
+/// it — the fields a caller may name in `recordFields` of such a delivery, which differ from
+/// sender to sender ([`TRACE_RECORD_FIELDS`]) — beside the ones that sender holds back from a
+/// delivery that names none.
+const fn trace_only_log_type_of(
+    fields: &'static [TemplateField],
+    fields_not_delivered_by_default: &'static [&'static str],
+) -> ConfigurationTemplateLogType {
     log_type_delivered_to(
-        log_type(TRACE_LOG_TYPE, TRACE_RECORD_FIELDS),
+        log_type_keeping_back(
+            log_type(TRACE_LOG_TYPE, fields),
+            fields_not_delivered_by_default,
+        ),
         &TRACE_DELIVERY_ONLY,
     )
+}
+
+/// The trace-only log type of a sender that publishes the resource ARN beside the trace
+/// ([`TRACE_RECORD_FIELDS`]).
+const fn trace_only_log_type() -> ConfigurationTemplateLogType {
+    trace_only_log_type_of(TRACE_RECORD_FIELDS, TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT)
 }
 
 /// The resources that can send vended logs, the log types each of them sends and the record
@@ -1803,6 +1914,17 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("INFO_LOGS", AUTOLOOP_DATA_SYNC_FIELDS)],
     },
+    // AutoLoop's EDGE GATEWAY vends the same informational logs of a sync as the data sync engine
+    // does — a fourth kind of resource of this sender, published after the engine — and the record
+    // is the sender's sync record either way ([`AUTOLOOP_DATA_SYNC_FIELDS`]), because the record is
+    // the SENDER's rather than one kind of resource's.
+    ConfigurationTemplateSource {
+        service: "autoloop",
+        resource_type: "edgegateway",
+        suffix_path_fields: ACCOUNT_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[log_type("INFO_LOGS", AUTOLOOP_DATA_SYNC_FIELDS)],
+    },
     // Amazon Bedrock Agents sends the logs of an AGENT ALIAS, and the `logType` member's own
     // catalogue names the types it sends ("For Amazon Bedrock Agents, the valid values are
     // APPLICATION_LOGS and EVENT_LOGS",
@@ -1840,17 +1962,23 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[trace_only_log_type()],
     },
-    // Amazon Bedrock also vends the RUNTIME logs of its agentic streaming resources, delivered to
-    // the destinations that receive records like every other log type this sender vends: Bedrock
-    // delivers the records of its traces to those destinations too and publishes no X-Ray template
-    // at all ([`DELIVERY_DESTINATION_TYPE_ORDER`]), so a caller enumerating this service finds this
-    // resource's runtime logs between the agent alias's log types and the knowledge base's.
+    // Amazon Bedrock also vends the TRACES of its agentic streaming resource to the X-Ray trace
+    // destination ALONE, and the RUNTIME logs of the same resource to the destinations that
+    // receive records. The trace template is published FIRST, as this sender publishes it — right
+    // after the managed-agent project's, so the trace templates of the kinds of resource whose
+    // traces this sender vends to that destination stand together — and what such a delivery
+    // carries is the trace beside the fields this resource publishes around it
+    // ([`BEDROCK_STREAM_TRACE_FIELDS`]).
     ConfigurationTemplateSource {
         service: "bedrock",
         resource_type: "agentic-retrieve-stream",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
+            trace_only_log_type_of(
+                BEDROCK_STREAM_TRACE_FIELDS,
+                BEDROCK_STREAM_TRACE_FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            ),
             // The stream's runtime logs are the sender's own event document, the record every
             // Bedrock resource that is not an agent alias sends ([`BEDROCK_EVENT_FIELDS`]).
             log_type("RUNTIME_LOGS", BEDROCK_EVENT_FIELDS),
@@ -1874,58 +2002,56 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // resource — the workload identity a call runs under — is published FIRST, as this sender
     // publishes it, and this sender delivers its traces to the destinations that receive records,
     // publishing no X-Ray template either.
+    //
+    // Each kind of resource whose own identifier this sender publishes names the sending resource
+    // by THAT identifier, in its records and in the suffix path variables of the objects it
+    // delivers alike ([`agentcore_fields_named_by`]).
     ConfigurationTemplateSource {
         service: "bedrock-agentcore",
         resource_type: "workload-identity",
-        suffix_path_fields: &[
-            "accountid",
-            "region",
-            "workload_identity_id",
-            "yyyy",
-            "MM",
-            "dd",
-            "HH",
-        ],
+        suffix_path_fields: &AGENTCORE_WORKLOAD_IDENTITY_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type_keeping_back(
+                log_type("APPLICATION_LOGS", &AGENTCORE_WORKLOAD_IDENTITY_FIELDS),
+                &AGENTCORE_WORKLOAD_IDENTITY_FIELDS_KEPT_BACK,
+            ),
+            log_type_keeping_back(
+                log_type(TRACE_LOG_TYPE, &AGENTCORE_WORKLOAD_IDENTITY_FIELDS),
+                &AGENTCORE_WORKLOAD_IDENTITY_FIELDS_KEPT_BACK,
+            ),
         ],
     },
     ConfigurationTemplateSource {
         service: "bedrock-agentcore",
         resource_type: "gateway",
-        suffix_path_fields: &[
-            "accountid",
-            "region",
-            "gateway_id",
-            "yyyy",
-            "MM",
-            "dd",
-            "HH",
-        ],
+        suffix_path_fields: &AGENTCORE_GATEWAY_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type_keeping_back(
+                log_type("APPLICATION_LOGS", &AGENTCORE_GATEWAY_FIELDS),
+                &AGENTCORE_GATEWAY_FIELDS_KEPT_BACK,
+            ),
+            log_type_keeping_back(
+                log_type(TRACE_LOG_TYPE, &AGENTCORE_GATEWAY_FIELDS),
+                &AGENTCORE_GATEWAY_FIELDS_KEPT_BACK,
+            ),
         ],
     },
     ConfigurationTemplateSource {
         service: "bedrock-agentcore",
         resource_type: "memory",
-        suffix_path_fields: &[
-            "accountid",
-            "region",
-            "memory_id",
-            "yyyy",
-            "MM",
-            "dd",
-            "HH",
-        ],
+        suffix_path_fields: &AGENTCORE_MEMORY_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type_keeping_back(
+                log_type("APPLICATION_LOGS", &AGENTCORE_MEMORY_FIELDS),
+                &AGENTCORE_MEMORY_FIELDS_KEPT_BACK,
+            ),
+            log_type_keeping_back(
+                log_type(TRACE_LOG_TYPE, &AGENTCORE_MEMORY_FIELDS),
+                &AGENTCORE_MEMORY_FIELDS_KEPT_BACK,
+            ),
         ],
     },
     ConfigurationTemplateSource {
@@ -1934,27 +2060,28 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type("APPLICATION_LOGS", &AGENTCORE_FIELDS),
+            log_type(TRACE_LOG_TYPE, &AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
         service: "bedrock-agentcore",
         resource_type: "runtime",
-        suffix_path_fields: &[
-            "accountid",
-            "region",
-            "runtime_id",
-            "yyyy",
-            "MM",
-            "dd",
-            "HH",
-        ],
+        suffix_path_fields: &AGENTCORE_RUNTIME_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type("USAGE_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type_keeping_back(
+                log_type("APPLICATION_LOGS", &AGENTCORE_RUNTIME_FIELDS),
+                &AGENTCORE_RUNTIME_FIELDS_KEPT_BACK,
+            ),
+            log_type_keeping_back(
+                log_type("USAGE_LOGS", &AGENTCORE_RUNTIME_FIELDS),
+                &AGENTCORE_RUNTIME_FIELDS_KEPT_BACK,
+            ),
+            log_type_keeping_back(
+                log_type(TRACE_LOG_TYPE, &AGENTCORE_RUNTIME_FIELDS),
+                &AGENTCORE_RUNTIME_FIELDS_KEPT_BACK,
+            ),
         ],
     },
     ConfigurationTemplateSource {
@@ -1963,9 +2090,9 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
         s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
-            log_type("APPLICATION_LOGS", AGENTCORE_FIELDS),
-            log_type("USAGE_LOGS", AGENTCORE_FIELDS),
-            log_type(TRACE_LOG_TYPE, AGENTCORE_FIELDS),
+            log_type("APPLICATION_LOGS", &AGENTCORE_FIELDS),
+            log_type("USAGE_LOGS", &AGENTCORE_FIELDS),
+            log_type(TRACE_LOG_TYPE, &AGENTCORE_FIELDS),
         ],
     },
     ConfigurationTemplateSource {
@@ -2042,6 +2169,21 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
             &LOG_GROUP_DELIVERY_ONLY,
         )],
     },
+    // The agent CONTEXT service vends the TRACES of an agent context to the X-Ray trace
+    // destination ALONE, and publishes no other log type and no other kind of resource: the one
+    // template a caller filtering on this service is offered is that one, and what such a delivery
+    // carries is the trace ALONE ([`TRACE_ONLY_RECORD_FIELDS`]) — this sender allows no field
+    // around it, so `recordFields` names the trace and nothing else.
+    ConfigurationTemplateSource {
+        service: "context",
+        resource_type: "agent-context",
+        suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
+        log_types: &[trace_only_log_type_of(
+            TRACE_ONLY_RECORD_FIELDS,
+            NO_FIELDS_KEPT_BACK,
+        )],
+    },
     // Amazon VPC Route Server sends the event logs of a route server PEER, and the `logType`
     // member's own catalogue names the one type it sends ("For Amazon VPC Route Server, the
     // valid value is EVENT_LOGS",
@@ -2091,10 +2233,10 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // EventBridge rows below state theirs.
     //
     // An EKS cluster partitions its delivered objects by time alone, under the Region the delivery
-    // was made in: the cluster the logs came from is a variable a caller MAY write into a suffix
-    // path of its own rather than part of the default this sender publishes — and a capability's
-    // records are the records of a capability OF A CLUSTER, so every one of these rows publishes
-    // the cluster's own suffix path variables ([`EKS_SUFFIX_PATH_FIELDS`]).
+    // was made in: the resource the logs came from is a variable a caller MAY write into a suffix
+    // path of its own rather than part of the default this sender publishes — and every one of
+    // these rows publishes the one list this sender publishes for all of them
+    // ([`EKS_SUFFIX_PATH_FIELDS`]).
     ConfigurationTemplateSource {
         service: "eks",
         resource_type: "argocd",

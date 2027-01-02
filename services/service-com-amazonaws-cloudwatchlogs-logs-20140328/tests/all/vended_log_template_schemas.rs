@@ -103,7 +103,7 @@ type Schema = &'static [(&'static str, bool)];
 /// path, and the WorkMail access-control sender leaves out the bare id of the organization,
 /// which the organization ARN beside it already names.
 const FIELDS_NOT_DELIVERED_BY_DEFAULT: [&str; 2] = ["timestamp", "resource_id"];
-const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
+const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 3] = [
     (
         "codewhisperer",
         "EVENT_LOGS",
@@ -113,6 +113,13 @@ const SOURCES_WITH_THEIR_OWN_UNDELIVERED_FIELDS: [(&str, &str, &[&str]); 2] = [
         "workmail",
         "ACCESS_CONTROL_LOGS",
         &["timestamp", "organization_id"],
+    ),
+    // A sender that names the sending resource by the identifier of ITS OWN KIND leaves that
+    // identifier out for the same reason: the resource ARN beside it already names the resource.
+    (
+        "bedrock-agentcore",
+        "APPLICATION_LOGS",
+        &["timestamp", "workload_identity_id"],
     ),
 ];
 
@@ -299,8 +306,9 @@ const ROWS: &[Row] = &[
             ("level", true),
         ],
     },
-    // An AgentCore record: the vended-log envelope the resource attributes it with, the call it
-    // served, then the OpenTelemetry log record it envelopes.
+    // An AgentCore record: the vended-log envelope the resource attributes it with — naming the
+    // sending resource by the identifier of ITS OWN KIND, the same variable the row publishes for
+    // an S3 suffix path — the call it served, then the OpenTelemetry log record it envelopes.
     Row {
         service: "bedrock-agentcore",
         resource_type: "workload-identity",
@@ -308,7 +316,7 @@ const ROWS: &[Row] = &[
         schema: &[
             ("timestamp", false),
             ("resource_arn", true),
-            ("resource_id", false),
+            ("workload_identity_id", false),
             ("event_timestamp", true),
             ("request_id", false),
             ("trace_id", false),
@@ -760,7 +768,7 @@ async fn an_s3_templates_suffix_path_variables_are_the_ones_its_sender_publishes
             "AUTO_MODE_LOAD_BALANCING_LOGS",
             "cluster",
             &[
-                "accountid", "cluster_id", "region", "yyyy", "MM", "dd", "HH",
+                "accountid", "region", "resource_id", "yyyy", "MM", "dd", "HH",
             ],
             "{region}/{yyyy}/{MM}/{dd}/{HH}/",
         ),

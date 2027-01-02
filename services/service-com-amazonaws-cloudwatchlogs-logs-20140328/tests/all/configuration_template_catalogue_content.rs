@@ -70,11 +70,14 @@ const RESOURCE_ID_SUFFIX_PATH_FIELDS: [&str; 7] =
 /// The IAM action a template names, without the service prefix it carries.
 const DELIVERY_ACTION: &str = "AllowVendedLogDeliveryForResource";
 
-/// The record a delivery to the X-Ray trace destination carries: the trace, which it may not
-/// drop, beside the one field the trace is attributed by — not delivered when the delivery names
-/// no record fields.
+/// The record a delivery to the X-Ray trace destination carries, for the senders that publish the
+/// resource ARN beside it: the trace, which such a delivery may not drop, beside the one field the
+/// trace is attributed by — not delivered when the delivery names no record fields. WHICH fields a
+/// sender allows around the trace is its own published data, so another sender's trace template
+/// states its own list; what every one of them shares is the trace itself.
 const TRACE_FIELDS: [(&str, bool); 2] = [("resource_arn", false), ("trace", true)];
-const TRACE_RECORD_FIELDS: [&str; 1] = ["trace"];
+const TRACE_FIELD: &str = "trace";
+const TRACE_RECORD_FIELDS: [&str; 1] = [TRACE_FIELD];
 
 /// One template the catalogue publishes, as a client reads it: the four values that identify it,
 /// and every member it carries.
@@ -232,6 +235,22 @@ const AGENTCORE_FIELDS: [(&str, bool); 23] = [
     ("spanId", false),
 ];
 
+/// [`AGENTCORE_FIELDS`] with the identifier of the sending resource's OWN KIND in place of the
+/// generic bare id: an AgentCore record names the resource it came from by the identifier of that
+/// kind of resource — the same variable the row publishes for an S3 suffix path.
+const fn agentcore_fields_named_by(
+    resource_identifier: &'static str,
+) -> [(&'static str, bool); 23] {
+    let mut fields = AGENTCORE_FIELDS;
+    fields[2] = (resource_identifier, false);
+    fields
+}
+
+/// The AgentCore record of the two kinds of resource under test here.
+const AGENTCORE_RUNTIME_FIELDS: [(&str, bool); 23] = agentcore_fields_named_by("runtime_id");
+const AGENTCORE_WORKLOAD_IDENTITY_FIELDS: [(&str, bool); 23] =
+    agentcore_fields_named_by("workload_identity_id");
+
 /// The record of an ECS cluster's action logs: the action itself is a nested document, so the
 /// only rendering on offer is the structured one — and the delimiters are published all the
 /// same.
@@ -262,10 +281,10 @@ const EKS_CAPABILITY_FIELDS: [(&str, bool); 11] = [
     ("duration", false),
 ];
 
-/// The suffix path variables the EKS sender publishes: the account, the cluster the records came
-/// from, then the Region and the time partition.
+/// The suffix path variables the EKS sender publishes: the account, the Region, the generic
+/// variable naming the resource the records came from, then the time partition.
 const EKS_SUFFIX_PATH_FIELDS: [&str; 7] =
-    ["accountid", "cluster_id", "region", "yyyy", "MM", "dd", "HH"];
+    ["accountid", "region", "resource_id", "yyyy", "MM", "dd", "HH"];
 
 /// The record of an Application Load Balancer's connection logs: the connection-log entry
 /// format, every column of which a delivery of these logs carries.
@@ -442,8 +461,8 @@ fn rows() -> Vec<Row> {
             log_type: "TRACES",
             resource_type: "runtime",
             destination_type: "CWL",
-            fields: &AGENTCORE_FIELDS,
-            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            fields: &AGENTCORE_RUNTIME_FIELDS,
+            not_delivered_by_default: &["timestamp", "runtime_id"],
             formats: &LOG_GROUP_FORMATS,
             suffix: None,
             s3_tables: None,
@@ -454,8 +473,8 @@ fn rows() -> Vec<Row> {
             log_type: "TRACES",
             resource_type: "runtime",
             destination_type: "FH",
-            fields: &AGENTCORE_FIELDS,
-            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            fields: &AGENTCORE_RUNTIME_FIELDS,
+            not_delivered_by_default: &["timestamp", "runtime_id"],
             formats: &STREAM_FORMATS,
             suffix: None,
             s3_tables: None,
@@ -466,8 +485,8 @@ fn rows() -> Vec<Row> {
             log_type: "APPLICATION_LOGS",
             resource_type: "workload-identity",
             destination_type: "S3",
-            fields: &AGENTCORE_FIELDS,
-            not_delivered_by_default: &FIELDS_NOT_DELIVERED_BY_DEFAULT,
+            fields: &AGENTCORE_WORKLOAD_IDENTITY_FIELDS,
+            not_delivered_by_default: &["timestamp", "workload_identity_id"],
             formats: &OBJECT_FORMATS,
             suffix: Some((
                 &[
@@ -802,10 +821,7 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
         !traces.is_empty(),
         "the trace destination is published templates, got none"
     );
-    let expected_fields: Vec<Value> = TRACE_FIELDS
-        .iter()
-        .map(|(name, mandatory)| json!({"name": name, "mandatory": mandatory}))
-        .collect();
+    let expected_mandatory = vec![TRACE_FIELD.to_string()];
     for template in &traces {
         let case = key_of(template);
         assert_eq!(
@@ -813,10 +829,19 @@ async fn the_trace_destination_is_published_for_the_traces_log_type_alone() {
             Some("TRACES"),
             "case {case}: only a log type vended as traces is published for the trace destination"
         );
+        // WHICH fields a sender allows around the trace is its own published data, so what every
+        // trace template shares is that the trace is the one field a delivery may not drop.
+        let mandatory: Vec<String> = template
+            .get("allowedFields")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("case {case}: a template carries allowedFields, got {template}"))
+            .iter()
+            .filter(|field| field.get("mandatory") == Some(&json!(true)))
+            .map(|field| member(field, "name"))
+            .collect();
         assert_eq!(
-            template.get("allowedFields"),
-            Some(&Value::Array(expected_fields.clone())),
-            "case {case}: expected the trace record {expected_fields:?}, got {template}"
+            mandatory, expected_mandatory,
+            "case {case}: expected the trace as the one mandatory field, got {template}"
         );
         assert_eq!(
             template.get("allowedOutputFormats"),

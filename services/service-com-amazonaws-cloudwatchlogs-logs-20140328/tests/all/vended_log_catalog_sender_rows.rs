@@ -72,8 +72,8 @@ const FIELD_DELIMITERS: [&str; 3] = ["\t", " ", ","];
 const DEFAULT_FIELD_DELIMITER: &str = "";
 
 /// The suffix-path variable lists the senders below offer: one naming the sending resource by the
-/// generic variable, one naming no resource at all, one naming the sender's own kind of resource,
-/// and the EKS list, which names the cluster the records came from.
+/// generic variable — the list the EKS sender publishes too — one naming no resource at all, and
+/// one naming the sender's own kind of resource.
 const RESOURCE_ID_SUFFIX_PATH_FIELDS: &[&str] =
     &["accountid", "region", "resource_id", "yyyy", "MM", "dd", "HH"];
 const ACCOUNT_SUFFIX_PATH_FIELDS: &[&str] = &["accountid", "region", "yyyy", "MM", "dd", "HH"];
@@ -86,15 +86,7 @@ const WORKLOAD_IDENTITY_SUFFIX_PATH_FIELDS: &[&str] = &[
     "dd",
     "HH",
 ];
-const EKS_SUFFIX_PATH_FIELDS: &[&str] = &[
-    "accountid",
-    "cluster_id",
-    "region",
-    "yyyy",
-    "MM",
-    "dd",
-    "HH",
-];
+const EKS_SUFFIX_PATH_FIELDS: &[&str] = RESOURCE_ID_SUFFIX_PATH_FIELDS;
 const EVENT_BUS_SUFFIX_PATH_FIELDS: &[&str] = &[
     "accountid",
     "event_bus_name",
@@ -401,7 +393,7 @@ const ROWS: &[Row] = &[
         fields: &[
             ("timestamp", false),
             ("resource_arn", true),
-            ("resource_id", false),
+            ("workload_identity_id", false),
             ("event_timestamp", true),
             ("request_id", false),
             ("trace_id", false),
