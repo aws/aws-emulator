@@ -14,6 +14,35 @@ Issue-Commit: fafbb986658609baf3362f3425358b05882afecc
 
 > _Note: this issue was identified against the code base at commit `fafbb986658609baf3362f3425358b05882afecc`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution (partial: Cause 2 fixed, Cause 1 declined as a platform constraint)
+
+* **Cause 2 — FIXED.** A gateway now hands a target reached by an INVOCATION the headers it
+  propagates to it in the one field the model names,
+  `clientContext.custom.bedrockAgentCorePropagatedHeaders`, encoded as the target states
+  (`propagatedHeadersEncoding`: a nested object by default, the serialized JSON text for
+  `JSON_STRING`). The propagated set is the credential the call carries for the target plus the
+  headers the target's `metadataConfiguration.allowedRequestHeaders` admits, matched
+  case-insensitively, and nothing else — the caller's own credential is never part of it, because
+  this surface withholds it from everything configuration-named code is handed. One reading in
+  `src/service/mcp/propagated_headers.rs`, covered by
+  `tests/all/gateway_lambda_propagated_headers.rs` and
+  `tests/all/gateway_interceptor_target_headers.rs`. The replay reports the key
+  `gateway-interceptor-authorization-header-reaches-lambda-target` `fixed` and its whole unit
+  passing.
+* **Cause 1 — DECLINED, as in the resolved
+  20261224T024835Z-bedrock-agentcore-lambda-3-net-new-gateway-representation.md.** A published
+  `gatewayUrl` keeps the emulator's own address with the gateway named in the path. The host form
+  was implemented there and the replay harness refused the published URL before the gateway was
+  reached, on every unit: `PublishedUrlRejected: … its host is not one of the emulator's own hosts;
+  a customer of the emulator needs http(s)://127.0.0.1:<port>/<resource path>`. A host minted in
+  front of that address resolves nowhere on the machine the emulator runs on, and the only other
+  spelling that names the gateway in the host sits in the zone AWS publishes its own endpoints in,
+  which resolves away from this process — so publishing either would announce an endpoint no client
+  here can reach. What the emulator does serve is the data plane's half: a gateway's own endpoint
+  host is ANSWERED in both zones such a host leads back to this process in
+  (`state::gateway_endpoint_identity`, `state::serves_gateway_endpoint_zone`). The three keys of
+  this cause remain failing.
+
 ## Operation
 CreateGateway
 

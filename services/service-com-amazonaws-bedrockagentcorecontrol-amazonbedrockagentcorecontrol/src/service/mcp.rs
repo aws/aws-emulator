@@ -164,6 +164,10 @@ pub(crate) mod role_signed_call;
 /// own.
 mod interceptors;
 
+/// The headers a gateway PROPAGATES to a target — which ones a target admits, and the field
+/// of an invocation's client context they travel in; in a file of its own.
+mod propagated_headers;
+
 /// The INFERENCE surface a gateway's inference targets publish beside its transport path:
 /// the models they serve and the completion a client posts; in a file of its own.
 mod inference;
@@ -647,7 +651,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                         &projected,
                         &open_api,
                         &id,
-                        &intercepted.interceptor_headers,
+                        &intercepted.carried_headers(),
                     ),
                     denial,
                 ) {
@@ -1062,6 +1066,10 @@ struct GatewayTool {
     definition: ToolDefinition,
     /// The function the tool's call is an invocation of.
     lambda_arn: String,
+    /// What the TARGET states about the headers the gateway propagates to it: which of them
+    /// may travel, and how the invocation's client context carries them
+    /// ([`propagated_headers::Propagation`]).
+    propagation: propagated_headers::Propagation,
 }
 
 /// A `tools/call` resolved against the gateway's targets: the function to invoke and what
@@ -1162,12 +1170,14 @@ impl ServingGateway {
             let Some(declared) = state::inline_tool_definitions(configuration) else {
                 continue;
             };
+            let propagation = propagated_headers::Propagation::of(target);
             for definition in declared {
                 tools.push(GatewayTool {
                     qualified_name: state::qualified_tool_name(&target.name, &definition.name),
                     target_id: target.target_id.clone(),
                     definition: definition.clone(),
                     lambda_arn: lambda_arn.to_string(),
+                    propagation: propagation.clone(),
                 });
             }
         }
@@ -1379,13 +1389,16 @@ impl ServingGateway {
     /// `message_id` is the JSON-RPC id of the `tools/call`, which the client context of a
     /// Lambda target's invocation names, so the function can tell which MCP message it is
     /// serving.
+    ///
+    /// `carried_headers` are the headers the request carries now, of which a Lambda target is
+    /// handed the ones it admits ([`tool_client_context`]).
     fn tool_call(
         &self,
         params: Option<&Value>,
         projected: &[rest_api_stage::RestStageTool],
         open_api: &[open_api_schema::OpenApiTool],
         message_id: &Value,
-        interceptor_headers: &Map<String, Value>,
+        carried_headers: &Map<String, Value>,
     ) -> Result<ResolvedCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
@@ -1476,7 +1489,7 @@ impl ServingGateway {
         Ok(ResolvedCall::Lambda(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
             payload: arguments.to_string().into_bytes(),
-            client_context: tool_client_context(self, tool, message_id, interceptor_headers),
+            client_context: tool_client_context(self, tool, message_id, carried_headers),
         }))
     }
 
@@ -1686,19 +1699,23 @@ fn cannot_set_parameters(parameters: &[String]) -> String {
 /// them apart by exactly these values, and code that splits the qualified name on the
 /// separator needs the qualified name rather than the schema's bare one.
 ///
-/// `interceptor_headers` are the headers a REQUEST interceptor SET on the transformed
-/// gateway request ([`interceptors::InterceptedRequest::apply`]), which the target the call
-/// reaches observes: an invocation carries no HTTP request of its own, so what the gateway
-/// hands the function beside the event is where they travel. The metadata above is the
-/// gateway's own statement about the call, so a header named like one of its members does
-/// not displace it.
+/// `carried_headers` are the headers the request carries now — the caller's own, with every
+/// header a REQUEST interceptor SET on the transformed request over them
+/// ([`interceptors::InterceptedRequest::carried_headers`]) — of which the ones this TARGET
+/// admits are propagated to it: an invocation carries no HTTP request of its own, so the
+/// propagated set travels beside the event, as the one field the model names and encoded as
+/// the target states ([`propagated_headers`]). The metadata below is the gateway's own
+/// statement about the call and is stated beside that field, so a propagated header can
+/// never be mistaken for it or displace it.
 fn tool_client_context(
     gateway: &ServingGateway,
     tool: &GatewayTool,
     message_id: &Value,
-    interceptor_headers: &Map<String, Value>,
+    carried_headers: &Map<String, Value>,
 ) -> String {
-    let mut custom = interceptor_headers.clone();
+    let mut custom = Map::new();
+    tool.propagation
+        .set_propagated_headers(&mut custom, carried_headers);
     custom.insert(GATEWAY_ID_CONTEXT_KEY.to_string(), json!(gateway.gateway_id));
     custom.insert(TARGET_ID_CONTEXT_KEY.to_string(), json!(tool.target_id));
     custom.insert(

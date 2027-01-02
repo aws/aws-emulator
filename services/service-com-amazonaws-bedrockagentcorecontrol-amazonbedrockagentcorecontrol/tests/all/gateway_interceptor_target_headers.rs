@@ -6,21 +6,25 @@
 //! THE RULE UNDER TEST, one level above the recorded call:
 //!
 //! > A REQUEST interceptor may set headers on the transformed gateway request, and the target
-//! > the call then reaches observes them — that is what an interceptor minting or rewriting a
-//! > credential for the target hands over. A target reached by an HTTP request observes them
-//! > as request headers (`gateway_http_target_interceptors`); a target reached by an
-//! > INVOCATION has no HTTP request of its own, so the gateway hands them over beside the
-//! > event, in the client context it already states the call's own metadata in — which the
-//! > metadata itself is never displaced by.
+//! > the call then reaches observes the credential it minted for that target, plus the headers
+//! > the target ADMITS — "A list of HTTP headers that are allowed to be propagated from
+//! > incoming client requests to the target"
+//! > (`metadataConfiguration.allowedRequestHeaders`), matched case-insensitively — and nothing
+//! > else. A target reached by an HTTP request observes them as request headers
+//! > (`gateway_http_target_interceptors`); a target reached by an INVOCATION has no HTTP
+//! > request of its own, so the gateway hands the propagated set over beside the event, as the
+//! > one PROPAGATED-HEADERS field of the invocation's client context the model names — beside,
+//! > and never in place of, the call's own metadata.
 //!
 //! The rows differ along what the rule generalises over: how many headers the interceptor
-//! sets, whether it sets one beside rewriting the body, and the case the names are stated in.
+//! sets, whether it sets one beside rewriting the body, the case the names are stated in, and
+//! whether the target admits the name at all. The ENCODING of that field is a dimension of its
+//! own ([`crate::gateway_lambda_propagated_headers`]).
 //!
-//! The CHANNEL an invocation carries them over is the one the contract leaves for it rather
-//! than one a recording confirmed: an invocation carries the event (which is the tool's own
-//! arguments) and the client context, and nothing else. What the rows pin is that the header
-//! the interceptor set reaches the target at all, and that the gateway's own metadata about
-//! the call survives beside it.
+//! The CHANNEL an invocation carries them over is the one the model states: "The gateway adds
+//! propagated headers and query parameters to the context object as the
+//! `bedrockAgentCorePropagatedHeaders` and `bedrockAgentCorePropagatedQueryParameters`
+//! fields" (`smithy_query shape=McpLambdaTargetConfiguration`).
 //!
 //! Lambda is mounted beside this service through the suite that stands this pair up
 //! ([`crate::gateway_http_target_interceptors`]), so both the interceptor and the target below
@@ -69,7 +73,13 @@ def handler(event, context):
     return {"interceptorOutputVersion": "1.0", "mcp": {"transformedGatewayRequest": transformed}}
 "#;
 
-/// Add the Lambda tool target the rows call, and answer its `targetId` once it is READY.
+/// The header names the target ADMITS beside the call's own credential, which is what decides
+/// whether a header the interceptor set travels to it
+/// (`MetadataConfiguration$allowedRequestHeaders`, at most 10 names).
+const ADMITTED_HEADERS: [&str; 1] = ["x-tenant"];
+
+/// Add the Lambda tool target the rows call, admitting [`ADMITTED_HEADERS`], and answer its
+/// `targetId` once it is READY.
 async fn create_lambda_target(
     router: &MultiServiceRouter,
     gateway_id: &str,
@@ -84,6 +94,7 @@ async fn create_lambda_target(
         json!({
             "name": name,
             "credentialProviderConfigurations": [{"credentialProviderType": "GATEWAY_IAM_ROLE"}],
+            "metadataConfiguration": {"allowedRequestHeaders": ADMITTED_HEADERS},
             "targetConfiguration": {"mcp": {"lambda": {
                 "lambdaArn": lambda_arn,
                 "toolSchema": {"inlinePayload": [{
@@ -166,38 +177,51 @@ async fn the_headers_a_request_interceptor_sets_reach_the_lambda_target() {
     let target_name = "ihttarget";
     let target_id = create_lambda_target(&router, &gateway_id, target_name, &target_fn).await;
 
-    // (case, the headers the interceptor sets, the headers the target must observe)
+    // (case, the headers the interceptor sets, the headers the target must observe, the names
+    // it must NOT observe)
     //
     // The rows differ along what the rule generalises over: how many headers are set, whether
-    // the interceptor rewrites the body beside them, and the case the names are stated in —
-    // HTTP header names are case-insensitive, so a target reads one name however it was
-    // written.
-    /// One row: the case, the headers the interceptor sets on the transformed request, and the
-    /// headers the target the call reaches must observe.
+    // the interceptor rewrites the body beside them, the case the names are stated in — HTTP
+    // header names are case-insensitive, so a target reads one name however it was written —
+    // and whether the target admits the name at all.
+    /// One row: the case, the headers the interceptor sets on the transformed request, the
+    /// headers the target the call reaches must observe, and the names it must not.
     type HeaderRow = (
         &'static str,
         Value,
         &'static [(&'static str, &'static str)],
+        &'static [&'static str],
     );
     let rows: Vec<HeaderRow> = vec![
-        ("no header at all", json!({}), &[]),
+        ("no header at all", json!({}), &[], &[]),
         (
-            "a credential the interceptor minted",
+            "a credential the interceptor minted, which the target need not list",
             json!({"authorization": "Bearer minted-for-the-target"}),
             &[("authorization", "Bearer minted-for-the-target")],
+            &[],
         ),
         (
             "two headers, one of them named in another case",
-            json!({"Authorization": "Bearer other", "x-tenant": "acme"}),
+            json!({"Authorization": "Bearer other", "X-Tenant": "acme"}),
             &[("authorization", "Bearer other"), ("x-tenant", "acme")],
+            &[],
         ),
         (
             "a header beside a rewritten body",
             json!({"authorization": "Bearer rewritten", "x-rewrite-body": "yes"}),
             &[("authorization", "Bearer rewritten")],
+            // The name the target does not admit stays behind, even though the interceptor
+            // set it on the very same request.
+            &["x-rewrite-body"],
+        ),
+        (
+            "a header the target does not admit, set on its own",
+            json!({"x-unlisted": "left behind"}),
+            &[],
+            &["x-unlisted"],
         ),
     ];
-    for (case, asked, observed) in rows {
+    for (case, asked, observed, withheld) in rows {
         let answer = tools_call(&router, &url, target_name, &asked).await;
         assert_eq!(
             answer.status, 200,
@@ -206,12 +230,30 @@ async fn the_headers_a_request_interceptor_sets_reach_the_lambda_target() {
         );
         let answered = result(&answer);
         let custom = answered["custom"].clone();
+        let propagated = custom["bedrockAgentCorePropagatedHeaders"].clone();
         for (name, value) in observed {
             assert_eq!(
-                custom[*name].as_str(),
+                propagated[*name].as_str(),
                 Some(*value),
                 "case {case:?}: the target must observe the header {name:?} the interceptor \
                  set, it was handed {custom}"
+            );
+        }
+        // A call the gateway propagated nothing on states no field for propagated headers:
+        // the field is the set it carried forward.
+        assert_eq!(
+            propagated.is_null(),
+            observed.is_empty(),
+            "case {case:?}: the propagated-headers field must be stated exactly where a header \
+             was propagated, the target was handed {custom}"
+        );
+        // A name the target does not admit travels nowhere — neither into the field nor
+        // beside it.
+        for name in withheld {
+            assert!(
+                propagated[*name].is_null() && custom[*name].is_null(),
+                "case {case:?}: the header {name:?} is not admitted by the target and must not \
+                 reach it, it was handed {custom}"
             );
         }
         // What the gateway says about the CALL is its own: a header cannot be mistaken for it,

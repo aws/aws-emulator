@@ -266,7 +266,11 @@ impl InterceptedRequest {
 
     /// The headers the request carries now: the caller's own, with every header an
     /// interceptor set over them.
-    fn carried_headers(&self) -> Map<String, Value> {
+    ///
+    /// Read both for the EVENT of an interceptor whose configuration passes the request's
+    /// headers, and for the set a target is PROPAGATED the headers it admits out of
+    /// ([`super::propagated_headers`]).
+    pub fn carried_headers(&self) -> Map<String, Value> {
         let mut headers = self.headers.clone();
         for (name, value) in &self.interceptor_headers {
             headers.insert(name.clone(), value.clone());
